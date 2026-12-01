@@ -1,0 +1,329 @@
+//! Serialized generation command I/O, command history, and control requests.
+
+use super::state::{CommandAction, KillAction};
+use super::*;
+use std::io::Write;
+
+pub(super) struct CommandLane {
+    history: Option<history::History>,
+    active: Option<GenerationCommandIo>,
+}
+
+pub(super) struct GenerationCommandIo {
+    id: u64,
+    stdin: Option<std::process::ChildStdin>,
+    rcon_settings: Option<rcon::Settings>,
+    configuration_error: Option<String>,
+    connection: Option<rcon::Connection>,
+    ever_connected: bool,
+}
+
+impl GenerationCommandIo {
+    pub(super) fn new(
+        id: u64,
+        stdin: std::process::ChildStdin,
+        rcon_settings: Option<rcon::Settings>,
+        configuration_error: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            stdin: Some(stdin),
+            rcon_settings,
+            configuration_error,
+            connection: None,
+            ever_connected: false,
+        }
+    }
+}
+
+impl CommandLane {
+    pub(super) fn new(history: history::History, active: GenerationCommandIo) -> Self {
+        Self {
+            history: Some(history),
+            active: Some(active),
+        }
+    }
+
+    pub(super) fn install(&mut self, active: GenerationCommandIo) {
+        self.active = Some(active);
+    }
+
+    pub(super) fn retire(&mut self) -> bool {
+        self.active
+            .take()
+            .is_some_and(|active| active.ever_connected)
+    }
+
+    pub(super) fn remove_history(&mut self) -> Result<()> {
+        if let Some(history) = self.history.take() {
+            history.remove()?;
+        }
+        Ok(())
+    }
+}
+
+impl Runtime {
+    /// One serialized authentication attempt at a time; never restart initial discovery.
+    pub(super) async fn probe_rcon(&self, generation: u64) {
+        loop {
+            {
+                let mut lane = self.commands.lock().await;
+                let Some(active) = lane
+                    .active
+                    .as_mut()
+                    .filter(|active| active.id == generation)
+                else {
+                    return;
+                };
+                let Some(pid) = self.shared.lock().unwrap().machine.probe(generation) else {
+                    return;
+                };
+                if let Some(connection) = &active.connection {
+                    if !connection.is_connected() {
+                        active.connection = None;
+                        self.transition(|machine| machine.rcon(generation, false));
+                    }
+                } else if !active.ever_connected
+                    && let Some(settings) = &active.rcon_settings
+                    && let Ok(connection) = rcon::Connection::connect_owned(settings, pid).await
+                {
+                    let mut shared = self.shared.lock().unwrap();
+                    if shared.machine.probe(generation).is_some() {
+                        active.connection = Some(connection);
+                        active.ever_connected = true;
+                        self.apply(&mut shared, |machine| machine.rcon(generation, true));
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    pub(super) fn kill(&self, input: ControlInput) -> Result<KillResult> {
+        ensure!(
+            uuid::Uuid::parse_str(&input.listener_id).is_ok(),
+            "invalid Listener identity"
+        );
+        ensure!(
+            !input.command_id.is_empty() && input.command_id.len() <= 128,
+            "invalid command id"
+        );
+        let mut shared = self.shared.lock().unwrap();
+        let action = self.apply(&mut shared, |machine| machine.kill());
+        let (channel, cancelled) = match action {
+            KillAction::AlreadyExited => return Ok(KillResult::AlreadyExited),
+            KillAction::Pending => return Ok(KillResult::Accepted),
+            KillAction::Terminate(channel) => (channel, false),
+            KillAction::Cancelled(channel) => (channel, true),
+        };
+        shared.events.push(CommandEvent::Completed {
+            listener_id: input.listener_id,
+            command_id: input.command_id,
+            text: "@kill".into(),
+            result: CommandResult {
+                status: CommandStatus::Accepted,
+                channel,
+                output: cancelled.then(|| "Cancelled pending auto-restart".into()),
+                result: if cancelled {
+                    CommandOutcome::Completed
+                } else {
+                    CommandOutcome::Sent
+                },
+                diagnostic: None,
+            },
+        });
+        self.command_updates.send_replace(());
+        drop(shared);
+        self.control.notify_one();
+        Ok(KillResult::Accepted)
+    }
+
+    pub(super) async fn command(&self, input: CommandInput) -> Result<CommandResult> {
+        ensure!(
+            !input.command_id.is_empty() && input.command_id.len() <= 128,
+            "invalid command id"
+        );
+        ensure!(
+            input.text.len() <= 16 * 1024 && !input.text.contains(['\0', '\n', '\r']),
+            "command must be one line of at most 16 KiB"
+        );
+        ensure!(
+            uuid::Uuid::parse_str(&input.listener_id).is_ok(),
+            "invalid Listener identity"
+        );
+        let mut lane = self.commands.lock().await;
+        let command = input.text.trim();
+        let is_stop = command.strip_prefix('/').unwrap_or(command) == "stop";
+        let action = self.transition(|machine| machine.command(is_stop));
+        let (generation, pid) = match action {
+            CommandAction::Dispatch { generation, pid } => (generation, pid),
+            CommandAction::Cancelled(channel) => {
+                let result = CommandResult {
+                    status: CommandStatus::Accepted,
+                    channel,
+                    output: Some("Cancelled pending auto-restart".into()),
+                    result: CommandOutcome::Completed,
+                    diagnostic: None,
+                };
+                if input.visibility == CommandVisibility::User {
+                    self.command_event(
+                        input.listener_id,
+                        input.command_id,
+                        input.text,
+                        result.clone(),
+                    );
+                }
+                self.control.notify_one();
+                return Ok(result);
+            }
+            CommandAction::Unavailable {
+                channel,
+                restarting,
+            } => {
+                return Ok(CommandResult {
+                    status: CommandStatus::Exited,
+                    channel,
+                    output: None,
+                    result: CommandOutcome::Unknown,
+                    diagnostic: Some(
+                        if restarting {
+                            "Java is restarting; send @stop or @kill to cancel"
+                        } else {
+                            "Java has exited"
+                        }
+                        .into(),
+                    ),
+                });
+            }
+        };
+        let mut hash = blake3::Hasher::new();
+        hash.update(&[u8::from(input.visibility == CommandVisibility::Internal)]);
+        hash.update(input.text.as_bytes());
+        let digest = hash.finalize().to_hex().to_string();
+        let identity = format!("{}:{}", input.listener_id, input.command_id);
+        let CommandLane { history, active } = &mut *lane;
+        let active = active
+            .as_mut()
+            .filter(|active| active.id == generation)
+            .expect("dispatch has active generation command I/O");
+        let history = history.as_mut().expect("active command history");
+        let mut result = CommandResult {
+            status: CommandStatus::Accepted,
+            channel: Channel::Stdin,
+            output: None,
+            result: CommandOutcome::Unknown,
+            diagnostic: active.configuration_error.clone(),
+        };
+        let ticket = match history.prepare(identity, digest, &result)? {
+            history::Prepared::Existing(previous) => return Ok(previous),
+            history::Prepared::Pending(ticket) => ticket,
+        };
+        if is_stop {
+            self.transition(|machine| machine.begin_stop(generation));
+        }
+        let attempt = match active
+            .connection
+            .take()
+            .filter(rcon::Connection::is_connected)
+        {
+            Some(connection) => Some(Ok(connection)),
+            None => match &active.rcon_settings {
+                Some(settings) => Some(rcon::Connection::connect_owned(settings, pid).await),
+                None => None,
+            },
+        };
+        match attempt {
+            Some(Ok(mut connection)) => {
+                active.ever_connected = true;
+                self.transition(|machine| machine.rcon(generation, true));
+                result.channel = Channel::Rcon;
+                self.transition(|machine| machine.command_channel(generation, Channel::Rcon));
+                match connection.execute(&input.text).await {
+                    Ok(output) => {
+                        result.output = Some(output);
+                        result.result = CommandOutcome::Completed;
+                        active.connection = Some(connection);
+                    }
+                    Err(error) => {
+                        self.transition(|machine| machine.rcon(generation, false));
+                        result.diagnostic = Some(format!(
+                            "RCON outcome unknown; command was not replayed: {error:#}"
+                        ));
+                    }
+                }
+            }
+            connect => {
+                self.transition(|machine| machine.rcon(generation, false));
+                if let Some(Err(error)) = connect {
+                    result.diagnostic = Some(format!("RCON unavailable: {error:#}"));
+                }
+                self.transition(|machine| machine.command_channel(generation, Channel::Stdin));
+                let stdin = active.stdin.take();
+                let text = input.text.clone();
+                let (stdin, sent) = tokio::task::spawn_blocking(move || {
+                    let Some(mut stdin) = stdin else {
+                        return (None, Err(anyhow::anyhow!("Java stdin is closed")));
+                    };
+                    let sent = (|| -> Result<()> {
+                        stdin.write_all(text.as_bytes())?;
+                        stdin.write_all(b"\n")?;
+                        stdin.flush()?;
+                        Ok(())
+                    })();
+                    (Some(stdin), sent)
+                })
+                .await?;
+                active.stdin = stdin;
+                match sent {
+                    Ok(()) => result.result = CommandOutcome::Sent,
+                    Err(error) => {
+                        result.diagnostic = Some(format!(
+                            "stdin outcome unknown; command was not replayed: {error:#}"
+                        ))
+                    }
+                }
+            }
+        }
+        if let Err(error) = history.complete(ticket, &result) {
+            let diagnostic = result.diagnostic.get_or_insert_with(String::new);
+            diagnostic.push_str(&format!("; failed to retain command outcome: {error:#}"));
+        }
+        if input.visibility == CommandVisibility::User {
+            self.command_event(
+                input.listener_id,
+                input.command_id,
+                input.text,
+                result.clone(),
+            );
+        }
+        Ok(result)
+    }
+}
+
+/// Only generated databases are removed, while the running lock excludes all other shims.
+pub(super) fn remove_obsolete_command_databases(directory: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("commands-") else {
+            continue;
+        };
+        let Some((id, suffix)) = rest.split_at_checked(36) else {
+            continue;
+        };
+        if uuid::Uuid::parse_str(id).is_err() {
+            continue;
+        }
+        if suffix.is_empty() && entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())
+                .context("failed to remove completed command history")?;
+        } else if [".sqlite", ".sqlite-journal", ".sqlite-wal", ".sqlite-shm"].contains(&suffix) {
+            std::fs::remove_file(entry.path())
+                .with_context(|| format!("failed to remove completed command database {name}"))?;
+        }
+    }
+    Ok(())
+}

@@ -354,7 +354,7 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
         "invalid launch request id"
     );
     let mut decoded_plan = None;
-    // Check RCON configuration before creating a shim; this never authenticates or runs Java.
+    // Check RCON configuration before creating `.mcpm/run`, truncating `shim.log`, or spawning a shim.
     if input.communication == Communication::Rcon {
         let plan = input.plan.decode()?;
         let settings = mcpm_lib::local::mc::server::launch::rcon::Settings::from_plan(&plan)?;
