@@ -36,15 +36,10 @@ pub struct Settings {
     password: String,
 }
 impl Settings {
-    /// Only application arguments can select properties, never a similarly named JVM argument.
+    /// Loads only the fixed properties file in the plan's Java working directory.
     pub fn from_plan(plan: &LaunchPlan) -> Result<Option<Self>> {
-        let path = plan.directory().join(properties::properties_argument(
-            &plan.command().application,
-        )?);
-        let Some(properties) = properties::Properties::read_selected(
-            &path,
-            &["enable-rcon", "rcon.port", "rcon.password", "server-ip"],
-        )?
+        let path = properties::properties_path_in_working_directory(plan.directory())?;
+        let Some(properties) = properties::Properties::read_selected(&path, properties::RCON_KEYS)?
         else {
             return Ok(None);
         };
@@ -53,41 +48,11 @@ impl Settings {
 
     /// Interprets only RCON settings from the shared Java-properties codec.
     pub fn from_properties(properties: &properties::Properties) -> Result<Option<Self>> {
-        if properties
-            .get("enable-rcon")?
-            .is_none_or(|value| !value.eq_ignore_ascii_case("true"))
-        {
-            return Ok(None);
-        }
-        let password = properties
-            .get("rcon.password")?
-            .filter(|value| !value.is_empty())
-            .context("RCON enabled but rcon.password is empty")?;
-        let port = properties
-            .get("rcon.port")?
-            .map_or(Ok(properties::DEFAULT_RCON_PORT), |value| {
-                properties::parse_rcon_port(&value)
-            })
-            .context("invalid rcon.port")?;
-        let host = match properties.get("server-ip")?.as_deref() {
-            None | Some("") | Some("0.0.0.0") => "localhost".to_owned(),
-            Some("::") => "::1".to_owned(),
-            Some(value) => value.to_owned(),
-        };
-        Ok(Some(Self {
-            host,
-            port,
-            password,
+        Ok(properties.rcon().connection()?.map(|connection| Self {
+            host: connection.host.into_owned(),
+            port: connection.port,
+            password: connection.password.into_owned(),
         }))
-    }
-
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    /// Host-side consumers must mask this value before including it in info output.
-    pub fn password(&self) -> &str {
-        &self.password
     }
 }
 

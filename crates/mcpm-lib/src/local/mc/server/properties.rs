@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Cursor, Write},
+    num::{IntErrorKind, NonZeroU16, ParseIntError},
     path::{Component, Path, PathBuf},
 };
 
@@ -14,15 +15,59 @@ use super::config::LaunchConfig;
 
 /// Parses a strict RCON port value (`1..=65535`, no surrounding whitespace).
 pub fn parse_rcon_port(raw: &str) -> Result<u16> {
-    let port = raw
-        .parse::<u16>()
-        .with_context(|| format!("invalid rcon.port {raw:?}"))?;
-    ensure!(port > 0, "rcon.port must be between 1 and 65535");
-    Ok(port)
+    raw.parse::<NonZeroU16>()
+        .map(NonZeroU16::get)
+        .map_err(|error| rcon_port_error(raw, error))
+}
+
+fn rcon_port_error(raw: &str, error: ParseIntError) -> anyhow::Error {
+    if *error.kind() == IntErrorKind::Zero {
+        anyhow::anyhow!("rcon.port must be between 1 and 65535")
+    } else {
+        anyhow::Error::new(error).context(format!("invalid rcon.port {raw:?}"))
+    }
 }
 
 /// Minecraft's conventional RCON port.
 pub const DEFAULT_RCON_PORT: u16 = 25575;
+
+/// Fields needed to interpret RCON, suitable for a selective document read.
+pub const RCON_KEYS: &[&str] = &["enable-rcon", "rcon.port", "rcon.password", "server-ip"];
+
+/// An unmodified port field. No default or caller policy is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortField<'a> {
+    Missing,
+    Empty,
+    Invalid { raw: Cow<'a, str>, error: ParseIntError },
+    Valid(NonZeroU16),
+}
+
+impl<'a> PortField<'a> {
+    fn parse(value: Option<Cow<'a, str>>) -> Self {
+        match value {
+            None => Self::Missing,
+            Some(raw) if raw.is_empty() => Self::Empty,
+            Some(raw) => match raw.parse() {
+                Ok(port) => Self::Valid(port),
+                Err(error) => Self::Invalid { raw, error },
+            },
+        }
+    }
+}
+
+/// Configured RCON endpoint, without credentials or a password preview.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RconEndpointConfig {
+    Disabled,
+    Invalid,
+    Configured {
+        host: String,
+        port: u16,
+        default_port: bool,
+    },
+}
 
 /// Selected raw values are decoded lazily, so disabled features do not validate unused settings.
 pub struct Properties {
@@ -58,22 +103,116 @@ impl Properties {
     }
 
     pub fn get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.value(key)?.map(Cow::into_owned))
+    }
+
+    /// Interprets `server-port` without guessing a default. Zero is not a planned port.
+    pub fn server_port(&self) -> Result<PortField<'_>> {
+        Ok(PortField::parse(self.value("server-port")?))
+    }
+
+    /// Lazily interprets the RCON fields from this document snapshot.
+    pub fn rcon(&self) -> RconProperties<'_> {
+        RconProperties(self)
+    }
+
+    fn value(&self, key: &str) -> Result<Option<Cow<'_, str>>> {
         self.values
             .get(key)
             .map(|value| match value {
-                Value::Decoded(value) => Ok(value.clone()),
+                Value::Decoded(value) => Ok(Cow::Borrowed(value.as_str())),
                 Value::Raw { bytes, line } => decode(bytes)
+                    .map(Cow::Owned)
                     .with_context(|| format!("invalid properties value for {key} at line {line}")),
             })
             .transpose()
     }
 }
 
+/// Raw RCON field access. Unused values are not decoded by selective reads.
+pub struct RconProperties<'a>(&'a Properties);
+
+impl<'a> RconProperties<'a> {
+    pub fn enabled(&self) -> Result<bool> {
+        Ok(self
+            .0
+            .value("enable-rcon")?
+            .is_some_and(|value| value.eq_ignore_ascii_case("true")))
+    }
+
+    pub fn port(&self) -> Result<PortField<'a>> {
+        Ok(PortField::parse(self.0.value("rcon.port")?))
+    }
+
+    pub fn has_password(&self) -> Result<bool> {
+        Ok(self.password()?.is_some())
+    }
+
+    /// Raw `server-ip` as decoded from the document, without bind-address normalization.
+    pub fn server_ip(&self) -> Result<Option<Cow<'a, str>>> {
+        self.0.value("server-ip")
+    }
+
+    /// Projects the same configuration used for a connection, omitting credentials.
+    pub fn endpoint_config(&self) -> RconEndpointConfig {
+        match self.connection() {
+            Ok(None) => RconEndpointConfig::Disabled,
+            Err(_) => RconEndpointConfig::Invalid,
+            Ok(Some(connection)) => RconEndpointConfig::Configured {
+                host: connection.host.into_owned(),
+                port: connection.port,
+                default_port: connection.default_port,
+            },
+        }
+    }
+
+    fn password(&self) -> Result<Option<Cow<'a, str>>> {
+        Ok(self.0.value("rcon.password")?.filter(|value| !value.is_empty()))
+    }
+
+    /// Validates the enabled endpoint and returns host-only credentials for a connection.
+    pub fn connection(&self) -> Result<Option<RconConnectionProperties<'a>>> {
+        if !self.enabled()? {
+            return Ok(None);
+        }
+        let password = self
+            .password()?
+            .context("RCON enabled but rcon.password is empty")?;
+        let (port, default_port) = match self.port()? {
+            PortField::Missing => (DEFAULT_RCON_PORT, true),
+            PortField::Valid(port) => (port.get(), false),
+            PortField::Empty => bail!("invalid rcon.port: empty value"),
+            PortField::Invalid { raw, error } => {
+                return Err(rcon_port_error(&raw, error)).context("invalid rcon.port");
+            }
+        };
+        let host = match self.server_ip()? {
+            None => Cow::Borrowed("localhost"),
+            Some(raw) if raw.is_empty() || raw == "0.0.0.0" => Cow::Borrowed("localhost"),
+            Some(raw) if raw == "::" => Cow::Borrowed("::1"),
+            Some(raw) => raw,
+        };
+        Ok(Some(RconConnectionProperties {
+            host,
+            port,
+            default_port,
+            password,
+        }))
+    }
+}
+
+/// Validated host-only RCON configuration. Use [`RconEndpointConfig`] for reporting;
+/// this type contains a plaintext password and is neither `Debug` nor serializable.
+pub struct RconConnectionProperties<'a> {
+    pub host: Cow<'a, str>,
+    pub port: u16,
+    default_port: bool,
+    pub password: Cow<'a, str>,
+}
+
 /// Decodes all Java Properties entries from an ISO-8859-1 byte slice (last declaration wins).
 pub fn parse_bytes(bytes: &[u8]) -> Result<HashMap<String, String>> {
-    let mut reader = Cursor::new(bytes);
-    let properties = read_reader(&mut reader, None)?;
-    Ok(properties
+    Ok(parse_document(bytes)?
         .values
         .into_iter()
         .map(|(key, value)| match value {
@@ -81,6 +220,10 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<HashMap<String, String>> {
             Value::Raw { .. } => unreachable!("full parse eagerly decodes every value"),
         })
         .collect())
+}
+
+fn parse_document(bytes: &[u8]) -> Result<Properties> {
+    read_reader(&mut Cursor::new(bytes), None)
 }
 
 /// Inserts or updates `key` in a Java Properties document while preserving comments,
@@ -95,51 +238,16 @@ pub fn upsert_key(existing: Option<&[u8]>, key: &str, value: &str) -> Result<Vec
         return Ok(output);
     };
 
-    let default_eol = detect_eol(bytes);
-    let mut matches: Vec<(usize, usize, &[u8])> = Vec::new();
-    let mut logical = Vec::new();
+    let mut lines = LogicalLines::new(Cursor::new(bytes));
+    let mut matches = Vec::new();
     let mut continuing = false;
-    let mut span_start = 0;
-    let mut cursor = 0;
-
-    while cursor < bytes.len() {
-        let line_start = cursor;
-        while cursor < bytes.len() && !matches!(bytes[cursor], b'\r' | b'\n') {
-            cursor += 1;
-        }
-        let content_end = cursor;
-        if bytes.get(cursor) == Some(&b'\r') {
-            cursor += 1;
-            if bytes.get(cursor) == Some(&b'\n') {
-                cursor += 1;
-            }
-        } else if bytes.get(cursor) == Some(&b'\n') {
-            cursor += 1;
-        }
-        let line_end = cursor;
-        let line_eol = &bytes[content_end..line_end];
-
-        let content = trim_leading_space(&bytes[line_start..content_end]);
-        if !continuing {
-            if content.is_empty() || matches!(content[0], b'#' | b'!') {
-                continue;
-            }
-            logical.clear();
-            span_start = line_start;
-        }
-        logical.extend_from_slice(content);
-        continuing = ends_with_continuation(content);
-        if continuing {
-            logical.pop();
-            continue;
-        }
-        if logical_key_matches(&logical, key) {
-            matches.push((span_start, line_end, line_eol));
+    while let Some(line) = lines.next()? {
+        continuing = line.continued_at_eof;
+        if logical_key_matches(line.content, key) {
+            matches.push((line.start, line.end, line.eol));
         }
     }
-    if continuing && logical_key_matches(&logical, key) {
-        matches.push((span_start, bytes.len(), b""));
-    }
+    let default_eol = lines.first_eol.unwrap_or(b"\n");
 
     let mut output = Vec::with_capacity(bytes.len() + key.len() + value.len() + 4);
     if let Some((&(last_start, last_end, last_eol), earlier)) = matches.split_last() {
@@ -282,137 +390,69 @@ fn parse_weekly_snapshot(version: &str) -> Option<(u32, u32)> {
     Some((year_str.parse().ok()?, rest[..week_len].parse().ok()?))
 }
 
-/// Resolves and validates the `server.properties` path for a server root, optional launch
-/// configuration, and optional trailing application arguments (e.g. from `conf.toml`).
-///
-/// Rejects paths that escape the server root (via absolute paths, `..`, or symlinked ancestors),
-/// target MCPM configuration files, or refer to symlinks/non-regular files.
-pub fn properties_path_from_launch(
-    root: &Path,
-    launch: Option<&LaunchConfig>,
-    extra_app_args: &[String],
-) -> Result<PathBuf> {
+/// Locates `<Java working directory>/server.properties`, allowing a missing file for init.
+/// The configured directory must stay under the server root and outside MCPM reserved paths.
+pub fn properties_path_from_launch(root: &Path, launch: Option<&LaunchConfig>) -> Result<PathBuf> {
     let canonical_root = fs::canonicalize(root)
         .with_context(|| format!("failed to canonicalize server root {root:?}"))?;
-
     let mut rel = PathBuf::new();
-    if let Some(cwd) = launch.and_then(|l| l.process.working_directory.as_deref())
-        && !cwd.is_empty()
-    {
-        append_safe_relative(&mut rel, Path::new(cwd), "process.workingDirectory")?;
+    if let Some(cwd) = launch.and_then(|launch| launch.process.working_directory.as_deref()) {
+        append_safe_relative(&mut rel, Path::new(cwd))?;
     }
-
-    let launch_args = launch
-        .map(|l| l.application.extra_arguments.as_slice())
-        .unwrap_or(&[]);
-    let config_path = Path::new(properties_argument(
-        launch_args.iter().chain(extra_app_args),
-    )?);
-    ensure!(
-        config_path.file_name().is_some(),
-        "--config requires a file path"
-    );
-    append_safe_relative(&mut rel, config_path, "--config")?;
-
+    if rel.as_os_str().is_empty() {
+        return properties_path_in_working_directory(&canonical_root);
+    }
     ensure!(
         !is_mcpm_reserved(&rel),
-        "refusing to treat MCPM reserved path {:?} as server.properties",
-        rel
+        "refusing to locate server.properties under MCPM reserved path {rel:?}"
     );
+    let directory = canonical_root.join(&rel);
 
-    let target = canonical_root.join(&rel);
-    ensure_confined_regular_target(&canonical_root, &target)?;
-    Ok(target)
-}
-
-/// Selects the last properties option from application arguments, as Minecraft does.
-pub(super) fn properties_argument<'a>(
-    arguments: impl IntoIterator<Item = &'a String>,
-) -> Result<&'a str> {
-    let mut path = "server.properties";
-    let mut arguments = arguments.into_iter();
-    while let Some(argument) = arguments.next() {
-        if matches!(argument.as_str(), "--config" | "-c") {
-            path = arguments
-                .next()
-                .context("properties option (--config/-c) has no path")?;
-        } else if let Some(value) = argument.strip_prefix("--config=") {
-            path = value;
-        }
-    }
-    Ok(path)
-}
-
-fn append_safe_relative(base: &mut PathBuf, candidate: &Path, label: &str) -> Result<()> {
-    ensure!(
-        !candidate.is_absolute(),
-        "{label} path {candidate:?} must stay within the server directory"
-    );
-    for component in candidate.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => base.push(part),
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                bail!("{label} path {candidate:?} escapes the server directory");
-            }
-        }
-    }
-    Ok(())
-}
-
-fn is_mcpm_reserved(rel: &Path) -> bool {
-    let mut parts = rel.components();
-    let Some(Component::Normal(first)) = parts.next() else {
-        return false;
-    };
-    if first.eq_ignore_ascii_case(".mcpm") {
-        return true;
-    }
-    parts.next().is_none()
-        && ["mcpm.json", "conf.toml", "launch.toml"]
-            .iter()
-            .any(|name| first.eq_ignore_ascii_case(name))
-}
-
-fn ensure_confined_regular_target(canonical_root: &Path, target: &Path) -> Result<()> {
-    // Verify the deepest existing ancestor stays inside `canonical_root` (blocks symlink escape).
-    let mut cursor = target.parent();
-    while let Some(dir) = cursor {
+    // Check the deepest existing ancestor, including when init will create a missing directory.
+    for dir in directory.ancestors() {
         match fs::symlink_metadata(dir) {
             Ok(_) => {
                 let canonical_dir = fs::canonicalize(dir)
                     .with_context(|| format!("failed to canonicalize directory {dir:?}"))?;
-                let relative_dir = canonical_dir.strip_prefix(canonical_root).with_context(
-                    || {
-                        format!(
-                            "properties path {target:?} escapes the server directory via symlink"
-                        )
-                    },
-                )?;
-                let resolved = relative_dir.join(target.strip_prefix(dir)?);
+                let meta = fs::metadata(&canonical_dir)
+                    .with_context(|| format!("failed to inspect directory {canonical_dir:?}"))?;
+                ensure!(
+                    meta.is_dir(),
+                    "Java working directory {directory:?} is not a directory"
+                );
+                let relative_dir = canonical_dir.strip_prefix(&canonical_root).with_context(|| {
+                    format!("Java working directory {directory:?} escapes the server directory via symlink")
+                })?;
+                let tail = directory.strip_prefix(dir)?;
+                let resolved = relative_dir.join(tail);
                 ensure!(
                     !is_mcpm_reserved(&resolved),
-                    "refusing to treat MCPM reserved path {resolved:?} as server.properties"
+                    "refusing to locate server.properties under MCPM reserved path {resolved:?}"
                 );
-                break;
+                return properties_path_in_working_directory(&canonical_dir.join(tail));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                cursor = dir.parent();
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && dir != canonical_root => {}
             Err(error) => {
                 return Err(error).with_context(|| format!("failed to inspect directory {dir:?}"));
             }
         }
     }
-    // Check target itself if it already exists: refuse symlinks, directories, FIFOs, sockets, etc.
-    match fs::symlink_metadata(target) {
+    unreachable!("canonical server root is an ancestor of the working directory")
+}
+
+/// Locates the fixed properties file in a caller-validated, normalized Java working directory.
+/// A missing file is allowed; symlinks and all other non-regular targets are rejected.
+pub fn properties_path_in_working_directory(directory: &Path) -> Result<PathBuf> {
+    let target = directory.join("server.properties");
+    // Use symlink_metadata even when the link is dangling.
+    match fs::symlink_metadata(&target) {
         Ok(meta) => {
             ensure!(
                 !meta.file_type().is_symlink(),
                 "refusing to use symlink {target:?} as server.properties"
             );
             ensure!(
-                meta.file_type().is_file(),
+                meta.is_file(),
                 "refusing to use non-regular file {target:?} as server.properties"
             );
         }
@@ -421,7 +461,29 @@ fn ensure_confined_regular_target(canonical_root: &Path, target: &Path) -> Resul
             return Err(error).with_context(|| format!("failed to inspect {target:?}"));
         }
     }
+    Ok(target)
+}
+
+fn append_safe_relative(base: &mut PathBuf, candidate: &Path) -> Result<()> {
+    for component in candidate.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => base.push(part),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                bail!("process.workingDirectory path {candidate:?} escapes the server directory");
+            }
+        }
+    }
     Ok(())
+}
+
+fn is_mcpm_reserved(rel: &Path) -> bool {
+    let Some(Component::Normal(first)) = rel.components().next() else {
+        return false;
+    };
+    [".mcpm", "mcpm.json", "conf.toml", "launch.toml"]
+        .iter()
+        .any(|name| first.eq_ignore_ascii_case(name))
 }
 
 /// Read-only inspection of `server.properties` RCON state for `init` Console prompting.
@@ -442,67 +504,34 @@ pub enum InitRconProbe {
 
 /// Inspects `server.properties` RCON readiness without exposing any existing plaintext password.
 pub fn inspect_rcon_for_init(path: &Path) -> InitRconProbe {
-    let properties = match Properties::read(path) {
-        Ok(Some(properties)) => properties,
-        Ok(None) => {
-            return InitRconProbe::NeedsPrompt {
-                currently_enabled: false,
-                existing_port: None,
-                has_password: false,
-                invalid_port: None,
-            };
-        }
-        Err(error) => {
-            return InitRconProbe::ParseFailed {
-                reason: format!("{error:#}"),
-            };
-        }
-    };
-    let currently_enabled = match properties.get("enable-rcon") {
-        Ok(Some(value)) => value.eq_ignore_ascii_case("true"),
-        Ok(None) => false,
-        Err(error) => {
-            return InitRconProbe::ParseFailed {
-                reason: format!("{error:#}"),
-            };
-        }
-    };
-    let (existing_port, invalid_port) = match properties.get("rcon.port") {
-        Ok(Some(raw)) => {
-            if raw.is_empty() {
-                (None, None)
-            } else if let Ok(port) = parse_rcon_port(&raw) {
-                (Some(port), None)
+    let inspect = || {
+        let properties = Properties::read(path)?;
+        let (currently_enabled, existing_port, has_password, invalid_port) =
+            if let Some(properties) = &properties {
+                let rcon = properties.rcon();
+                let (existing_port, invalid_port) = match rcon.port()? {
+                    PortField::Valid(port) => (Some(port.get()), None),
+                    PortField::Invalid { raw, .. } => (None, Some(raw.into_owned())),
+                    PortField::Missing | PortField::Empty => (None, None),
+                };
+                (rcon.enabled()?, existing_port, rcon.has_password()?, invalid_port)
             } else {
-                (None, Some(raw))
+                (false, None, false, None)
+            };
+        Ok(if currently_enabled && existing_port.is_some() && has_password {
+            InitRconProbe::AlreadyComplete
+        } else {
+            InitRconProbe::NeedsPrompt {
+                currently_enabled,
+                existing_port,
+                has_password,
+                invalid_port,
             }
-        }
-        Ok(None) => (None, None),
-        Err(error) => {
-            return InitRconProbe::ParseFailed {
-                reason: format!("{error:#}"),
-            };
-        }
+        })
     };
-    let has_password = match properties.get("rcon.password") {
-        Ok(Some(value)) => !value.is_empty(),
-        Ok(None) => false,
-        Err(error) => {
-            return InitRconProbe::ParseFailed {
-                reason: format!("{error:#}"),
-            };
-        }
-    };
-    if currently_enabled && existing_port.is_some() && has_password {
-        InitRconProbe::AlreadyComplete
-    } else {
-        InitRconProbe::NeedsPrompt {
-            currently_enabled,
-            existing_port,
-            has_password,
-            invalid_port,
-        }
-    }
+    inspect().unwrap_or_else(|error: anyhow::Error| InitRconProbe::ParseFailed {
+        reason: format!("{error:#}"),
+    })
 }
 
 /// Validated write plan for explicit `--rcon` / `--rcon-port` / `--rcon-password` requests.
@@ -548,37 +577,34 @@ pub fn prepare_explicit_rcon(
         return Ok(PreparedRconWrite::Create { port, password });
     };
 
-    let properties = parse_bytes(&raw)
+    let properties = parse_document(&raw)
         .with_context(|| format!("failed to parse RCON properties from {path:?}"))?;
+    let rcon = properties.rcon();
 
     let (final_port, write_port) = match port_override {
         Some(port) => (port, Some(port)),
-        None => {
-            let raw_port = properties
-                .get("rcon.port")
-                .filter(|value| !value.is_empty())
-                .with_context(|| {
-                    format!(
-                        "rcon.port is not set in {path:?}; pass --rcon-port or configure it in server.properties"
-                    )
-                })?;
-            let port = parse_rcon_port(raw_port).with_context(|| {
-                format!(
-                    "rcon.port in {path:?} is invalid ({raw_port:?}); pass --rcon-port or fix server.properties"
+        None => match rcon.port()? {
+            PortField::Valid(port) => (port.get(), None),
+            PortField::Missing | PortField::Empty => {
+                bail!(
+                    "rcon.port is not set in {path:?}; pass --rcon-port or configure it in server.properties"
                 )
-            })?;
-            (port, None)
-        }
+            }
+            PortField::Invalid { raw, error } => {
+                return Err(rcon_port_error(&raw, error)).with_context(|| {
+                    format!(
+                        "rcon.port in {path:?} is invalid ({raw:?}); pass --rcon-port or fix server.properties"
+                    )
+                });
+            }
+        },
     };
 
     let write_password = match password_override {
         Some(password) => Some(password),
         None => {
-            let present = properties
-                .get("rcon.password")
-                .is_some_and(|value| !value.is_empty());
             ensure!(
-                present,
+                rcon.has_password()?,
                 "rcon.password is not set in {path:?}; pass --rcon-password or configure it in server.properties"
             );
             None
@@ -660,23 +686,18 @@ pub fn apply_interactive_enable(
     };
 
     let properties =
-        parse_bytes(&raw).with_context(|| format!("failed to parse properties {path:?}"))?;
+        parse_document(&raw).with_context(|| format!("failed to parse properties {path:?}"))?;
+    let rcon = properties.rcon();
 
     let (effective_port, write_port) = match port {
         Some(port) => (port, Some(port)),
-        None => match properties
-            .get("rcon.port")
-            .and_then(|raw| parse_rcon_port(raw).ok())
-        {
-            Some(existing_port) => (existing_port, None),
-            None => (DEFAULT_RCON_PORT, Some(DEFAULT_RCON_PORT)),
+        None => match rcon.port()? {
+            PortField::Valid(port) => (port.get(), None),
+            _ => (DEFAULT_RCON_PORT, Some(DEFAULT_RCON_PORT)),
         },
     };
-    let has_password = properties
-        .get("rcon.password")
-        .is_some_and(|value| !value.is_empty());
     let generated_password =
-        (generate_password || !has_password).then(|| uuid::Uuid::new_v4().to_string());
+        (generate_password || !rcon.has_password()?).then(|| uuid::Uuid::new_v4().to_string());
 
     let mut updated = upsert_key(Some(&raw), "enable-rcon", "true")?;
     if let Some(port) = write_port {
@@ -702,7 +723,7 @@ pub fn apply_disable_rcon(path: &Path) -> Result<()> {
                 .with_context(|| format!("failed to read existing properties {path:?}"));
         }
     };
-    let _ = parse_bytes(&raw).with_context(|| format!("failed to parse properties {path:?}"))?;
+    parse_document(&raw).with_context(|| format!("failed to parse properties {path:?}"))?;
     let updated = upsert_key(Some(&raw), "enable-rcon", "false")?;
     atomic_write_rcon(path, &updated, false)
 }
@@ -739,32 +760,10 @@ fn atomic_write_rcon(path: &Path, bytes: &[u8], restrict_to_owner: bool) -> Resu
 }
 
 fn read_reader(reader: &mut impl BufRead, keys: Option<&[&str]>) -> Result<Properties> {
-    let mut physical = Vec::new();
-    let mut logical = Vec::new();
+    let mut lines = LogicalLines::new(reader);
     let mut values = HashMap::new();
-    let mut continuing = false;
-    let mut line = 0;
-    let mut start = 0;
-    while physical_line(reader, &mut physical)? {
-        line += 1;
-        let content = trim_leading_space(&physical);
-        if !continuing {
-            if content.is_empty() || matches!(content[0], b'#' | b'!') {
-                continue;
-            }
-            logical.clear();
-            start = line;
-        }
-        logical.extend_from_slice(content);
-        continuing = ends_with_continuation(content);
-        if continuing {
-            logical.pop();
-            continue;
-        }
-        select(&logical, start, keys, &mut values)?;
-    }
-    if continuing {
-        select(&logical, start, keys, &mut values)?;
+    while let Some(line) = lines.next()? {
+        select(line.content, line.number, keys, &mut values)?;
     }
     Ok(Properties { values })
 }
@@ -833,43 +832,124 @@ fn ends_with_continuation(bytes: &[u8]) -> bool {
         == 1
 }
 
-fn detect_eol(bytes: &[u8]) -> &'static [u8] {
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        if bytes[cursor] == b'\r' {
-            return if bytes.get(cursor + 1) == Some(&b'\n') {
-                b"\r\n"
-            } else {
-                b"\n"
-            };
-        }
-        if bytes[cursor] == b'\n' {
-            return b"\n";
-        }
-        cursor += 1;
-    }
-    b"\n"
+/// Shared logical lines with decoded boundaries and exact source spans for lossless edits.
+struct LogicalLines<R> {
+    reader: R,
+    logical: Vec<u8>,
+    offset: usize,
+    number: usize,
+    first_eol: Option<&'static [u8]>,
 }
 
-fn physical_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool> {
-    line.clear();
+impl<R: BufRead> LogicalLines<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            logical: Vec::new(),
+            offset: 0,
+            number: 0,
+            first_eol: None,
+        }
+    }
+
+    fn next(&mut self) -> io::Result<Option<LogicalLine<'_>>> {
+        self.logical.clear();
+        let mut start = None;
+        let mut last_eol: &'static [u8] = b"";
+        let mut continuing = false;
+        loop {
+            let segment = self.logical.len();
+            let Some((length, eol)) =
+                physical_line(&mut self.reader, &mut self.logical, continuing)?
+            else {
+                break;
+            };
+            let line_start = self.offset;
+            self.offset += length + eol.len();
+            self.number += 1;
+            if self.first_eol.is_none() && !eol.is_empty() {
+                self.first_eol = Some(eol);
+            }
+            let content = &self.logical[segment..];
+            if !continuing && content.is_empty() {
+                continue;
+            }
+            start.get_or_insert((line_start, self.number));
+            continuing = ends_with_continuation(content);
+            if continuing {
+                self.logical.pop();
+            }
+            last_eol = eol;
+            if !continuing {
+                break;
+            }
+        }
+        Ok(start.map(|(start, number)| LogicalLine {
+            content: &self.logical,
+            start,
+            end: self.offset,
+            number,
+            eol: last_eol,
+            continued_at_eof: continuing,
+        }))
+    }
+}
+
+struct LogicalLine<'a> {
+    content: &'a [u8],
+    start: usize,
+    end: usize,
+    number: usize,
+    eol: &'static [u8],
+    continued_at_eof: bool,
+}
+
+/// Appends only the meaningful bytes of one physical line. Counts skipped bytes for edit spans.
+fn physical_line(
+    reader: &mut impl BufRead,
+    logical: &mut Vec<u8>,
+    continuing: bool,
+) -> io::Result<Option<(usize, &'static [u8])>> {
+    let mut length = 0;
+    let mut leading = true;
+    let mut comment = false;
     loop {
         let bytes = reader.fill_buf()?;
         if bytes.is_empty() {
-            return Ok(!line.is_empty());
+            return Ok((length != 0).then_some((length, &b""[..])));
         }
-        if let Some(end) = bytes.iter().position(|byte| matches!(*byte, b'\n' | b'\r')) {
-            let cr = bytes[end] == b'\r';
-            line.extend_from_slice(&bytes[..end]);
-            reader.consume(end + 1);
-            if cr && reader.fill_buf()?.first() == Some(&b'\n') {
-                reader.consume(1);
+        let newline = bytes.iter().position(|byte| matches!(*byte, b'\n' | b'\r'));
+        let end = newline.unwrap_or(bytes.len());
+        length += end;
+        if !comment {
+            let content = &bytes[..end];
+            let content = if leading {
+                trim_leading_space(content)
+            } else {
+                content
+            };
+            if let Some(&first) = content.first() {
+                comment = leading && !continuing && matches!(first, b'#' | b'!');
+                leading = false;
+                if !comment {
+                    logical.extend_from_slice(content);
+                }
             }
-            return Ok(true);
         }
-        let length = bytes.len();
-        line.extend_from_slice(bytes);
-        reader.consume(length);
+        if newline.is_some() {
+            let cr = bytes[end] == b'\r';
+            reader.consume(end + 1);
+            let eol: &[u8] = if !cr {
+                b"\n"
+            } else if reader.fill_buf()?.first() == Some(&b'\n') {
+                reader.consume(1);
+                b"\r\n"
+            } else {
+                b"\r"
+            };
+            return Ok(Some((length, eol)));
+        }
+        reader.consume(end);
     }
 }
 
@@ -1105,6 +1185,16 @@ mod tests {
             b"# header\r\n\r\nmotd = Keep # verbatim\r\nrcon.port=25590\r\nmax-players=20\r\nonline-mode=false\r\n"
         );
 
+        let mixed = b"\t! comment\\\r\n  k=old\rkeep=left\\\\\r\n k=ne\\\r  #part\\\n \t\r";
+        // Split CRLF, backslash runs and leading whitespace across BufRead buffer fills.
+        let mut reader = BufReader::with_capacity(1, Cursor::new(mixed));
+        let properties = read_reader(&mut reader, None)?;
+        assert_eq!(properties.get("k")?.as_deref(), Some("ne#part"));
+        assert_eq!(
+            upsert_key(Some(mixed), "k", "new")?,
+            b"\t! comment\\\r\nkeep=left\\\\\r\nk=new\r"
+        );
+
         let trailing_cont = upsert_key(Some(b"other=abc\\"), "added", "1")?;
         let parsed_cont = parse_bytes(&trailing_cont)?;
         assert_eq!(parsed_cont.get("other").map(String::as_str), Some("abc"));
@@ -1158,64 +1248,73 @@ mod tests {
     }
 
     #[test]
-    fn properties_path_rejects_escape_reserved_files_and_symlinks() -> Result<()> {
+    fn properties_path_rejects_escape_reserved_paths_and_non_regular_files() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let outside = tempfile::tempdir()?;
-        let ok = properties_path_from_launch(root.path(), None, &[])?;
-        assert!(ok.ends_with("server.properties"));
+        let ok = properties_path_from_launch(root.path(), None)?;
         let mut launch = super::super::config::vanilla_server()?.launch;
         launch.process.working_directory = Some(".".into());
-        assert_eq!(
-            properties_path_from_launch(root.path(), Some(&launch), &[])?,
-            ok
-        );
+        assert_eq!(properties_path_from_launch(root.path(), Some(&launch))?, ok);
 
-        for bad_arg in [
-            "",
-            ".",
-            "../outside.properties",
-            "/etc/passwd",
-            "mcpm.json",
-            ".mcpm/server.json",
+        for bad_cwd in [
+            "../outside",
+            "/absolute",
+            "sub/../work",
+            ".mcpm/subdir",
             "conf.toml",
+            "conf.toml/subdir",
             "launch.toml",
+            "launch.toml/subdir",
+            "mcpm.json",
+            "mcpm.json/subdir",
         ] {
+            launch.process.working_directory = Some(bad_cwd.into());
             assert!(
-                properties_path_from_launch(
-                    root.path(),
-                    None,
-                    &["--config".into(), bad_arg.into()],
-                )
-                .is_err(),
-                "{bad_arg}"
+                properties_path_from_launch(root.path(), Some(&launch)).is_err(),
+                "{bad_cwd}"
             );
         }
 
+        fs::write(root.path().join("server.jar"), b"jar")?;
+        for bad_file_cwd in ["server.jar", "server.jar/subdir"] {
+            launch.process.working_directory = Some(bad_file_cwd.into());
+            assert!(
+                properties_path_from_launch(root.path(), Some(&launch)).is_err(),
+                "{bad_file_cwd}"
+            );
+        }
+
+        fs::create_dir(&ok)?;
+        assert!(properties_path_from_launch(root.path(), None).is_err());
+        fs::remove_dir(&ok)?;
         #[cfg(unix)]
         {
-            let target = outside.path().join("secret.properties");
-            fs::write(&target, "enable-rcon=true\n")?;
-            std::os::unix::fs::symlink(&target, root.path().join("link.properties"))?;
-            assert!(
-                properties_path_from_launch(
-                    root.path(),
-                    None,
-                    &["--config=link.properties".into()],
-                )
-                .is_err()
-            );
+            use std::os::unix::fs::symlink;
+
+            let outside = tempfile::tempdir()?;
+            symlink(outside.path(), root.path().join("escape"))?;
+            launch.process.working_directory = Some("escape/missing".into());
+            assert!(properties_path_from_launch(root.path(), Some(&launch)).is_err());
+
+            fs::create_dir(root.path().join(".mcpm"))?;
+            symlink(".mcpm", root.path().join("reserved"))?;
+            launch.process.working_directory = Some("reserved/missing".into());
+            assert!(properties_path_from_launch(root.path(), Some(&launch)).is_err());
+
+            // Even a dangling file symlink must not be mistaken for a missing file.
+            symlink(outside.path().join("missing"), &ok)?;
+            assert!(properties_path_from_launch(root.path(), None).is_err());
         }
         Ok(())
     }
 
     #[test]
-    fn trailing_whitespace_and_zero_ports_are_rejected_consistently() -> Result<()> {
+    fn invalid_ports_keep_launch_and_init_distinct_from_missing_fields() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("server.properties");
-        for bad in ["25575 ", "0"] {
+        for bad in ["25575 ", "0", "65536"] {
             fs::write(
                 &path,
-                format!("enable-rcon=true\nrcon.port={bad}\nrcon.password=pw\n"),
+                format!("enable-rcon=true\nrcon.port={bad}\nrcon.password=pw\nserver-port={bad}\n"),
             )?;
             assert!(matches!(
                 inspect_rcon_for_init(&path),
@@ -1227,7 +1326,42 @@ mod tests {
                 }
             ));
             assert!(prepare_explicit_rcon(&path, None, None).is_err());
+            let properties = Properties::read(&path)?.unwrap();
+            assert_eq!(
+                properties.rcon().endpoint_config(),
+                RconEndpointConfig::Invalid
+            );
+            assert!(matches!(properties.server_port()?, PortField::Invalid { .. }));
         }
+        let properties =
+            parse_document(b"enable-rcon=true\nrcon.password=pw\nserver-ip=::\nserver-port=65535")?;
+        assert_eq!(
+            properties.rcon().endpoint_config(),
+            RconEndpointConfig::Configured {
+                host: "::1".into(),
+                port: DEFAULT_RCON_PORT,
+                default_port: true,
+            }
+        );
+        assert!(matches!(properties.server_port()?, PortField::Valid(port) if port.get() == 65535));
+        let properties =
+            parse_document(b"enable-rcon=true\nrcon.password=pw\nrcon.port=\nserver-port=")?;
+        assert_eq!(
+            properties.rcon().endpoint_config(),
+            RconEndpointConfig::Invalid
+        );
+        assert_eq!(properties.server_port()?, PortField::Empty);
+
+        let properties =
+            parse_document(b"enable-rcon=true\nrcon.port=25575\nrcon.password=")?;
+        assert_eq!(
+            properties.rcon().endpoint_config(),
+            RconEndpointConfig::Invalid
+        );
+
+        fs::write(&path, "enable-rcon=false\nrcon.port=\\uZZZZ\n")?;
+        let selected = Properties::read_selected(&path, RCON_KEYS)?.unwrap();
+        assert_eq!(selected.rcon().endpoint_config(), RconEndpointConfig::Disabled);
         Ok(())
     }
 

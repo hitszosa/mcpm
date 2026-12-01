@@ -301,9 +301,6 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
             .call::<ProbeInitRcon>(ProbeRcon {
                 path: path.clone(),
                 launch: configuration.as_ref().map(|draft| draft.launch.clone()),
-                replace_conf,
-                conf_overrides: conf_overrides.clone(),
-                preserve_conf: args.preserve_conf,
             })
             .await
         {

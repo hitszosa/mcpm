@@ -237,6 +237,45 @@ fn launch_overrides_are_typed_ordered_and_do_not_rewrite_configuration() {
 }
 
 #[test]
+fn rcon_launch_uses_only_working_directory_properties_and_forwards_config_arguments() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    initialize(root, &observing(29));
+    let launch = root.join("launch.toml");
+    let text = fs::read_to_string(&launch)
+        .unwrap()
+        .replace("['fixed']", "['--config=one.properties', '-c', 'two.properties']");
+    fs::write(launch, text).unwrap();
+
+    let rcon = "enable-rcon=true\nrcon.password=test-password\n";
+    for path in [
+        "server.properties",
+        "work/one.properties",
+        "work/two.properties",
+    ] {
+        fs::write(root.join(path), rcon).unwrap();
+    }
+    let output = detached(root, &["-c", "rcon"]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("rcon mode requires enabled RCON"), "{stderr}");
+
+    fs::write(root.join("work/server.properties"), rcon).unwrap();
+    fs::write(root.join("work/one.properties"), "enable-rcon=false\n").unwrap();
+    fs::write(root.join("work/two.properties"), "enable-rcon=false\n").unwrap();
+    let output = detached(root, &["-c", "rcon"]);
+    assert!(output.status.success(), "{output:?}");
+    let observation = root.join("work/observation");
+    wait_for(&observation);
+    let argv = fs::read_to_string(observation).unwrap();
+    assert!(
+        argv.contains("\n--config=one.properties\n-c\ntwo.properties\n"),
+        "{argv}"
+    );
+    wait_until_exited(root);
+}
+
+#[test]
 fn launch_leaves_jvm_and_application_legality_to_the_selected_process() {
     let root = tempfile::tempdir().unwrap();
     initialize(root.path(), &observing(29));
