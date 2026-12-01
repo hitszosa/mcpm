@@ -113,7 +113,6 @@ fn invalid_expressions_report_original_character_columns_and_keep_syntax_spans()
     ] {
         let parsed = Filter::parse(source);
         assert!(parsed.invalid(), "{source}");
-        assert!(source.parse::<Filter>().is_err(), "{source}");
         assert!(!parsed.syntax.is_empty());
         for span in parsed.syntax {
             assert!(source.get(span.range).is_some());

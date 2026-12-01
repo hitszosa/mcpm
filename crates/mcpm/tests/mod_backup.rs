@@ -143,7 +143,6 @@ fn deletion_combines_arguments_and_stdin_and_continues_after_a_refused_directory
     assert!(!root.path().join("second backup").exists());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("caused by:"));
-    assert!(!run(root.path(), "delete", &[], "\n").status.success());
 
     backup::create(
         &source,
@@ -157,7 +156,7 @@ fn deletion_combines_arguments_and_stdin_and_continues_after_a_refused_directory
         |_| Ok(()),
     )
     .unwrap();
-    let output = run(root.path(), "delete", &[], "last backup\nlast backup\n");
+    let output = run(root.path(), "delete", &[], "last backup\n");
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
 }

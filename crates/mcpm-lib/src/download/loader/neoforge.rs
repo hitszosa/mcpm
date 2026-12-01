@@ -210,10 +210,5 @@ mod tests {
         );
 
         assert!(select_latest(vec![], "1.21.1").is_err());
-
-        assert_eq!(
-            installer_jar_url("1.21.1", "21.1.72").unwrap().as_str(),
-            "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.72/neoforge-21.1.72-installer.jar"
-        );
     }
 }

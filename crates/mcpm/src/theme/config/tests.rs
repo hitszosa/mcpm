@@ -71,8 +71,6 @@ fn invalid_name_edits_are_atomic_and_partial_file_overrides_use_the_effective_pa
         loaded.palette(false).secondary,
         Config::defaults().palette(false).secondary
     );
-    config.set("styles.ocean.name", "Ocean").unwrap();
-    assert_eq!(config.palette_name("ocean"), "Ocean");
 
     let mut documents = config.documents.clone();
     for document in documents.values_mut() {

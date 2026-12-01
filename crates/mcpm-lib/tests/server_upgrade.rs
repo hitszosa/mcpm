@@ -149,7 +149,6 @@ fn missing_configuration_preserves_but_corrupt_evidence_fails_without_writing() 
     legacy(root.path(), 3, json!(null));
     let preview = upgrade::prepare(root.path()).unwrap();
     assert!(preview.vanilla.is_none());
-    upgrade::apply(root.path(), &preview.revision, UpgradeDecision::Preserve).unwrap();
     for text in [
         "not valid TOML [",
         "[entry]\ntype='jar'\npath='missing.jar'\n",

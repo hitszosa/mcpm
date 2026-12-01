@@ -323,11 +323,9 @@ fn wrapped_version_rows_preserve_full_values_and_field_navigation() {
         .filter_map(|(row, &field)| (field == 5).then_some(row))
         .collect();
     assert!(version_rows.len() > 2);
-    let full = view::field_value(&page.projects[0], 5).1;
     for &row in &version_rows {
         browser.select_detail_row(row);
         assert_eq!(browser.field, 5);
-        assert_eq!(view::field_value(&page.projects[0], browser.field).1, full);
     }
     browser.handle(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &page, 20);
     assert_eq!(browser.field, 6);

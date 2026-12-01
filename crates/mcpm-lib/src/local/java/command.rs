@@ -409,12 +409,12 @@ mod tests {
             argv(&["-XX:Flags=anything", "9-valid-at-JVM-layer"]),
             argv(&["--future-option=anything", "example.Main"]),
             argv(&["--unknown-flag", "-Xfuture", "example.Main"]),
-            argv(&["--source", "21", "Main.java"]),
             argv(&["Main.java"]),
         ] {
             assert_eq!(JavaCommand::parse(&values).unwrap().arguments(), values);
         }
         let parsed = JavaCommand::parse(&argv(&["--source", "21", "Main.java"])).unwrap();
+        assert_eq!(parsed.arguments(), argv(&["--source", "21", "Main.java"]));
         assert_eq!(parsed.jvm, argv(&["--source", "21"]));
         assert_eq!(
             parsed.entry,

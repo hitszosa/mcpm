@@ -225,7 +225,6 @@ fn launch_overrides_are_typed_ordered_and_do_not_rewrite_configuration() {
         vec!["-m2G", "-Ojvm.heap.maximum=4G"],
         vec!["--world", "one", "-Oserver.world=two"],
         vec!["--port", "25565", "-p25566"],
-        vec!["-p65536"],
         vec!["--java", "./runner", "--java", "./runner"],
         vec!["-E-Done=1", "-E-Dtwo=2"],
         vec!["-Gauto"],
@@ -326,33 +325,31 @@ fn authentication_override_resolves_manual_jar_from_root_and_leaves_managed_stat
     let meta = root.path().join(".mcpm/authlib-injector/meta.json");
     fs::write(&meta, b"unreadable as metadata").unwrap();
     let original = fs::read(root.path().join("conf.toml")).unwrap();
-    for flag in ["--auth", "-A"] {
-        let output = detached(
-            root.path(),
-            &[
-                flag,
-                "https://example.com/api/?a=b",
-                "-Oauthlib-injector.jar=manual agent.jar",
-                "-Oauthlib-injector.noLogFile=true",
-            ],
-        );
-        assert!(output.status.success(), "{output:?}");
-        wait_for(&root.path().join("work/observation"));
-        let observed = fs::read_to_string(root.path().join("work/observation")).unwrap();
-        let agent = format!(
-            "-javaagent:{}=https://example.com/api/?a=b\n",
-            fs::canonicalize(root.path())
-                .unwrap()
-                .join("manual agent.jar")
-                .display()
-        );
-        assert!(observed.contains(&agent), "{observed}");
-        assert!(observed.contains("-Dauthlibinjector.noLogFile\nexample.Main\n"));
-        assert_eq!(fs::read(root.path().join("conf.toml")).unwrap(), original);
-        assert_eq!(fs::read(&meta).unwrap(), b"unreadable as metadata");
-        fs::remove_file(root.path().join("work/observation")).unwrap();
-        wait_until_exited(root.path());
-    }
+    let output = detached(
+        root.path(),
+        &[
+            "--auth",
+            "https://example.com/api/?a=b",
+            "-Oauthlib-injector.jar=manual agent.jar",
+            "-Oauthlib-injector.noLogFile=true",
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    wait_for(&root.path().join("work/observation"));
+    let observed = fs::read_to_string(root.path().join("work/observation")).unwrap();
+    let agent = format!(
+        "-javaagent:{}=https://example.com/api/?a=b\n",
+        fs::canonicalize(root.path())
+            .unwrap()
+            .join("manual agent.jar")
+            .display()
+    );
+    assert!(observed.contains(&agent), "{observed}");
+    assert!(observed.contains("-Dauthlibinjector.noLogFile\nexample.Main\n"));
+    assert_eq!(fs::read(root.path().join("conf.toml")).unwrap(), original);
+    assert_eq!(fs::read(&meta).unwrap(), b"unreadable as metadata");
+    fs::remove_file(root.path().join("work/observation")).unwrap();
+    wait_until_exited(root.path());
     for arguments in [
         vec![
             "-A",

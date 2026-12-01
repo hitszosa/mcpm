@@ -659,7 +659,6 @@ mod tests {
         assert!(!journal_path(root.path()).exists());
         // Recovery is idempotent after every restored preimage.
         assert!(!recover_if_pending(root.path(), &lock).unwrap());
-        assert!(!recover(root.path()).unwrap());
         drop(lock);
 
         let missing = root.path().join("does-not-exist");

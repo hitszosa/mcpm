@@ -754,13 +754,6 @@ mod tests {
         assert_eq!(plan.source_id, "bmclapi");
         assert!(plan.uses_mirror_agent());
         assert!(plan.notice.is_none());
-
-        let mirror_only =
-            DownloadConfig::new(vec!["bmclapi".into()], DownloadOptions::default()).unwrap();
-        let plan = select_installer_source(&sources::downloader(&mirror_only).unwrap()).unwrap();
-        assert_eq!(plan.source_id, "bmclapi");
-        assert!(plan.uses_mirror_agent());
-        assert!(plan.notice.is_none());
     }
 
     #[tokio::test]

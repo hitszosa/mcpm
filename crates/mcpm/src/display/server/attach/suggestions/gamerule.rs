@@ -372,11 +372,6 @@ mod tests {
             "0",
         ] {
             assert!(
-                rule.query(&format!("random_tick_speed {value}"))
-                    .diagnostic
-                    .is_none()
-            );
-            assert!(
                 rule.query(&format!("randomTickSpeed {value}"))
                     .diagnostic
                     .is_none()
@@ -395,5 +390,6 @@ mod tests {
                     .is_some()
             );
         }
+        assert!(rule.query("random_tick_speed 1.5").diagnostic.is_some());
     }
 }

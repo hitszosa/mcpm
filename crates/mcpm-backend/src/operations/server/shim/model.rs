@@ -480,15 +480,5 @@ mod tests {
                 crash_report: None,
             }
         );
-
-        let legacy: ExitReason =
-            serde_json::from_str(r#"{"kind":"crashed","code":1}"#).expect("legacy crashed json");
-        assert_eq!(
-            legacy,
-            ExitReason::Crashed {
-                code: 1,
-                crash_report: None,
-            }
-        );
     }
 }

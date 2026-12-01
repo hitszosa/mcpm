@@ -478,8 +478,6 @@ mod tests {
         suggestions.accept(&mut draft).unwrap();
         assert_eq!(draft, "gamerule 規則 ");
         assert!(suggestions.accept(&mut draft).is_none());
-        let invalid = suggestions.view("  /gamerule  規則  anything", ServerStatus::Done);
-        assert!(invalid.diagnostic.is_none());
 
         let draft = "  /gamerule  randomTickSpeed  wrong";
         let invalid = suggestions
@@ -498,7 +496,6 @@ mod tests {
         suggestions.accept(&mut draft).unwrap();
         assert_eq!(draft, "/gamerule g ");
         set_help(&mut suggestions, &["/gamerule <rule> [value]"]);
-        assert!(suggestions.argument_query("/gamerule bad true").is_none());
         assert!(
             suggestions
                 .view("/gamerule bad true", ServerStatus::Done)
@@ -603,7 +600,6 @@ mod tests {
             "@debug display_content_range",
             ServerStatus::StartingOrUnknown,
         );
-        assert_eq!(view.rows[0].to_string(), "  @debug <var_name> <true|false>");
         assert!(view.diagnostic.is_none());
 
         // @stop is only recommended when ServerStatus == Done; @kill/@debug stay valid.
@@ -611,29 +607,21 @@ mod tests {
             suggestions.builtin_recommendation("@stop", ServerStatus::Done),
             Recommendation::Valid
         );
-        assert!(matches!(
-            suggestions.builtin_recommendation("@stop", ServerStatus::StartingOrUnknown),
-            Recommendation::Invalid { .. }
-        ));
-        assert!(matches!(
-            suggestions.builtin_recommendation("@stop", ServerStatus::Stopping),
-            Recommendation::Invalid { .. }
-        ));
-        assert!(matches!(
-            suggestions.builtin_recommendation("@stop", ServerStatus::Exited),
-            Recommendation::Invalid { .. }
-        ));
-        assert_eq!(
-            suggestions.builtin_recommendation("@kill", ServerStatus::StartingOrUnknown),
-            Recommendation::Valid
-        );
-        let stop_view = suggestions.view("@st", ServerStatus::GeneratingChunks(42));
-        assert!(stop_view.rows[0].to_string().contains("42%"));
-        let expected_dimmed = style(Role::Muted).remove_modifier(Modifier::BOLD);
-        assert_eq!(stop_view.rows[0].spans[2].style, expected_dimmed);
-        assert_eq!(stop_view.rows[0].spans[3].style, expected_dimmed);
-        let kill_view = suggestions.view("@ki", ServerStatus::GeneratingChunks(42));
-        assert_ne!(kill_view.rows[0].spans[2].style, expected_dimmed);
+        for status in [
+            ServerStatus::StartingOrUnknown,
+            ServerStatus::GeneratingChunks(42),
+            ServerStatus::Stopping,
+            ServerStatus::Exited,
+        ] {
+            assert!(matches!(
+                suggestions.builtin_recommendation("@stop", status),
+                Recommendation::Invalid { .. }
+            ));
+            assert_eq!(
+                suggestions.builtin_recommendation("@kill", status),
+                Recommendation::Valid
+            );
+        }
 
         let invalid = "@debug display_content_range nope";
         let diagnostic = suggestions

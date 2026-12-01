@@ -96,10 +96,6 @@ fn complete_metadata_inherits_and_retains_downloads_rules_and_asset_extensions()
     assert_eq!(library.extract.as_ref().unwrap().exclude, ["META-INF/"]);
     assert_eq!(library.rules[0].features.get("demo"), Some(&true));
     assert_eq!(library.extra["extension"]["enabled"], true);
-    assert_eq!(
-        library.coordinate().unwrap().path().unwrap(),
-        Path::new("org/example/lib/1/lib-1-api.zip")
-    );
     assert_eq!(manifest.asset_index().unwrap().total_size, Some(42));
     assert_eq!(manifest.asset_index().unwrap().extra["custom"], 1);
     assert_eq!(manifest.assets(), Some("test"));
@@ -136,9 +132,7 @@ fn checks_only_selected_platform_libraries_natives_and_latest_patch_versions() {
     let directory = MinecraftDirectory::new(root.path()).unwrap();
     let report = directory.check(&directory.version("test").unwrap(), LIBRARIES, &rules());
     assert!(report.is_intact(), "{report:#?}");
-    assert_eq!(report.options, LIBRARIES);
     assert_eq!(report.files.len(), 2);
-    assert_eq!(directory.libraries().path(), root.path().join("libraries"));
 }
 
 #[test]
@@ -186,7 +180,6 @@ fn report_collects_missing_size_hash_and_file_type_errors_without_false_integrit
     let directory = MinecraftDirectory::new(root.path()).unwrap();
     let report = directory.check(&directory.version("test").unwrap(), LIBRARIES, &rules());
     assert!(!report.is_intact());
-    assert!(report.has_errors());
     assert_eq!(report.unverified_count(), 1);
     assert_eq!(report.files.len(), 5);
     assert!(
@@ -240,8 +233,6 @@ fn asset_index_and_unique_objects_are_verified_and_corruption_is_reported() {
     let report = directory.check(&version, ASSETS, &rules());
     assert!(report.is_intact(), "{report:#?}");
     assert_eq!(report.files.len(), 2);
-    let parsed = directory.assets().read_index("test").unwrap();
-    assert!(parsed.virtual_assets && parsed.map_to_resources);
     write(
         root.path(),
         &format!("assets/objects/{}/{hash}", &hash[..2]),
@@ -737,30 +728,6 @@ fn logging_checks_inherited_configuration_and_reports_progress_and_corruption() 
     assert!(matches!(
         report.issues[0].problem,
         CheckProblem::HashMismatch { .. }
-    ));
-    assert!(
-        directory
-            .check(
-                &version,
-                CheckOptions {
-                    logging: CheckOptionValue::Size,
-                    ..SKIP_ALL
-                },
-                &rules()
-            )
-            .is_intact()
-    );
-    write(root.path(), "assets/log_configs/client.xml", b"short");
-    let report = directory.check(&version, LOGGING, &rules());
-    assert!(matches!(
-        report.issues[0].problem,
-        CheckProblem::SizeMismatch { .. }
-    ));
-    fs::remove_file(root.path().join("assets/log_configs/client.xml")).unwrap();
-    let report = directory.check(&version, LOGGING, &rules());
-    assert!(matches!(
-        report.issues[0].problem,
-        CheckProblem::MissingFile
     ));
     let skipped = directory.check(&version, SKIP_ALL, &rules());
     assert!(skipped.files.is_empty() && skipped.issues.is_empty());

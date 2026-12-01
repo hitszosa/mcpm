@@ -552,50 +552,69 @@ mod tests {
                 "[12:34:56] [Server thread/INFO]: Done (1.2s)!",
                 LogLevel::Info,
                 "[Server thread/INFO]",
+                "",
                 "Done (1.2s)!",
             ),
             (
                 "[12:34:56.001] [WARN] warning",
                 LogLevel::Warn,
                 "[WARN]",
+                "",
                 "warning",
             ),
             (
                 "[12:34:56 ERROR]: This crash report has been saved to: crash.txt",
                 LogLevel::Error,
                 "ERROR",
+                "]",
                 "This crash report has been saved to: crash.txt",
             ),
             (
                 "[06Nov2026 12:34:56.123] [Server Watchdog/FATAL] [net.minecraft.server.dedicated.ServerWatchdog/]: boom",
                 LogLevel::Fatal,
                 "[Server Watchdog/FATAL]",
+                "",
                 "boom",
             ),
             (
                 "[2811月2026 12:34:56.123] [Server thread/ERROR] [net.minecraft.server.MinecraftServer/]: localized",
                 LogLevel::Error,
                 "[Server thread/ERROR]",
+                "",
                 "localized",
             ),
             (
                 "[2026-11-06T12:34:56.123+08:00] [Worker-Main-1/ERROR] [mod/logger]: 中文",
                 LogLevel::Error,
                 "[Worker-Main-1/ERROR]",
+                "",
+                "中文",
+            ),
+            (
+                "[2026-11-06T12:34:56] [Worker-Main-1/ERROR] [mod/logger]: 中文",
+                LogLevel::Error,
+                "[Worker-Main-1/ERROR]",
+                "",
                 "中文",
             ),
             (
                 "2013-10-15 16:20:00 [SEVERE] This crash report has been saved to: crash.txt",
                 LogLevel::Error,
                 "[SEVERE]",
+                "",
                 "This crash report has been saved to: crash.txt",
             ),
         ];
 
-        for (line, expected_level, expected_span, expected_body) in cases {
+        for (line, expected_level, expected_span, expected_prefix_tail, expected_body) in cases {
             let parsed = parse_header(line).unwrap_or_else(|| panic!("expected header for {line}"));
             assert_eq!(parsed.level, expected_level, "{line}");
             assert_eq!(&line[parsed.level_span.clone()], expected_span, "{line}");
+            assert_eq!(
+                &line[parsed.level_span.end..parsed.prefix_end],
+                expected_prefix_tail,
+                "{line}"
+            );
             assert_eq!(parsed.body, expected_body, "{line}");
         }
     }
