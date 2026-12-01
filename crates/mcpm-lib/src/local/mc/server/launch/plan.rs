@@ -5,7 +5,7 @@ use crate::local::{
     java::{capabilities, command, executable},
     mc::server::{
         authlib_injector::{self, JarPolicy},
-        config::{self, Platform},
+        config::{self, ArgumentPort, Platform},
         restart::RestartPolicy,
     },
 };
@@ -87,12 +87,12 @@ pub async fn prepare_with_overrides(
     prepare_with_progress(root, overrides, auth_policy, downloader, &|_| Ok(())).await
 }
 
-/// Single-read preparation output pairing the immutable Java execution plan with
-/// the validated supervision restart policy from `conf.toml`.
+/// Single-read preparation output pairing immutable Java input with derived server context.
 #[derive(Debug, Clone)]
 pub struct PreparedLaunch {
     pub plan: LaunchPlan,
     pub restart: RestartPolicy,
+    pub argument_port: ArgumentPort,
 }
 
 /// Observes preparation through a caller-owned callback without changing plan ownership.
@@ -108,8 +108,8 @@ pub async fn prepare_with_progress(
         .map(|prepared| prepared.plan)
 }
 
-/// Prepares both the single-run [`LaunchPlan`] and validated [`RestartPolicy`] from one
-/// locked configuration snapshot.
+/// Prepares the single-run [`PreparedLaunch`] ([`LaunchPlan`], validated [`RestartPolicy`],
+/// and command-line [`ArgumentPort`]) from one locked configuration snapshot.
 pub async fn prepare_launch_with_progress(
     root: &Path,
     overrides: &config::ConfigurationOverrides,
@@ -169,6 +169,11 @@ pub async fn prepare_launch_with_progress(
         };
         validate_agents(&jvm, &directory, &path)?;
     }
+    let argument_port = config::argument_port(
+        &launch.application.extra_arguments,
+        conf.server.port,
+        &conf.application.extra_arguments,
+    );
     let command = super::description::finish_command(&root, launch, conf, jvm)?;
     let arguments = command.arguments();
     // Environment options belong to Java. Only the launcher's @file switch matters
@@ -216,6 +221,7 @@ pub async fn prepare_launch_with_progress(
             revision,
         },
         restart,
+        argument_port,
     })
 }
 

@@ -267,6 +267,54 @@ fn import_retains_existing_conf_bytes_and_invalid_preserved_conf_blocks_publicat
 }
 
 #[test]
+fn effective_port_override_is_used_for_prepared_argument_context() -> Result<()> {
+    use crate::local::mc::server::{ServerLoader, launch};
+
+    let root = tempfile::tempdir()?;
+    let mut draft = vanilla_server()?;
+    draft.launch.application.extra_arguments = vec!["--config".into(), "--port".into()];
+    {
+        let lock = ServerLock::acquire_write(root.path())?;
+        commit_import(
+            root.path(),
+            &lock,
+            &MinecraftServerMetadata {
+                version: SERVER_METADATA_VERSION,
+                minecraft_version: "1.21.1".into(),
+                loader: ServerLoader::Vanilla,
+            },
+            Some(&draft),
+            &ConfigurationOverrides::default(),
+            OverwritePolicy::default(),
+        )?;
+    }
+    fs::write(root.path().join("conf.toml"), "[java]\n[server]\nport=25565\n")?;
+    fs::create_dir(root.path().join("server.properties"))?;
+
+    let mut overrides = ConfigurationOverrides::default();
+    let executable = std::env::current_exe()?;
+    overrides.set(
+        "java.executable",
+        executable.to_str().context("non-UTF-8 test executable")?,
+    )?;
+    overrides.parse("server.port=25566")?;
+    let prepared = tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(launch::prepare_launch_with_progress(
+            root.path(),
+            &overrides,
+            None,
+            || panic!("preparing a vanilla launch must not download"),
+            &|_| Ok(()),
+        ))?;
+    assert_eq!(
+        prepared.argument_port,
+        ArgumentPort::Specified(std::num::NonZeroU16::new(25566).unwrap())
+    );
+    Ok(())
+}
+
+#[test]
 fn runtime_overrides_follow_schema_and_order_list_operations_before_final_validation() {
     let source = "[java]\n[jvm.heap]\ninitial='3G'\nmaximum='2G'\n[jvm]\nextraArguments=['-Doriginal=yes']\n";
     let mut overrides = ConfigurationOverrides::default();

@@ -107,6 +107,7 @@ impl Operation for Prepare {
                     server: server.clone(),
                     plan: EncodedPlan::encode(&prepared.plan)?,
                     restart: prepared.restart,
+                    argument_port: prepared.argument_port,
                 }))
                 .await?;
             Ok(())

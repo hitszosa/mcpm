@@ -1,12 +1,12 @@
 //! RCON configuration selection and bounded exchanges; properties grammar has one shared codec.
 
 use super::super::properties;
-use super::LaunchPlan;
+use super::{LaunchPlan, network::TcpListeners};
 use anyhow::{Context, Result, ensure};
 use bytes::BytesMut;
 use std::{
     io,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     pin::Pin,
     sync::{
         Arc,
@@ -134,37 +134,10 @@ impl Connection {
     }
 }
 fn verify_owner(address: SocketAddr, java_pid: u32) -> Result<()> {
-    use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
-    let sockets = netstat2::iterate_sockets_info(
-        AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6,
-        ProtocolFlags::TCP,
-    )
-    .context("cannot establish RCON listener ownership")?;
-    let mut found = false;
-    for socket in sockets {
-        let socket = socket.context("cannot inspect RCON listener ownership")?;
-        if let ProtocolSocketInfo::Tcp(tcp) = &socket.protocol_socket_info
-            && tcp.state == TcpState::Listen
-            && tcp.local_port == address.port()
-            && (tcp.local_addr.to_canonical() == address.ip().to_canonical()
-                || tcp.local_addr.is_unspecified()
-                // Darwin reports IPv4 sockets on a dual-stack Java listener as ::127.0.0.1.
-                || matches!((tcp.local_addr, address.ip()),
-                    (IpAddr::V6(local), IpAddr::V4(target)) if local.to_ipv4() == Some(target)))
-        {
-            ensure!(
-                !socket.associated_pids.is_empty()
-                    && socket.associated_pids.iter().all(|pid| *pid == java_pid),
-                "configured RCON listener is not exclusively owned by this Java process"
-            );
-            found = true;
-        }
-    }
-    ensure!(
-        found,
-        "this Java process does not yet own the configured RCON listener"
-    );
-    Ok(())
+    TcpListeners::read()
+        .context("cannot establish RCON listener ownership")?
+        .verify_owner(address, java_pid)
+        .context("cannot establish RCON listener ownership")
 }
 
 /// Bounds the standard codec before rcon allocates a frame from the peer-provided length.

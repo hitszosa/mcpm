@@ -12,6 +12,8 @@ use std::{fs, path::Path};
 mod types;
 pub use types::*;
 mod application;
+pub use application::ArgumentPort;
+pub(super) use application::argument_port;
 mod authlib_injector;
 pub use authlib_injector::{AuthlibInjector, FeatureOption};
 pub(crate) mod tuning;

@@ -391,6 +391,7 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             server: prepared.server,
             plan: prepared.plan,
             restart: prepared.restart,
+            argument_port: prepared.argument_port,
             communication: args.execution.communication.into(),
             launch_request_id: uuid::Uuid::new_v4().to_string(),
         }).await?;

@@ -7,7 +7,7 @@ pub use mcpm_lib::local::mc::{
 };
 use mcpm_lib::local::mc::server::{
     authlib_injector::JarPolicy,
-    config::ConfigurationOverrides,
+    config::{ArgumentPort, ConfigurationOverrides},
     launch::LaunchPlan,
     restart::{ExitKind, RestartPolicy},
 };
@@ -39,6 +39,8 @@ pub struct Prepared {
     pub plan: EncodedPlan,
     #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
     pub restart: RestartPolicy,
+    #[serde(default)]
+    pub argument_port: ArgumentPort,
 }
 #[derive(Serialize, Deserialize)]
 pub enum PrepareEvent {
@@ -54,6 +56,8 @@ pub struct LaunchInput {
     pub plan: EncodedPlan,
     #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
     pub restart: RestartPolicy,
+    #[serde(default)]
+    pub argument_port: ArgumentPort,
     pub communication: Communication,
     pub launch_request_id: String,
 }
