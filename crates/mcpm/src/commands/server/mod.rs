@@ -6,14 +6,21 @@ use clap::{Args, Subcommand};
 mod add_loader;
 mod after_help;
 mod attach;
+mod exec;
 mod git_output;
 mod info;
 mod init;
+mod kill;
 mod launch;
 mod loader_spec;
+mod logs;
 mod mods;
 mod new;
+mod shim_support;
 mod stash;
+mod status;
+mod stop;
+mod wait;
 
 #[derive(Args, Debug)]
 pub(crate) struct ServerArgs {
@@ -33,8 +40,20 @@ enum ServerCommand {
     Launch(launch::LaunchArgs),
     /// Attach to an existing Java instance without starting it (TUI, Console, Raw).
     Attach(attach::AttachArgs),
+    /// Inspect or follow managed server logs without sending commands (Console, Raw).
+    Logs(logs::LogsArgs),
+    /// Execute Minecraft server commands without entering attach (Console, Raw).
+    Exec(exec::ExecArgs),
+    /// Gracefully stop a running server or cancel a pending auto-restart (Console, Raw).
+    Stop(stop::StopArgs),
+    /// Force-kill a managed Java process or cancel a pending auto-restart (Console, Raw).
+    Kill(kill::KillArgs),
+    /// Wait until a managed server reaches done, rcon, or exited (Console, Raw).
+    Wait(wait::WaitArgs),
     /// Show server metadata from .mcpm/server.json.
     Info(info::InfoArgs),
+    /// Show current server status without changing it (Console, Raw).
+    Status(status::StatusArgs),
     /// Inspect mods associated with a registered server.
     Mods(mods::ModsArgs),
     /// Save, inspect and switch complete Mod snapshots (Console, Raw).
@@ -45,7 +64,21 @@ enum ServerCommand {
     Debug(crate::commands::debug::DebugArgs),
 }
 
-pub(crate) fn configure_launch(command: clap::Command, inherited: &[clap::Arg]) -> clap::Command {
+/// Canonical categorized subcommand layout shared by `mcpm`, `mcpm-server`, and `mcpm-tools server`.
+pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+    ("Setup & Inspection", &["new", "init", "info"]),
+    ("Configuration", &["add-loader"]),
+    (
+        "Server Operations",
+        &[
+            "launch", "attach", "status", "logs", "exec", "stop", "kill", "wait",
+        ],
+    ),
+    ("Mod Management", &["mods", "stash"]),
+    ("Other", &["crash-report", "debug", "help"]),
+];
+
+pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap::Command {
     let mut globals = inherited.to_vec();
     globals.extend(
         command
@@ -53,9 +86,10 @@ pub(crate) fn configure_launch(command: clap::Command, inherited: &[clap::Arg]) 
             .filter(|arg| arg.is_global_set())
             .cloned(),
     );
-    command.mut_subcommand("launch", |launch| {
+    let command = command.mut_subcommand("launch", |launch| {
         launch::configure_shortcuts(launch, &globals)
-    })
+    });
+    crate::help::grouped_subcommands(command, HELP_GROUPS)
 }
 
 pub(crate) fn run(
@@ -74,10 +108,16 @@ pub(crate) fn run(
         }
         ServerCommand::Launch(args) => return launch::run(args, ssh),
         ServerCommand::Attach(args) => return attach::run(args, ssh),
+        ServerCommand::Logs(args) => return logs::run(args, ssh),
+        ServerCommand::Exec(args) => return exec::run(args, ssh),
+        ServerCommand::Stop(args) => return stop::run(args, ssh),
+        ServerCommand::Kill(args) => return kill::run(args, ssh),
+        ServerCommand::Wait(args) => return wait::run(args, ssh),
         ServerCommand::New(args) => return new::run(args, ssh),
         ServerCommand::Init(args) => init::run(args, ssh),
         ServerCommand::AddLoader(args) => add_loader::run(args, ssh),
         ServerCommand::Info(args) => return info::run(args, ssh),
+        ServerCommand::Status(args) => return status::run(args, ssh),
         ServerCommand::Mods(args) => mods::run(args, ssh),
         ServerCommand::Stash(args) => stash::run(args, ssh),
         ServerCommand::CrashReport(args) => crate::commands::crash_report::run(args, ssh),

@@ -154,7 +154,7 @@ impl Runtime {
         let mut lane = self.commands.lock().await;
         let command = input.text.trim();
         let is_stop = command.strip_prefix('/').unwrap_or(command) == "stop";
-        let action = self.transition(|machine| machine.command(is_stop));
+        let action = self.transition(|machine| machine.command(is_stop && !input.require_rcon));
         let (generation, pid) = match action {
             CommandAction::Dispatch { generation, pid } => (generation, pid),
             CommandAction::Cancelled(channel) => {
@@ -180,6 +180,16 @@ impl Runtime {
                 channel,
                 restarting,
             } => {
+                if input.require_rcon {
+                    bail!(
+                        "{}",
+                        if restarting {
+                            "RCON is required while Java is restarting"
+                        } else {
+                            "RCON is required but Java has exited"
+                        }
+                    );
+                }
                 return Ok(CommandResult {
                     status: CommandStatus::Exited,
                     channel,
@@ -197,7 +207,10 @@ impl Runtime {
             }
         };
         let mut hash = blake3::Hasher::new();
-        hash.update(&[u8::from(input.visibility == CommandVisibility::Internal)]);
+        hash.update(&[
+            u8::from(input.visibility == CommandVisibility::Internal),
+            u8::from(input.require_rcon),
+        ]);
         hash.update(input.text.as_bytes());
         let digest = hash.finalize().to_hex().to_string();
         let identity = format!("{}:{}", input.listener_id, input.command_id);
@@ -207,6 +220,35 @@ impl Runtime {
             .filter(|active| active.id == generation)
             .expect("dispatch has active generation command I/O");
         let history = history.as_mut().expect("active command history");
+        if let Some(previous) = history.find(&identity, &digest)? {
+            return Ok(previous);
+        }
+        let attempt = match active
+            .connection
+            .take()
+            .filter(rcon::Connection::is_connected)
+        {
+            Some(connection) => Some(Ok(connection)),
+            None => match &active.rcon_settings {
+                Some(settings) => Some(rcon::Connection::connect_owned(settings, pid).await),
+                None => None,
+            },
+        };
+        if input.require_rcon && !matches!(attempt, Some(Ok(_))) {
+            self.transition(|machine| machine.rcon(generation, false));
+            match attempt {
+                Some(Err(error)) => {
+                    bail!("RCON is required but unavailable: {error:#}");
+                }
+                None => {
+                    if let Some(config_error) = &active.configuration_error {
+                        bail!("RCON is required but configuration is invalid: {config_error}");
+                    }
+                    bail!("RCON is required but not enabled for this server");
+                }
+                Some(Ok(_)) => unreachable!(),
+            }
+        }
         let mut result = CommandResult {
             status: CommandStatus::Accepted,
             channel: Channel::Stdin,
@@ -221,17 +263,6 @@ impl Runtime {
         if is_stop {
             self.transition(|machine| machine.begin_stop(generation));
         }
-        let attempt = match active
-            .connection
-            .take()
-            .filter(rcon::Connection::is_connected)
-        {
-            Some(connection) => Some(Ok(connection)),
-            None => match &active.rcon_settings {
-                Some(settings) => Some(rcon::Connection::connect_owned(settings, pid).await),
-                None => None,
-            },
-        };
         match attempt {
             Some(Ok(mut connection)) => {
                 active.ever_connected = true;

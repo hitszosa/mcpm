@@ -157,6 +157,7 @@ impl Runtime {
         let mut cursor = self.shared.lock().unwrap().events.next;
         let ready: std::result::Result<CommandEvent, ErrorReport> = Ok(CommandEvent::Ready);
         write_frame(writer, &ready).await?;
+        let _listener = CommandListener::new(&self.listeners);
         loop {
             updates.borrow_and_update();
             let event = self.shared.lock().unwrap().events.read(&mut cursor);
@@ -205,6 +206,7 @@ impl Runtime {
             "EndpointCollision: endpoint belongs to a different run; refusing request"
         );
         match request {
+            Request::FullStatus { .. } => Ok(serde_json::to_value(self.full_status().await)?),
             Request::LaunchResult { request_id, .. } => {
                 ensure!(
                     request_id == self.launch_request_id,
@@ -221,5 +223,20 @@ impl Runtime {
             Request::Commands(_) => bail!("command results require a dedicated channel"),
             Request::Command(input) => Ok(serde_json::to_value(self.command(input).await?)?),
         }
+    }
+}
+
+struct CommandListener<'a>(&'a AtomicUsize);
+
+impl<'a> CommandListener<'a> {
+    fn new(listeners: &'a AtomicUsize) -> Self {
+        listeners.fetch_add(1, Ordering::Relaxed);
+        Self(listeners)
+    }
+}
+
+impl Drop for CommandListener<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }

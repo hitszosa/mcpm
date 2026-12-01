@@ -1,7 +1,6 @@
 //! Per-generation properties snapshot and communication selection, without credential diagnostics.
 
-use super::state::{PlannedGamePort, PlannedPortSource};
-use crate::operations::server::shim::Communication;
+use crate::operations::server::shim::{Communication, PlannedGamePortInfo, PlannedPortSource};
 use anyhow::{Result, ensure};
 use mcpm_lib::local::mc::server::{
     config::ArgumentPort,
@@ -17,7 +16,7 @@ pub(super) enum Startup {
 }
 
 pub(super) struct GenerationConfiguration {
-    pub(super) planned_game_port: PlannedGamePort,
+    pub(super) planned_game_port: Option<PlannedGamePortInfo>,
     pub(super) rcon_config: RconEndpointConfig,
     pub(super) rcon_settings: Option<rcon::Settings>,
     pub(super) configuration_error: Option<String>,
@@ -43,23 +42,23 @@ impl GenerationConfiguration {
         let document = properties::properties_path_in_working_directory(directory)
             .and_then(|path| Properties::read_selected(&path, keys));
         let planned_game_port = match argument_port {
-            ArgumentPort::Specified(port) => PlannedGamePort::Known {
+            ArgumentPort::Specified(port) => Some(PlannedGamePortInfo {
                 port,
                 source: PlannedPortSource::Argument,
-            },
+            }),
             ArgumentPort::NotSpecified => match document
                 .as_ref()
                 .ok()
                 .and_then(Option::as_ref)
                 .and_then(|properties| properties.server_port().ok())
             {
-                Some(PortField::Valid(port)) => PlannedGamePort::Known {
+                Some(PortField::Valid(port)) => Some(PlannedGamePortInfo {
                     port,
                     source: PlannedPortSource::Properties,
-                },
-                _ => PlannedGamePort::Unknown,
+                }),
+                _ => None,
             },
-            ArgumentPort::Unknown => PlannedGamePort::Unknown,
+            ArgumentPort::Unknown => None,
         };
         let rcon_config = match &document {
             Ok(Some(properties)) => properties.rcon().endpoint_config(),
@@ -131,7 +130,7 @@ mod tests {
             Communication::Stdin,
             Startup::Initial,
         )?;
-        assert!(matches!(zero.planned_game_port, PlannedGamePort::Unknown));
+        assert!(zero.planned_game_port.is_none());
 
         fs::write(&path, "server-port=\\uZZZZ\n")?;
         let explicit = load(
@@ -141,7 +140,7 @@ mod tests {
             Startup::Initial,
         )?;
         assert!(
-            matches!(explicit.planned_game_port, PlannedGamePort::Known { port, source: PlannedPortSource::Argument } if port.get() == 25566)
+            matches!(explicit.planned_game_port, Some(PlannedGamePortInfo { port, source: PlannedPortSource::Argument }) if port.get() == 25566)
         );
 
         fs::write(&path, "server-port=25567\n")?;
@@ -152,7 +151,7 @@ mod tests {
             Startup::Initial,
         )?;
         assert!(
-            matches!(configured.planned_game_port, PlannedGamePort::Known { port, source: PlannedPortSource::Properties } if port.get() == 25567)
+            matches!(configured.planned_game_port, Some(PlannedGamePortInfo { port, source: PlannedPortSource::Properties }) if port.get() == 25567)
         );
         let ambiguous = load(
             root.path(),
@@ -160,10 +159,7 @@ mod tests {
             Communication::Stdin,
             Startup::Initial,
         )?;
-        assert!(matches!(
-            ambiguous.planned_game_port,
-            PlannedGamePort::Unknown
-        ));
+        assert!(ambiguous.planned_game_port.is_none());
         Ok(())
     }
 
@@ -177,10 +173,7 @@ mod tests {
             Startup::Initial,
         )?;
         assert!(matches!(missing.rcon_config, RconEndpointConfig::Disabled));
-        assert!(matches!(
-            missing.planned_game_port,
-            PlannedGamePort::Unknown
-        ));
+        assert!(missing.planned_game_port.is_none());
         assert!(missing.rcon_settings.is_none());
         assert!(missing.configuration_error.is_none());
         let error = load(
@@ -241,7 +234,7 @@ mod tests {
             ] {
                 let config = load(root.path(), ArgumentPort::NotSpecified, mode, startup)?;
                 assert!(
-                    matches!(config.planned_game_port, PlannedGamePort::Known { port: actual, source: PlannedPortSource::Properties } if actual.get() == port + 1)
+                    matches!(config.planned_game_port, Some(PlannedGamePortInfo { port: actual, source: PlannedPortSource::Properties }) if actual.get() == port + 1)
                 );
                 assert!(
                     matches!(&config.rcon_config, RconEndpointConfig::Configured { port: actual, default_port: false, .. } if *actual == port)

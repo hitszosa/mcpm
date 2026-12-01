@@ -154,6 +154,16 @@ impl Operation for Inspect {
     }
 }
 
+pub struct FullStatus;
+impl Operation for FullStatus {
+    const ID: &'static str = "server.shim.full_status";
+    type Input = FullStatusInput;
+    type Output = FullStatusOutput;
+    async fn run(input: Self::Input) -> Result<Self::Output> {
+        shim::full_status(input).await
+    }
+}
+
 pub struct SubscribeStatus;
 impl Operation for SubscribeStatus {
     const ID: &'static str = "server.shim.status";

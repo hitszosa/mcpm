@@ -1,25 +1,64 @@
-//! Frontend history replay: retain arrival-ordered logical lines across stdout and stderr
-//! up to an inspect snapshot, then follow the same unified log Channel.
+//! Shared frontend log stream reader: line-bounded tail replay, cursor resume, and live follow
+//! across arrival-ordered stdout and stderr chunks.
+
+use std::collections::VecDeque;
 
 use anyhow::Result;
 use mcpm_backend::operations::server::shim::{
-    CursorRange, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, ShimRef, Source, SubscribeLogs,
+    CursorRange, Gap, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, ShimRef, Source,
+    SubscribeLogs,
 };
 use mcpm_exec::{operation::StreamingOutput, service::Executor};
-use std::collections::VecDeque;
 
-pub(super) struct Opened {
+/// Optional filter limiting which Java output streams are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SourceFilter {
+    #[default]
+    All,
+    Stdout,
+    Stderr,
+}
+
+impl SourceFilter {
+    pub(crate) fn matches(self, source: Source) -> bool {
+        match self {
+            Self::All => true,
+            Self::Stdout => source == Source::Stdout,
+            Self::Stderr => source == Source::Stderr,
+        }
+    }
+}
+
+/// Opened unified log stream after any bounded historical tail has been buffered.
+pub(crate) struct Opened {
     pub channel: StreamingOutput<LogBatch>,
     pub pending: Option<LogBatch>,
     pub history: VecDeque<(Source, Vec<u8>)>,
+    pub history_gap: Option<Gap>,
+    pub history_cursor: u64,
+    pub finished: bool,
 }
 
-pub(super) async fn open(
+/// Opens the unified log channel and optionally buffers the last `lines` logical lines up to
+/// `range.latest`, preserving any live bytes beyond `range.latest` in `pending`.
+pub(crate) async fn open(
     executor: &Executor,
     reference: &ShimRef,
     cursor: Option<u64>,
     range: &CursorRange,
     lines: Option<usize>,
+) -> Result<Opened> {
+    open_filtered(executor, reference, cursor, range, lines, SourceFilter::All).await
+}
+
+/// Same as [`open`], but applies `filter` when counting retained logical lines in `Tail`.
+pub(crate) async fn open_filtered(
+    executor: &Executor,
+    reference: &ShimRef,
+    cursor: Option<u64>,
+    range: &CursorRange,
+    lines: Option<usize>,
+    filter: SourceFilter,
 ) -> Result<Opened> {
     let start = match lines {
         Some(0) => Some(range.latest),
@@ -35,18 +74,33 @@ pub(super) async fn open(
             max_items: 32,
         })
         .await?;
-    let mut tail = Tail::new(lines.unwrap_or(0));
+    let mut tail = Tail::new(lines.unwrap_or(0), filter);
     let mut position = start.unwrap_or(0);
     let mut pending: Option<LogBatch> = None;
+    let mut history_gap: Option<Gap> = None;
+    let mut finished = false;
     if lines.is_some_and(|lines| lines > 0) {
         while position < range.latest {
             let Some(batch) = channel.next().await else {
                 break;
             };
             let batch = batch?;
-            if batch.gap.is_some() {
+            if let Some(gap) = &batch.gap {
                 // Never glue pre-gap partial bytes onto post-gap chunks.
                 tail.finish();
+                if gap.from < range.latest {
+                    let capped_to = gap.to.min(range.latest);
+                    history_gap = Some(match history_gap {
+                        Some(existing) => Gap {
+                            from: existing.from,
+                            to: capped_to,
+                        },
+                        None => Gap {
+                            from: gap.from,
+                            to: capped_to,
+                        },
+                    });
+                }
             }
             let mut live = Vec::new();
             for chunk in batch.batch {
@@ -66,7 +120,13 @@ pub(super) async fn open(
                 }
             }
             position = batch.next_cursor;
-            let live_gap = batch.gap.filter(|gap| gap.to > range.latest);
+            finished = batch.finished;
+            let live_gap = batch.gap.and_then(|gap| {
+                (gap.to > range.latest).then_some(Gap {
+                    from: gap.from.max(range.latest),
+                    to: gap.to,
+                })
+            });
             pending = Some(LogBatch {
                 batch: live,
                 next_cursor: position,
@@ -86,7 +146,28 @@ pub(super) async fn open(
         channel,
         pending,
         history: tail.lines,
+        history_gap,
+        history_cursor: position.min(range.latest),
+        finished,
     })
+}
+
+/// Replays buffered history lines in arrival order, passing `finish_after = true` when an
+/// unterminated entry is followed by another entry from the same stream.
+pub(crate) fn emit_history(
+    lines: Vec<(Source, Vec<u8>)>,
+    mut on_entry: impl FnMut(Source, &[u8], bool) -> Result<()>,
+) -> Result<()> {
+    let mut last_by_source = [None; 2];
+    for (index, (source, _)) in lines.iter().enumerate() {
+        last_by_source[usize::from(*source == Source::Stderr)] = Some(index);
+    }
+    for (index, (source, bytes)) in lines.into_iter().enumerate() {
+        let finish_after =
+            !bytes.ends_with(b"\n") && last_by_source[usize::from(source == Source::Stderr)] != Some(index);
+        on_entry(source, &bytes, finish_after)?;
+    }
+    Ok(())
 }
 
 struct Tail {
@@ -94,19 +175,24 @@ struct Tail {
     partial: [Vec<u8>; 2],
     last_partial: Option<Source>,
     limit: usize,
+    filter: SourceFilter,
 }
 
 impl Tail {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, filter: SourceFilter) -> Self {
         Self {
             lines: VecDeque::new(),
             partial: [Vec::new(), Vec::new()],
             last_partial: None,
             limit,
+            filter,
         }
     }
 
     fn push(&mut self, source: Source, bytes: &[u8]) {
+        if !self.filter.matches(source) {
+            return;
+        }
         let idx = usize::from(source == Source::Stderr);
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
             self.partial[idx].extend_from_slice(part);
@@ -153,7 +239,7 @@ mod tests {
 
     #[test]
     fn fragments_preserve_interleaved_sources_and_unterminated_raw_bytes() {
-        let mut tail = Tail::new(3);
+        let mut tail = Tail::new(3, SourceFilter::All);
         tail.push(Source::Stdout, b"old\nfir");
         tail.push(Source::Stderr, b"warn\n");
         tail.push(Source::Stdout, b"st\r\n\xffpar");
@@ -165,6 +251,23 @@ mod tests {
                 (Source::Stderr, b"warn\n".to_vec()),
                 (Source::Stdout, b"first\r\n".to_vec()),
                 (Source::Stdout, b"\xffpartial".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn source_filter_counts_only_selected_stream_lines() {
+        let mut tail = Tail::new(2, SourceFilter::Stderr);
+        tail.push(Source::Stderr, b"e1\n");
+        tail.push(Source::Stdout, b"o1\no2\no3\n");
+        tail.push(Source::Stderr, b"e2\n");
+        tail.push(Source::Stderr, b"e3\n");
+        tail.finish();
+        assert_eq!(
+            tail.lines.into_iter().collect::<Vec<_>>(),
+            vec![
+                (Source::Stderr, b"e2\n".to_vec()),
+                (Source::Stderr, b"e3\n".to_vec()),
             ]
         );
     }

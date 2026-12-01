@@ -24,6 +24,7 @@ const RUNNING_LOCK: &str = "running.lock";
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
     Inspect(InspectInput),
+    FullStatus { run_id: String },
     Command(CommandInput),
     Logs(LogsInput),
     Status(StatusInput),
@@ -45,7 +46,7 @@ impl Request {
             Self::Status(input) => &input.reference,
             Self::Commands(input) => &input.reference,
             Self::Kill(input) => &input.reference,
-            Self::LaunchResult { .. } => return None,
+            Self::FullStatus { .. } | Self::LaunchResult { .. } => return None,
         };
         Some((&reference.server, Some(&reference.run_id)))
     }
@@ -57,12 +58,13 @@ impl Request {
             Self::Status(input) => input.reference.server = server,
             Self::Commands(input) => input.reference.server = server,
             Self::Kill(input) => input.reference.server = server,
-            Self::LaunchResult { .. } => {}
+            Self::FullStatus { .. } | Self::LaunchResult { .. } => {}
         }
     }
     fn run_id(&self) -> Option<&str> {
         match self {
             Self::Inspect(input) => input.run_id.as_deref(),
+            Self::FullStatus { run_id } => Some(run_id),
             Self::Command(input) => Some(&input.reference.run_id),
             Self::Logs(input) => Some(&input.reference.run_id),
             Self::Status(input) => Some(&input.reference.run_id),
@@ -219,17 +221,24 @@ pub async fn serve() -> Result<()> {
 /// or writing any files.
 pub(crate) fn ensure_inactive_readonly(server: &Path) -> Result<()> {
     let server = std::fs::canonicalize(server).context("failed to resolve server root")?;
+    if let Some(directory) = existing_run_directory(&server)? {
+        ensure_inactive_in_directory(&directory)?;
+    }
+    Ok(())
+}
+
+fn existing_run_directory(server: &Path) -> Result<Option<PathBuf>> {
     let directory = server.join(".mcpm/run");
     let metadata = match std::fs::symlink_metadata(&directory) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("failed to inspect shim run directory"),
     };
     ensure!(
         metadata.is_dir() && !metadata.file_type().is_symlink(),
         "shim run directory must be a directory and not a symlink"
     );
-    ensure_inactive_in_directory(&directory)
+    Ok(Some(directory))
 }
 
 /// Acquires a shared or exclusive OS lock on `.mcpm/run/running.lock` for lock debugging.
@@ -372,8 +381,7 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
         // A matching receipt proves this run ended, even after the folder was moved.
         // Never send a stale record to an endpoint now owned by another server.
         let finished = read_receipt(&directory)?.filter(|receipt| {
-            receipt.snapshot.reference == record.reference
-                && receipt.snapshot.state.is_exited()
+            receipt.snapshot.reference == record.reference && receipt.snapshot.state.is_exited()
         });
         publish(&directory.join("instance.json"), &record)?;
         if let Some(receipt) = finished {
@@ -416,11 +424,13 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
         Some(plan) => plan,
         None => input.plan.decode()?,
     };
-    let current_revision =
-        mcpm_lib::local::mc::server::config::read_revision_locked(&input.server, &server_lock)
-            .context(
-                "cannot launch server while configuration is unavailable or has an unfinished publication",
-            )?;
+    let current_revision = mcpm_lib::local::mc::server::config::read_revision_locked(
+        &input.server,
+        &server_lock,
+    )
+    .context(
+        "cannot launch server while configuration is unavailable or has an unfinished publication",
+    )?;
     ensure!(
         current_revision == *plan.revision(),
         "server configuration changed after launch preparation; prepare a new launch plan"
@@ -510,6 +520,67 @@ impl RunHint {
 impl Drop for RunHint {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub(crate) async fn full_status(input: FullStatusInput) -> Result<FullStatusOutput> {
+    let server = std::fs::canonicalize(&input.server).context("failed to resolve server root")?;
+    crate::workspace::require_current(&server)?;
+    let Some(directory) = existing_run_directory(&server)? else {
+        return Ok(FullStatusOutput::NoManagedRun { server });
+    };
+    let Some(record) = read_optional::<Record>(&directory.join("instance.json"))? else {
+        ensure!(
+            !is_running(&directory)?,
+            "running lock is held but there is no shim instance record"
+        );
+        return Ok(FullStatusOutput::NoManagedRun { server });
+    };
+    ensure!(record.version == 1, "unsupported shim discovery version");
+
+    let receipt = || {
+        Ok::<_, anyhow::Error>(terminal_status(&record, Some(&server))?.map(|snapshot| {
+            FullStatusOutput::Managed(FullStatusSnapshot {
+                snapshot,
+                live: None,
+            })
+        }))
+    };
+    if let Some(finished) = receipt()? {
+        return Ok(finished);
+    }
+
+    let error = if is_running(&directory)? {
+        match request(
+            &record,
+            &Request::FullStatus {
+                run_id: record.reference.run_id.clone(),
+            },
+        )
+        .await
+        {
+            Ok(value) => {
+                let mut status: FullStatusSnapshot =
+                    serde_json::from_value(value).context("invalid shim full status response")?;
+                status.snapshot.reference.server = server;
+                return Ok(FullStatusOutput::Managed(status));
+            }
+            Err(error) if error.is::<Rejected>() => return Err(error),
+            Err(error) => error.context("shim unreachable; Java may still be running (unmanaged)"),
+        }
+    } else {
+        anyhow::anyhow!(
+            "shim is unmanaged or this is a copied running record; Java's exit was not confirmed"
+        )
+    };
+
+    // The shim may publish its receipt and drop the endpoint or lock after discovery.
+    match receipt() {
+        Ok(Some(finished)) => Ok(finished),
+        Ok(None) => Err(error),
+        Err(receipt_error) => {
+            Err(error.context(format!("failed to recheck exit receipt: {receipt_error:#}")))
+        }
     }
 }
 
@@ -659,11 +730,14 @@ pub(crate) async fn subscribe_status(
         sender.send(snapshot).await?;
         return Ok(());
     }
-    if let Some(server) = &server {
-        ensure!(
-            is_running(&server.join(".mcpm/run"))?,
-            "shim is unmanaged or this is a copied running record; Java's exit was not confirmed"
-        );
+    if let Some(server) = &server
+        && !is_running(&server.join(".mcpm/run"))?
+    {
+        if let Some(snapshot) = terminal_status(&record, Some(server))? {
+            sender.send(snapshot).await?;
+            return Ok(());
+        }
+        bail!("shim is unmanaged or this is a copied running record; Java's exit was not confirmed");
     }
     let endpoint = Endpoint::for_key(&record.key)?;
     let connection = tokio::time::timeout(Duration::from_secs(2), endpoint.connect())
@@ -672,20 +746,52 @@ pub(crate) async fn subscribe_status(
     let (mut reader, mut writer) = match connection {
         Ok(connection) => connection,
         Err(error) => {
-            if let Some(snapshot) = terminal_status(&record, server.as_deref())? {
-                sender.send(snapshot).await?;
-                return Ok(());
-            }
-            return Err(error).context("state Channel unreachable; Java may still be running");
+            let error = error.context("state Channel unreachable; Java may still be running");
+            return match terminal_status(&record, server.as_deref()) {
+                Ok(Some(snapshot)) => {
+                    sender.send(snapshot).await?;
+                    Ok(())
+                }
+                Ok(None) => Err(error),
+                Err(receipt_error) => {
+                    Err(error.context(format!("failed to recheck exit receipt: {receipt_error:#}")))
+                }
+            };
         }
     };
-    write_frame(&mut writer, &request_input).await?;
+    if let Err(error) = write_frame(&mut writer, &request_input).await {
+        return match terminal_status(&record, server.as_deref()) {
+            Ok(Some(snapshot)) => {
+                sender.send(snapshot).await?;
+                Ok(())
+            }
+            Ok(None) => Err(error),
+            Err(receipt_error) => {
+                Err(error.context(format!("failed to recheck exit receipt: {receipt_error:#}")))
+            }
+        };
+    }
     loop {
-        let reply: std::result::Result<Snapshot, ErrorReport> =
-            tokio::time::timeout(timeout, read_frame(&mut reader))
-                .await
-                .context("state Channel heartbeat timed out; Java's exit is not confirmed")?
-                .context("state Channel disconnected before a final Java exit snapshot")?;
+        let frame = tokio::time::timeout(timeout, read_frame(&mut reader))
+            .await
+            .context("state Channel heartbeat timed out; Java's exit is not confirmed")?;
+        let reply: std::result::Result<Snapshot, ErrorReport> = match frame {
+            Ok(reply) => reply,
+            Err(error) => {
+                let error = error
+                    .context("state Channel disconnected before a final Java exit snapshot");
+                return match terminal_status(&record, server.as_deref()) {
+                    Ok(Some(snapshot)) => {
+                        sender.send(snapshot).await?;
+                        Ok(())
+                    }
+                    Ok(None) => Err(error),
+                    Err(receipt_error) => Err(error.context(format!(
+                        "failed to recheck exit receipt: {receipt_error:#}"
+                    ))),
+                };
+            }
+        };
         let mut snapshot = reply.map_err(ErrorReport::into_error)?;
         if let Some(server) = &server {
             snapshot.reference.server = server.clone();
@@ -809,7 +915,10 @@ async fn request(record: &Record, input: &Request) -> Result<Value> {
     let reply: std::result::Result<Value, ErrorReport> =
         tokio::time::timeout(Duration::from_secs(15), read_frame(&mut reader))
             .await
-            .context("shim request timed out; command outcome may be unknown")??;
+            .with_context(|| match input {
+                Request::FullStatus { .. } => "shim full status request timed out",
+                _ => "shim request timed out; command outcome may be unknown",
+            })??;
     reply.map_err(|report| Rejected(report.into_error()).into())
 }
 

@@ -1,8 +1,12 @@
 //! Shared Local/Remote attach flow; input, logs, status and control requests remain independent.
 
+use super::shim_support::{self, logs as history};
 use crate::{
     commands::{CommandOutcome as Exit, execution::Runtime},
-    display::server::attach::{Display, SendDecision, format_exit, help_page_count},
+    display::server::{
+        attach::{Display, SendDecision, help_page_count},
+        format_exit,
+    },
     ssh::SshArgs,
 };
 use anyhow::{Context, Result, ensure};
@@ -18,7 +22,6 @@ use tokio::{
 
 mod builtin;
 mod command_history;
-mod history;
 mod input;
 pub(super) const DEFAULT_INPUT_HEIGHT: u16 = 4;
 const MAX_HELP_PAGES: usize = 99;
@@ -132,10 +135,10 @@ fn after_help() -> clap::builder::StyledStr {
 #[command(after_help = after_help())]
 pub(super) struct AttachArgs {
     /// Registered server directory on the selected Host.
-    #[arg(long, value_name = "PATH", default_value = ".")]
+    #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
     /// Number of retained history lines to replay; defaults to terminal height (24 when unavailable).
-    #[arg(long, value_name = "LINES")]
+    #[arg(short = 'n', long, value_name = "LINES")]
     history_lines: Option<usize>,
     /// Initial inline input height, adjustable while attached.
     #[arg(long, default_value_t = DEFAULT_INPUT_HEIGHT, value_parser = clap::value_parser!(u16).range(3..), help = format!("Initial inline input height; {}+Up/Down adjusts it while attached", crate::display::server::attach::modifier_name()))]
@@ -362,7 +365,7 @@ pub(super) async fn flow(
             let id = uuid::Uuid::new_v4().to_string();
             submitted.insert(id.clone());
             commands.spawn(async move {
-                let result = send_command(
+                let result = shim_support::send_command(
                     &executor,
                     &reference,
                     &listener_id,
@@ -455,19 +458,13 @@ pub(super) async fn flow(
                 match event {
                 Some(Update::History(lines)) => {
                     if !lines.is_empty() { display.history_divider()?; }
-                    let mut last_by_source = [None; 2];
-                    for (index, (source, _)) in lines.iter().enumerate() {
-                        last_by_source[usize::from(*source == Source::Stderr)] = Some(index);
-                    }
-                    for (index, (source, bytes)) in lines.into_iter().enumerate() {
-                        let ends_newline = bytes.ends_with(b"\n");
-                        display.logs(source, &bytes)?;
-                        if !ends_newline
-                            && last_by_source[usize::from(source == Source::Stderr)] != Some(index)
-                        {
+                    history::emit_history(lines, |source, bytes, finish_after| {
+                        display.logs(source, bytes)?;
+                        if finish_after {
                             display.finish_source(source)?;
                         }
-                    }
+                        Ok(())
+                    })?;
                 }
                 Some(Update::Logs(batch)) => {
                     if let Some(gap) = batch.gap {
@@ -656,7 +653,7 @@ pub(super) async fn flow(
                             let id = uuid::Uuid::new_v4().to_string();
                             submitted.insert(id.clone());
                             actions.spawn(async move {
-                                let result = send_kill(&executor, &reference, &listener_id, id.clone()).await.map(Action::Kill);
+                                let result = shim_support::send_kill(&executor, &reference, &listener_id, id.clone()).await.map(Action::Kill);
                                 (id, result)
                             });
                         } else if !text.is_empty() {
@@ -766,7 +763,7 @@ async fn send_help_page(
     listener_id: &str,
     command: String,
 ) -> Option<String> {
-    let result = send_command(
+    let result = shim_support::send_command(
         executor,
         reference,
         listener_id,
@@ -781,41 +778,6 @@ async fn send_help_page(
         && result.channel == Channel::Rcon)
         .then_some(result.output)
         .flatten()
-}
-
-async fn send_command(
-    executor: &Executor,
-    reference: &ShimRef,
-    listener_id: &str,
-    command_id: String,
-    text: String,
-    visibility: CommandVisibility,
-) -> Result<CommandResult> {
-    executor
-        .call::<shim::Command>(CommandInput {
-            reference: reference.clone(),
-            listener_id: listener_id.into(),
-            command_id,
-            text,
-            visibility,
-        })
-        .await
-        .context("command outcome unknown on communication failure; do not replay")
-}
-
-async fn send_kill(
-    executor: &Executor,
-    reference: &ShimRef,
-    listener_id: &str,
-    command_id: String,
-) -> Result<KillResult> {
-    executor
-        .call::<Kill>(ControlInput {
-            reference: reference.clone(),
-            listener_id: listener_id.into(),
-            command_id,
-        })
-        .await
 }
 
 fn spawn_interrupt(
@@ -842,7 +804,7 @@ fn spawn_interrupt(
                 State::Running { .. } | State::Restarting { .. }
                     if info.state.server_status() != ServerStatus::Stopping =>
                 {
-                    send_command(
+                    shim_support::send_command(
                         &executor,
                         &reference,
                         &listener_id,
@@ -856,7 +818,7 @@ fn spawn_interrupt(
                 State::Running { .. }
                 | State::Restarting { .. }
                 | State::Stopping { .. }
-                | State::Killing => send_kill(&executor, &reference, &listener_id, id.clone())
+                | State::Killing => shim_support::send_kill(&executor, &reference, &listener_id, id.clone())
                     .await
                     .map(Action::Kill),
                 State::Exited { .. } => Ok(Action::Kill(KillResult::AlreadyExited)),

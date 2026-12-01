@@ -46,7 +46,7 @@ pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
         Program::McpmTools => root_command::<roots::ToolsRootArgs>(),
     };
     let root = match program {
-        Program::Mcpm | Program::McpmServer => crate::commands::server::configure_launch(root, &[]),
+        Program::Mcpm | Program::McpmServer => crate::commands::server::configure(root, &[]),
         Program::McpmTools => {
             let globals: Vec<_> = root
                 .get_arguments()
@@ -54,7 +54,7 @@ pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
                 .cloned()
                 .collect();
             root.mut_subcommand("server", |server| {
-                crate::commands::server::configure_launch(server, &globals)
+                crate::commands::server::configure(server, &globals)
             })
         }
         Program::Mcpmc | Program::McpmClient => root,
@@ -119,4 +119,48 @@ pub(crate) struct Invocation {
     pub(crate) command: Command,
     pub(crate) ssh: SshArgs,
     pub(crate) remote_logs: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn all_program_command_trees_have_valid_non_conflicting_clap_schemas() {
+        crate::program::CommandRoots::init(Program::Mcpm);
+        for program in [
+            Program::Mcpm,
+            Program::McpmServer,
+            Program::Mcpmc,
+            Program::McpmClient,
+            Program::McpmTools,
+        ] {
+            command(program, ColorChoice::Never).debug_assert();
+        }
+
+        let mcpm = command(Program::Mcpm, ColorChoice::Never);
+        let actual: HashSet<&str> = mcpm
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .filter(|name| *name != "help")
+            .collect();
+        let mut grouped = HashSet::new();
+        for (_, names) in crate::commands::server::HELP_GROUPS {
+            for &name in *names {
+                if name == "help" {
+                    continue;
+                }
+                assert!(
+                    grouped.insert(name),
+                    "duplicate server command {name:?} in HELP_GROUPS"
+                );
+            }
+        }
+        assert_eq!(
+            grouped, actual,
+            "HELP_GROUPS must match all visible ServerCommand subcommands exactly"
+        );
+    }
 }

@@ -10,20 +10,23 @@ Entry points:
 
 Examples use `mcpm`. See [README](../README.md) for general terminology, global options, and output modes.
 
-| Page | Content |
-| --- | --- |
-| [Create a server](new.md) | `new`; server creation, downloads, and optional mod loader setup. |
-| [Add a mod loader](add-loader.md) | `add-loader`; in-place Forge, Fabric, or NeoForge installation on a Vanilla server. |
-| [Basics](basics.md) | `info`, `info --upgrade`, `init`; explicit server identity and registration formats |
-| [Launch and attach](launch.md) | `launch`, `attach`; server startup and monitoring. |
-| [Stash](stash.md) | `create`, `switch`, `status`, `list`, `info`, `rename`, `delete`, `verify` |
+`mcpm --help` organizes server commands into five sections:
+
+| Section | Pages | Commands and scope |
+| --- | --- | --- |
+| **Setup & Inspection** | [Create a server](new.md), [Basics](basics.md) | `new`, `init`, `info`; create, register, inspect, and upgrade server metadata. |
+| **Configuration** | [Add a mod loader](add-loader.md) | `add-loader`; in-place Forge, Fabric, or NeoForge installation on a Vanilla server. |
+| **Server Operations** | [Launch and attach](launch.md), [Server status](status.md), [Server logs](logs.md), [Execute commands](exec.md), [Stop, kill, and wait](control.md) | `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`. |
+| **Mod Management** | [Stash](stash.md), [Legacy](../legacy/README.md) | `mods`, `stash` (`create`, `switch`, `status`, `list`, `info`, `rename`, `delete`, `verify`). |
+| **Other** | [Recursive command help](../debug/all-help.md), [Legacy](../legacy/README.md) | `crash-report`, `debug`, `help`. |
 
 ## Target selection
 
 | How to specify the target | Commands |
 | --- | --- |
 | Supply the path directly as the positional argument | `new`, `info`, `init` |
-| Specify `--server PATH` | `add-loader`, `launch`, `attach`, `stash` |
+| Specify `-s` / `--server PATH` | `add-loader`, `launch`, `attach`, `logs`, `exec`, `stop`, `kill`, `wait`, `status` |
+| Specify `--server PATH` | `stash` |
 
 When the target path is omitted, the current directory `.` is used.
 

@@ -11,17 +11,17 @@ mcpm new [OPTIONS] [DIR_PATH]
 | Argument or option | Description |
 | --- | --- |
 | `[DIR_PATH]` | Target directory; defaults to `.`. Must be absent or empty, with an existing parent directory. Files and symbolic links are rejected. |
-| `--version <VERSION>` | Minecraft version ID, `latest` (latest release), or `latest-snapshot`. Defaults to `latest`. |
-| `--loader <LOADER[:VERSION]>` | Mod loader to install after vanilla setup: `forge`, `fabric`, or `neoforge`, with an optional `:<version>` suffix. |
-| `--loader-version <VERSION>` | Exact loader version. Requires `--loader` and conflicts with inline `:<version>`. |
+| `-v`, `--version <VERSION>` | Minecraft version ID, `latest` (latest release), or `latest-snapshot`. Defaults to `latest`. |
+| `-l`, `--loader <LOADER[:VERSION]>` | Mod loader to install after vanilla setup: `forge`, `fabric`, or `neoforge`, with an optional `:<version>` suffix. |
+| `-L`, `--loader-version <VERSION>` | Exact loader version. Requires `--loader` and conflicts with inline `:<version>`. |
 | `--source <SOURCE1,SOURCE2,...>` | Download sources tried in order: `bmclapi`, `official`. Replaces the default `bmclapi,official`. |
 | `--source-timeout <CONNECT[:READ]>` | Positive integer seconds. `CONNECT` alone sets `READ` to `3 * CONNECT`. Defaults to `10:30`. `READ` applies per response read, not to the whole download. |
-| `--eula` | Fetch the current Minecraft EULA and prompt for confirmation. Defaults to decline. |
+| `-e`, `--eula` | Fetch the current Minecraft EULA and prompt for confirmation. Defaults to decline. |
 | `--rcon-port <PORT>` | RCON port in generated `server.properties`; defaults to `25575`. |
 | `--rcon-password <PASSWORD>` | RCON password. Defaults to a random UUID/GUID generated on the server Host and printed after creation. |
-| `--no-rcon` | Skip generating `server.properties`. Conflicts with `--rcon-port` and `--rcon-password`. |
-| `--no-git` | Skip Git discovery and repository creation on the server Host. |
-| `--git` | Ensure the server directory itself has a Git repository. Conflicts with `--no-git`. |
+| `-R`, `--no-rcon` | Skip generating `server.properties`. Conflicts with `--rcon-port` and `--rcon-password`. |
+| `-G`, `--no-git` | Skip Git discovery and repository creation on the server Host. |
+| `-g`, `--git` | Ensure the server directory itself has a Git repository. Conflicts with `--no-git`. |
 | `--full-command` | Show the complete generated startup command after installation. |
 
 ## Examples

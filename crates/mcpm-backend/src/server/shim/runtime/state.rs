@@ -1,14 +1,11 @@
 //! Pure Java lifecycle transitions, generation ownership, and compatibility projection for shim IPC.
 
-use super::{Channel, ExitReason, RconStatus, ServerStatus, State};
+use super::{Channel, ExitReason, PlannedGamePortInfo, RconStatus, ServerStatus, State};
 use mcpm_lib::local::mc::{
     log::ServerStatusEvent,
     server::{launch::LaunchExit, properties::RconEndpointConfig, restart::RestartDecision},
 };
-use std::{
-    num::NonZeroU16,
-    time::{Duration, Instant, SystemTime},
-};
+use std::time::{Duration, Instant, SystemTime};
 
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -23,7 +20,6 @@ impl StateMachine {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn generation(&self) -> Option<&Generation> {
         match &self.phase {
             Phase::Alive(alive) => Some(&alive.generation),
@@ -161,7 +157,7 @@ impl StateMachine {
         Transition::new((), changed)
     }
 
-    pub(super) fn command(&mut self, is_stop: bool) -> Transition<CommandAction> {
+    pub(super) fn command(&mut self, allow_cancel: bool) -> Transition<CommandAction> {
         let (channel, cancellation) = match &mut self.phase {
             Phase::Alive(alive) => {
                 let generation = &alive.generation;
@@ -189,7 +185,7 @@ impl StateMachine {
                 });
             }
         };
-        if is_stop && cancellation.cancel() {
+        if allow_cancel && cancellation.cancel() {
             Transition::silent(CommandAction::Cancelled(channel))
         } else {
             Transition::silent(CommandAction::Unavailable {
@@ -399,15 +395,7 @@ pub(super) struct Generation {
     started_at: Instant,
     started_wall: SystemTime,
     logs_since: u64,
-    #[allow(
-        dead_code,
-        reason = "Phase 3b full_status reads generation ports without disk I/O"
-    )]
-    planned_game_port: PlannedGamePort,
-    #[allow(
-        dead_code,
-        reason = "Phase 3b full_status reads generation RCON config without disk I/O"
-    )]
+    planned_game_port: Option<PlannedGamePortInfo>,
     rcon_config: RconEndpointConfig,
 }
 
@@ -418,7 +406,7 @@ impl Generation {
         started_at: Instant,
         started_wall: SystemTime,
         logs_since: u64,
-        planned_game_port: PlannedGamePort,
+        planned_game_port: Option<PlannedGamePortInfo>,
         rcon_config: RconEndpointConfig,
     ) -> Self {
         Self {
@@ -432,25 +420,17 @@ impl Generation {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn endpoints(&self) -> (PlannedGamePort, &RconEndpointConfig) {
+    pub(super) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub(super) fn uptime_ms(&self, now: Instant) -> u64 {
+        millis(now.duration_since(self.started_at))
+    }
+
+    pub(super) fn endpoints(&self) -> (Option<PlannedGamePortInfo>, &RconEndpointConfig) {
         (self.planned_game_port, &self.rcon_config)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlannedGamePort {
-    Known {
-        port: NonZeroU16,
-        source: PlannedPortSource,
-    },
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlannedPortSource {
-    Argument,
-    Properties,
 }
 
 enum Phase {
@@ -619,16 +599,9 @@ impl VisibleActivity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Work {
-    Alive {
-        kill_pending: bool,
-    },
-    Draining {
-        until: Instant,
-    },
-    Restarting {
-        deadline: Instant,
-        cancelled: bool,
-    },
+    Alive { kill_pending: bool },
+    Draining { until: Instant },
+    Restarting { deadline: Instant, cancelled: bool },
     Exited,
 }
 
@@ -669,6 +642,8 @@ fn millis(duration: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operations::server::shim::PlannedPortSource;
+    use std::num::NonZeroU16;
 
     fn generation(id: u64, started_at: Instant, port: u16) -> Generation {
         Generation::new(
@@ -677,10 +652,10 @@ mod tests {
             started_at,
             SystemTime::UNIX_EPOCH,
             id * 100,
-            PlannedGamePort::Known {
+            Some(PlannedGamePortInfo {
                 port: NonZeroU16::new(port).unwrap(),
                 source: PlannedPortSource::Properties,
-            },
+            }),
             if id == 0 {
                 RconEndpointConfig::Disabled
             } else {
@@ -756,7 +731,7 @@ mod tests {
         let live = machine.generation().unwrap();
         assert_eq!((live.id, live.pid, live.started_at), (1, 701, next));
         assert!(matches!(live.endpoints(), (
-            PlannedGamePort::Known { port, source: PlannedPortSource::Properties },
+            Some(PlannedGamePortInfo { port, source: PlannedPortSource::Properties }),
             RconEndpointConfig::Configured { port: 25571, .. }
         ) if port.get() == 25570));
         assert!(!machine.accepts_logs(0));
@@ -840,7 +815,11 @@ mod tests {
                 machine.rcon(0, true);
                 machine.reap(LaunchExit::Code(0), now, true);
                 if restarting {
-                    assert!(machine.finish_drain(ExitReason::Exited, restart(), now).action);
+                    assert!(
+                        machine
+                            .finish_drain(ExitReason::Exited, restart(), now)
+                            .action
+                    );
                 } else {
                     assert_eq!(
                         machine.project(now),
@@ -873,7 +852,11 @@ mod tests {
                     let late_spawn = machine.respawn(generation(1, now, 25566), true);
                     assert!(!late_spawn.action && late_spawn.changed);
                 } else {
-                    assert!(!machine.finish_drain(ExitReason::Exited, restart(), now).action);
+                    assert!(
+                        !machine
+                            .finish_drain(ExitReason::Exited, restart(), now)
+                            .action
+                    );
                 }
                 assert_eq!(
                     machine.project(now),

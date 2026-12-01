@@ -15,7 +15,7 @@ To run the server in the background:
 mcpm launch --server ./server --detach
 ```
 
-The command prints a run ID and returns. Reconnect with `mcpm attach --server ./server`.
+The command prints a run ID and returns. Reconnect with `mcpm attach --server ./server`, or inspect the current state without attaching using [`mcpm status`](status.md).
 
 ## `mcpm launch`
 
@@ -33,7 +33,7 @@ If a server instance is already running, `launch` reports an error. Attach and s
 
 | Option | Description |
 | --- | --- |
-| `--server <PATH>` | Registered server directory. Defaults to the current directory. |
+| `-s`, `--server <PATH>` | Registered server directory. Defaults to the current directory. |
 
 #### Launch overrides
 
@@ -64,6 +64,7 @@ See [Authentication](#authentication) for configuration details.
 | --- | --- |
 | `-c`, `--communication <MODE>` | Command channel: `auto` (default), `rcon`, or `stdin`. |
 | `-D`, `--detach` | Print a run ID and return without entering the interactive interface. |
+| `-w`, `--wait [STATE]` | With `-D`, wait until the server reaches `done` (default) or `rcon` before printing the run ID and returning. |
 | `--no-ui` | Use Console/Raw output instead of the TUI input area. |
 | `--input-height <LINES>` | Initial TUI input height, at least 3 lines. Defaults to 4. |
 
@@ -146,7 +147,7 @@ After changing the start script, run `mcpm init --force` to regenerate the launc
 
 ### Paths and arguments
 
-- `process.workingDirectory` sets the Java working directory. It defaults to the server root.
+- `process.workingDirectory` sets the Java working directory and defaults to the server root. `server.properties` is read from this directory.
 - A bare `java.executable` name is resolved through `PATH`. A relative path is resolved from the server root.
 - Each string in an argument array is one argv entry and is passed without shell expansion.
 - Entry points support `class`, `jar`, and `module`.
@@ -201,8 +202,8 @@ By default, it replays the most recent screen of logs and then continues with li
 
 | Option | Description |
 | --- | --- |
-| `--server <PATH>` | Registered server directory. Defaults to the current directory. |
-| `--history-lines <LINES>` | Number of history lines to replay. Defaults to the terminal height, or 24 when unavailable. |
+| `-s`, `--server <PATH>` | Registered server directory. Defaults to the current directory. |
+| `-n`, `--history-lines <LINES>` | Number of history lines to replay. Defaults to the terminal height, or 24 when unavailable. |
 | `--input-height <LINES>` | Initial TUI input height, at least 3 lines. Defaults to 4. |
 | `--no-ui` | Use Console/Raw output instead of the TUI input area. |
 

@@ -17,7 +17,7 @@ use std::{
     process::{ChildStderr, ChildStdin, ChildStdout},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     time::{Instant, SystemTime},
 };
@@ -32,6 +32,7 @@ mod configuration;
 mod crash;
 mod ipc;
 mod state;
+mod status;
 
 use commands::{CommandLane, GenerationCommandIo, remove_obsolete_command_databases};
 use configuration::{GenerationConfiguration, Startup};
@@ -43,11 +44,13 @@ use state::{Generation, StateMachine, Transition, Work};
 /// - `runtime/mod.rs`: Supervision loop, process spawning, drain finalization, and state projection
 /// - `runtime/commands.rs`: RCON probing, `@kill`, and serialized command execution
 /// - `runtime/ipc.rs`: IPC request routing and live log/status/command subscriptions
+/// - `runtime/status.rs`: Full status projection and on-demand network observation
 struct Runtime {
     reference: ShimRef,
     communication: Communication,
     launch_request_id: String,
     shared: Mutex<Shared>,
+    listeners: AtomicUsize,
     commands: AsyncMutex<CommandLane>,
     output: watch::Receiver<()>,
     status: watch::Sender<()>,
@@ -119,6 +122,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             events: events::Events::default(),
             output: Some(log_updates),
         }),
+        listeners: AtomicUsize::new(0),
         commands: AsyncMutex::new(CommandLane::new(history, command_io)),
         output,
         status,
@@ -335,9 +339,8 @@ impl Runtime {
             )),
             _ => None,
         };
-        let scheduled = self.transition(|machine| {
-            machine.finish_drain(reason, outcome.decision, Instant::now())
-        });
+        let scheduled = self
+            .transition(|machine| machine.finish_drain(reason, outcome.decision, Instant::now()));
         if scheduled && let Some((rule, attempt, delay_ms)) = log_fields {
             tracing::info!(%rule, attempt, delay_ms, "scheduling server auto-restart");
         }
@@ -410,7 +413,13 @@ impl Runtime {
         Launched {
             reference: self.reference.clone(),
             initial_cursor: 0,
-            state: self.shared.lock().unwrap().machine.project(Instant::now()).0,
+            state: self
+                .shared
+                .lock()
+                .unwrap()
+                .machine
+                .project(Instant::now())
+                .0,
         }
     }
 

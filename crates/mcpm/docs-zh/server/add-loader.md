@@ -11,11 +11,11 @@ mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
 | 参数或选项 | 说明 |
 | --- | --- |
 | `<LOADER[:VERSION]>` | 加载器家族（`forge`、`fabric`、`neoforge`），可附带 `:<version>`（如 `fabric:0.16.10`）。 |
-| `--server <PATH>` | 已登记的原版服务端目录，默认 `.`。 |
-| `--loader-version <VERSION>` | 精确加载器版本，与内联 `:<version>` 互斥。省略时选择当前 Minecraft 版本的推荐或最新版本。 |
+| `-s`, `--server <PATH>` | 已登记的原版服务端目录，默认 `.`。 |
+| `-L`, `--loader-version <VERSION>` | 精确加载器版本，与内联 `:<version>` 互斥。省略时选择当前 Minecraft 版本的推荐或最新版本。 |
 | `--source <SOURCE1,SOURCE2,...>` | 按顺序使用的下载源：`bmclapi`、`official`。可重复传入或逗号分隔，替换默认的 `bmclapi,official`。 |
 | `--source-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。作用于元数据与 installer JAR 下载。 |
-| `--force` | 替换冲突的非原版运行时文件（如已有库文件或旧版 Fabric 启动属性）。 |
+| `-f`, `--force` | 替换冲突的非原版运行时文件（如已有库文件或旧版 Fabric 启动属性）。 |
 | `--full-command` | 安装后显示完整启动命令。 |
 
 ## 示例

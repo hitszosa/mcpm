@@ -11,11 +11,11 @@ mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
 | Argument or option | Description |
 | --- | --- |
 | `<LOADER[:VERSION]>` | Loader family (`forge`, `fabric`, `neoforge`), with an optional `:<version>` suffix (for example `fabric:0.16.10`). |
-| `--server <PATH>` | Registered Vanilla server directory; defaults to `.`. |
-| `--loader-version <VERSION>` | Exact loader version. Conflicts with inline `:<version>`. Omit to select the recommended or latest version for the server's Minecraft version. |
+| `-s`, `--server <PATH>` | Registered Vanilla server directory; defaults to `.`. |
+| `-L`, `--loader-version <VERSION>` | Exact loader version. Conflicts with inline `:<version>`. Omit to select the recommended or latest version for the server's Minecraft version. |
 | `--source <SOURCE1,SOURCE2,...>` | Download sources tried in order: `bmclapi`, `official`. May be repeated or comma-separated; replaces the default `bmclapi,official`. |
 | `--source-timeout <CONNECT[:READ]>` | Positive integer seconds. `CONNECT` alone sets `READ` to `3 * CONNECT`. Defaults to `10:30`. Applies to metadata and installer JAR downloads. |
-| `--force` | Replace conflicting non-vanilla runtime files (such as existing library JARs or legacy Fabric launcher properties). |
+| `-f`, `--force` | Replace conflicting non-vanilla runtime files (such as existing library JARs or legacy Fabric launcher properties). |
 | `--full-command` | Show the complete generated startup command after installation. |
 
 ## Examples

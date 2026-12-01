@@ -30,7 +30,7 @@ mcpm info [OPTIONS] [PATH]
 
 #### RCON 状态
 
-RCON 状态取自服务端的 `server.properties`：
+RCON 状态取自 Java 工作目录（`launch.toml` 的 `process.workingDirectory`，默认服务端根目录）下的 `server.properties`：
 
 - **未配置**：文件或设置缺失时显示 `disabled`。
 - **配置无效**：RCON 字段值无效和 properties 文件解析失败分别报告。
@@ -64,7 +64,7 @@ mcpm --ssh 'ssh user@host' info /srv/minecraft
 mcpm info ./server --full-command
 ```
 
-## `mcpm info --upgrade`
+## `mcpm info --upgrade`（简写 `-u`）
 
 将 Local 登记从版本 1–3 升级到版本 4。普通 `info` 不改写登记。
 
@@ -141,7 +141,7 @@ mcpm init -FIg ./server
 | 参数或选项 | 行为 |
 | --- | --- |
 | `[PATH]` | 已存在的服务端或工作区目录。 |
-| `--start-script <FILE>` | 扫描指定的服务端相对路径，并跟踪支持的脚本引用。省略时，Windows 先试 `run.bat` 再试 `start.bat`，其他平台先试 `run.sh` 再试 `start.sh`；找到候选即停止。 |
+| `-S`, `--start-script <FILE>` | 扫描指定的服务端相对路径，并跟踪支持的脚本引用。省略时，Windows 先试 `run.bat` 再试 `start.bat`，其他平台先试 `run.sh` 再试 `start.sh`；找到候选即停止。 |
 | `-I`, `--ignore-unknown-vars` | 跳过无法解释的语句并显示警告，保留已知的工作目录和变量。 |
 | `--raw` | 禁用交互。 |
 | `-f`, `--force` | 已有服务端登记或 `launch.toml` 时必需。替换登记和 `launch.toml`，默认保留已有 `conf.toml`。 |
@@ -238,9 +238,9 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 | 参数或选项 | 行为 |
 | --- | --- |
 | `[PATH]` | 已存在的服务端或工作区目录。 |
-| `--minecraft-version <VERSION>` | 必填，别名 `--mc-version`。 |
-| `--loader <LOADER>` | 必填：`vanilla`、`fabric`、`forge` 或 `neoforge`。 |
-| `--loader-version <VERSION>` | 模组服务端必填，`--loader vanilla` 禁用。这里填加载器版本，不是 Minecraft 或 FML 版本。 |
+| `-v`, `--minecraft-version <VERSION>` | 必填，别名 `--mc-version`。 |
+| `-l`, `--loader <LOADER>` | 必填：`vanilla`、`fabric`、`forge` 或 `neoforge`。 |
+| `-L`, `--loader-version <VERSION>` | 模组服务端必填，`--loader vanilla` 禁用。这里填加载器版本，不是 Minecraft 或 FML 版本。 |
 | `-f`, `--force` | 替换服务端登记。传 `--entry` 时替换 `launch.toml`，省略时移除旧 `launch.toml`；默认保留 `conf.toml`。 |
 | `-F` | 等同于 `--force --foverride-conf`。 |
 | `--foverride-conf` | 重新生成 `conf.toml`，覆盖设置和注释。与 `--force` 一起使用。 |
@@ -256,7 +256,7 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 
 | 参数 | 行为 |
 | --- | --- |
-| `--entry <ENTRY>` | `jar@<path>`、`class@<mainClass>` 或 `module@<module>[:<mainClass>]`。指定后生成 `launch.toml`。 |
+| `-e`, `--entry <ENTRY>` | `jar@<path>`、`class@<mainClass>` 或 `module@<module>[:<mainClass>]`。指定后生成 `launch.toml`。 |
 | `--launch-platform <unix\|windows>` | 在 `launch.toml` 中记录启动配置的来源平台。省略时使用当前平台。 |
 | `--launch-cwd <PATH>` | 相对于服务端根目录的 Java 工作目录。 |
 | `--launch-env <NAME=VALUE>` | 可重复；同名变量报错。 |
@@ -267,7 +267,7 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 
 #### 手动设置 `conf.toml`
 
-- `--conf KEY=VALUE` 可重复，语法与 [`launch -O`](launch.md#临时覆盖) 相同：标量赋值，列表 `=`、`+=` 或 `+` 追加，`:=` 替换，省略 `:=` 后的值则清空。
+- `-c` / `--conf KEY=VALUE` 可重复，语法与 [`launch -O`](launch.md#临时覆盖) 相同：标量赋值，列表 `=`、`+=` 或 `+` 追加，`:=` 替换，省略 `:=` 后的值则清空。
 - `KEY` 可用完整路径或唯一的配置快捷名，写快捷名时不带 `-`。例如 `server.port`、`port`、`p` 等价；有歧义时用完整路径。同一个标量不能通过不同名字重复赋值。
 - 已有 `conf.toml` 时，用 `--force --foverride-conf`（或 `-F`）重新生成；用 `--preserve-conf` 则保留原文件，仅在生成新文件时应用 `--conf`。新文件由默认模板和本次设置生成。
 
@@ -281,7 +281,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 | 参数或选项 | 行为 |
 | --- | --- |
 | `[PATH]` | 已存在的本地工作区目录，默认 `.`。 |
-| `--remote <REMOTE_PATH>` | 必填：SSH 主机上已登记为 Local Server 的服务端目录。 |
+| `-r`, `--remote <REMOTE_PATH>` | 必填：SSH 主机上已登记为 Local Server 的服务端目录。 |
 | `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | 必须显式指定 `--ssh`；可选指定远端 mcpmd 路径。 |
 | `-f`, `--force` | 替换已有 Remote 工作区保存的连接和服务端路径；不能将 Local 工作区转成 Remote。 |
 | `-g`, `--git` / `-G`, `--no-git` | 要求远端服务端目录自身具有 Git 仓库，或完全跳过 Git；两项互斥。 |

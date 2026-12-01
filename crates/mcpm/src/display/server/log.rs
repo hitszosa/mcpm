@@ -41,11 +41,11 @@ struct PrefixSpan {
 
 /// Styling state belongs to one source and resets at each logical newline.
 #[derive(Default)]
-pub(super) struct Formatting {
+pub(crate) struct Formatting {
     muted_body: bool,
     recognized: bool,
 }
-pub(super) struct Fragment {
+pub(crate) struct Fragment {
     prefix: Option<(PrefixSpan, Role)>,
     muted_body: bool,
     recognized: bool,
@@ -73,7 +73,7 @@ impl Formatting {
     }
 }
 
-pub(super) fn line<'a>(text: &'a str, fragment: &Fragment, underline_content: bool) -> Line<'a> {
+pub(crate) fn line<'a>(text: &'a str, fragment: &Fragment, underline_content: bool) -> Line<'a> {
     let body_span = |slice: &'a str, underlined: bool| match (fragment.muted_body, underlined) {
         (true, true) => Span::styled(slice, style(Role::Muted).add_modifier(Modifier::UNDERLINED)),
         (true, false) => Span::styled(slice, style(Role::Muted)),
@@ -110,7 +110,7 @@ pub(super) fn line<'a>(text: &'a str, fragment: &Fragment, underline_content: bo
     }
 }
 
-pub(super) fn write(
+pub(crate) fn write(
     output: &mut impl Write,
     text: &str,
     fragment: &Fragment,
