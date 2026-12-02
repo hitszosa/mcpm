@@ -20,11 +20,13 @@ pub(crate) mod tuning;
 pub(crate) use tuning::{managed, validate_arguments};
 mod import;
 pub use import::{
-    ConfigurationDraft, ImportedSetting, ImportedValue, OverwritePolicy, commit_import, draft,
+    ConfigurationDraft, ImportedSetting, ImportedValue, OverwritePolicy, commit_import,
+    commit_import_with_template, draft,
 };
 mod generate;
 mod template;
-pub use generate::vanilla_server;
+pub use generate::{vanilla_server, vanilla_server_with_defaults};
+pub use template::TemplateOptions;
 mod overrides;
 pub use overrides::{ConfigurationOverrides, ConfigurationShortcut};
 mod publication;

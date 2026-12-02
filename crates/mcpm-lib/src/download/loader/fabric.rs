@@ -7,7 +7,6 @@ use super::{InstallerRelease, LoaderFamily, finalize_release};
 use crate::download::{
     Downloader, Event, append_path_segments,
     catalog::{FabricInstallerEntry, FabricLoaderEntry},
-    sources::{FABRIC_MAVEN_ROOT, OfficialCatalog},
 };
 
 pub(super) async fn resolve(
@@ -16,7 +15,8 @@ pub(super) async fn resolve(
     requested: Option<&str>,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<InstallerRelease> {
-    let loaders_official = OfficialCatalog::fabric_loaders_endpoint(mc)?;
+    let fabric_maven = downloader.official().fabric_maven.as_str();
+    let loaders_official = downloader.official().fabric_loaders_endpoint(mc)?;
     let loader = downloader
         .query_catalog_with_progress(
             loaders_official,
@@ -26,14 +26,14 @@ pub(super) async fn resolve(
         )
         .await?;
 
-    let installers_official = OfficialCatalog::fabric_installers_endpoint()?;
+    let installers_official = downloader.official().fabric_installers_endpoint()?;
     let jar_url = downloader
         .query_catalog_with_progress(
             installers_official,
             |catalog| catalog.fabric_installers(),
             |entries| {
                 let installer = select_installer(entries)?;
-                installer_jar_url(&installer.maven_coord)
+                installer_jar_url_from(fabric_maven, &installer.maven_coord)
             },
             progress,
         )
@@ -84,7 +84,7 @@ fn select_installer(entries: Vec<FabricInstallerEntry>) -> Result<FabricInstalle
     Ok(iter.find(|entry| entry.stable).unwrap_or(first))
 }
 
-fn installer_jar_url(maven_coord: &str) -> Result<Url> {
+fn installer_jar_url_from(fabric_maven: &str, maven_coord: &str) -> Result<Url> {
     let (coord, ext) = match maven_coord.rsplit_once('@') {
         Some((coord, ext)) => {
             ensure!(
@@ -124,8 +124,16 @@ fn installer_jar_url(maven_coord: &str) -> Result<Url> {
     segments.push(artifact);
     segments.push(version);
     segments.push(&file_name);
-    append_path_segments(FABRIC_MAVEN_ROOT, &segments, "Fabric Maven coordinate")
+    append_path_segments(fabric_maven, &segments, "Fabric Maven coordinate")
         .with_context(|| format!("invalid Fabric installer Maven coordinate: {maven_coord:?}"))
+}
+
+#[cfg(test)]
+fn installer_jar_url(maven_coord: &str) -> Result<Url> {
+    installer_jar_url_from(
+        &crate::download::sources::OfficialEndpoints::default().fabric_maven,
+        maven_coord,
+    )
 }
 
 #[cfg(test)]

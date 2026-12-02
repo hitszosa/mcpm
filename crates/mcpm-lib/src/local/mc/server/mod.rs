@@ -15,6 +15,7 @@ use crate::local::{
 
 pub mod authlib_injector;
 pub mod config;
+pub mod defaults;
 pub mod identify;
 pub mod launch;
 pub mod loader_install;
@@ -22,6 +23,11 @@ pub mod properties;
 pub mod restart;
 pub mod stash;
 pub mod upgrade;
+
+pub use defaults::{
+    DEFAULT_JAVA_CAPABILITY_PROBE_TIMEOUT, DEFAULT_JAVA_EXECUTABLE, DEFAULT_RCON_TIMEOUT,
+    RconDefaultsConfig, RestartDefaultsConfig, ServerJavaConfig,
+};
 
 pub use launch::{ServerLaunch, ServerOptionError};
 mod metadata;

@@ -3,6 +3,11 @@
 pub mod curseforge;
 pub mod modrinth;
 
+mod config;
+pub use config::{
+    CurseForgeEndpointConfig, ModrinthEndpointConfig, SourcesHttpConfig, SourcesHttpDefaults,
+};
+
 mod file;
 pub use file::*;
 

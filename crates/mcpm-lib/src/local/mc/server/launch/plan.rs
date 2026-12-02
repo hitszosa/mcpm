@@ -117,6 +117,27 @@ pub async fn prepare_launch_with_progress(
     downloader: impl FnOnce() -> Result<Downloader>,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<PreparedLaunch> {
+    prepare_launch_with_defaults(
+        root,
+        overrides,
+        auth_policy,
+        &crate::local::mc::server::ServerJavaConfig::default(),
+        downloader,
+        progress,
+    )
+    .await
+}
+
+/// Prepares the single-run [`PreparedLaunch`] using Host-configured Java defaults.
+pub async fn prepare_launch_with_defaults(
+    root: &Path,
+    overrides: &config::ConfigurationOverrides,
+    auth_policy: Option<JarPolicy>,
+    java_defaults: &crate::local::mc::server::ServerJavaConfig,
+    downloader: impl FnOnce() -> Result<Downloader>,
+    progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
+) -> Result<PreparedLaunch> {
+    java_defaults.validate()?;
     progress(Event::Stage(Stage::Configuration))?;
     let root = std::fs::canonicalize(root).context("failed to resolve local server root")?;
     let snapshot = {
@@ -145,7 +166,7 @@ pub async fn prepare_launch_with_progress(
     let environment = executable::merge_environment(&launch.process.environment);
     let executable = executable::resolve(
         &root,
-        conf.java.executable.as_deref().unwrap_or("java"),
+        java_defaults.effective_executable(conf.java.executable.as_deref()),
         &environment,
     )?;
     let jvm = super::description::base_jvm(&mut launch, &conf)?;
@@ -196,7 +217,12 @@ pub async fn prepare_launch_with_progress(
             );
         }
         ensure!(
-            capabilities::argument_files(&executable, &directory, &environment)?,
+            capabilities::argument_files(
+                &executable,
+                &directory,
+                &environment,
+                java_defaults.capability_probe_timeout,
+            )?,
             "long commands require Java 9+ argument-file support"
         );
     }

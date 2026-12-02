@@ -18,18 +18,31 @@ use url::Url;
 use super::{
     Catalog, CatalogEndpoint, DownloadRequest, DownloadSource, Event, RequestKind,
     integrity::{Verifier, validate_url},
+    sources::OfficialEndpoints,
 };
+use crate::config::DEFAULT_USER_AGENT;
 
 /// HTTP downloader with explicit source order. No source is added implicitly.
 /// Dropping a request future cancels it; unfinished temporary files are discarded.
 pub struct Downloader {
     client: Client,
     sources: Vec<Arc<dyn DownloadSource>>,
+    official: OfficialEndpoints,
 }
 
 impl Downloader {
     pub fn new(sources: Vec<Arc<dyn DownloadSource>>, options: DownloadOptions) -> Result<Self> {
+        Self::with_metadata(sources, options, None, OfficialEndpoints::default())
+    }
+
+    pub fn with_metadata(
+        sources: Vec<Arc<dyn DownloadSource>>,
+        options: DownloadOptions,
+        user_agent: Option<&str>,
+        official: OfficialEndpoints,
+    ) -> Result<Self> {
         options.validate()?;
+        official.validate()?;
         let mut ids = HashSet::new();
         for source in &sources {
             ensure!(
@@ -42,17 +55,26 @@ impl Downloader {
                 source.id()
             );
         }
+        let ua = user_agent
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_USER_AGENT);
         let client = Client::builder()
             .connect_timeout(options.connect_timeout)
             .read_timeout(options.read_timeout)
-            .user_agent(concat!(
-                env!("CARGO_PKG_NAME"),
-                "/",
-                env!("CARGO_PKG_VERSION")
-            ))
+            .user_agent(ua)
             .build()
             .context("failed to build download HTTP client")?;
-        Ok(Self { client, sources })
+        Ok(Self {
+            client,
+            sources,
+            official,
+        })
+    }
+
+    /// Canonical official upstream endpoints associated with this downloader.
+    pub fn official(&self) -> &OfficialEndpoints {
+        &self.official
     }
 
     /// Configured download sources in attempt order.

@@ -10,7 +10,7 @@ pub const EULA_URL: &str = "https://www.minecraft.net/en-us/eula";
 
 /// First twenty nonempty visible body blocks and the omitted block count.
 pub struct EulaPreview {
-    pub url: &'static str,
+    pub url: String,
     pub lines: Vec<EulaLine>,
     pub remaining_lines: usize,
 }
@@ -24,12 +24,15 @@ pub struct EulaLine {
 
 /// Fetches the agreement through the caller's exact source order and timeouts.
 pub async fn fetch(downloader: &Downloader) -> Result<EulaPreview> {
-    downloader
-        .metadata(&Url::parse(EULA_URL)?, |bytes| {
+    let eula_url = &downloader.official().eula_url;
+    let mut parsed = downloader
+        .metadata(&Url::parse(eula_url)?, |bytes| {
             preview(std::str::from_utf8(bytes).context("EULA page is not UTF-8")?)
         })
         .await
-        .with_context(|| format!("failed to fetch Minecraft EULA from {EULA_URL}"))
+        .with_context(|| format!("failed to fetch Minecraft EULA from {eula_url}"))?;
+    parsed.url = eula_url.clone();
+    Ok(parsed)
 }
 
 fn preview(html: &str) -> Result<EulaPreview> {
@@ -107,7 +110,7 @@ fn preview(html: &str) -> Result<EulaPreview> {
     );
     let remaining_lines = total - lines.len();
     Ok(EulaPreview {
-        url: EULA_URL,
+        url: EULA_URL.to_owned(),
         lines,
         remaining_lines,
     })

@@ -2,7 +2,7 @@
 
 use crate::local::mc::{
     crash_report::{CrashReportAnalysis, CrashReportType},
-    server::launch::LaunchExit,
+    server::{RestartDefaultsConfig, launch::LaunchExit},
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
@@ -25,16 +25,31 @@ pub struct CompiledRestartPolicy {
 }
 
 impl CompiledRestartPolicy {
-    /// Validates and pre-compiles all rules, including CEL expressions and duration strings.
+    /// Validates and pre-compiles all rules using built-in default restart parameters.
     pub fn compile(policy: &RestartPolicy) -> Result<Self> {
-        policy.validate()?;
+        Self::compile_with_defaults(policy, &RestartDefaultsConfig::default())
+    }
+
+    /// Validates and pre-compiles all rules, applying Host `defaults` for omitted delay/backoff fields.
+    pub fn compile_with_defaults(
+        policy: &RestartPolicy,
+        defaults: &RestartDefaultsConfig,
+    ) -> Result<Self> {
+        defaults.validate()?;
+        policy.validate_with_defaults(defaults)?;
         let mut rules = Vec::with_capacity(policy.rules.len());
         for (index, rule) in policy.rules.iter().enumerate() {
             let name = rule.display_name(index);
             let mode = match &rule.mode {
-                RestartMode::Simple(simple) => CompiledMode::Simple(compile_simple(simple)?),
-                RestartMode::Backoff(backoff) => CompiledMode::Backoff(compile_backoff(backoff)?),
-                RestartMode::Custom(custom) => CompiledMode::Custom(compile_custom(custom)?),
+                RestartMode::Simple(simple) => {
+                    CompiledMode::Simple(compile_simple(simple, defaults)?)
+                }
+                RestartMode::Backoff(backoff) => {
+                    CompiledMode::Backoff(compile_backoff(backoff, defaults)?)
+                }
+                RestartMode::Custom(custom) => {
+                    CompiledMode::Custom(compile_custom(custom, defaults)?)
+                }
             };
             rules.push(CompiledRule {
                 index,
@@ -448,34 +463,45 @@ struct CompiledCustom {
     delay: Duration,
 }
 
-fn compile_simple(rule: &SimpleRule) -> Result<CompiledSimple> {
+fn compile_simple(rule: &SimpleRule, defaults: &RestartDefaultsConfig) -> Result<CompiledSimple> {
     Ok(CompiledSimple {
         exit_type: rule.exit_type.clone(),
         exit_codes: rule.exit_codes.clone(),
         max_runs: rule.max_runs,
         window: rule.parsed_window().context("invalid window")?,
-        delay: rule.parsed_delay().context("invalid delay")?,
+        delay: rule
+            .parsed_delay_or(defaults.default_delay)
+            .context("invalid delay")?,
     })
 }
 
-fn compile_backoff(rule: &BackoffRule) -> Result<CompiledBackoff> {
+fn compile_backoff(
+    rule: &BackoffRule,
+    defaults: &RestartDefaultsConfig,
+) -> Result<CompiledBackoff> {
     Ok(CompiledBackoff {
         exit_type: rule.exit_type.clone(),
         exit_codes: rule.exit_codes.clone(),
         initial_delay: rule
-            .parsed_initial_delay()
+            .parsed_initial_delay_or(defaults.backoff_initial_delay)
             .context("invalid initial_delay")?,
-        max_delay: rule.parsed_max_delay().context("invalid max_delay")?,
-        multiplier: rule.effective_multiplier(),
-        reset_after: rule.parsed_reset_after().context("invalid reset_after")?,
+        max_delay: rule
+            .parsed_max_delay_or(defaults.backoff_max_delay)
+            .context("invalid max_delay")?,
+        multiplier: rule.effective_multiplier_or(defaults.backoff_multiplier),
+        reset_after: rule
+            .parsed_reset_after_or(defaults.backoff_reset_after)
+            .context("invalid reset_after")?,
         max_consecutive: rule.max_consecutive,
     })
 }
 
-fn compile_custom(rule: &CustomRule) -> Result<CompiledCustom> {
+fn compile_custom(rule: &CustomRule, defaults: &RestartDefaultsConfig) -> Result<CompiledCustom> {
     Ok(CompiledCustom {
         expression: cel::compile(&rule.condition)?,
-        delay: rule.parsed_delay().context("invalid delay")?,
+        delay: rule
+            .parsed_delay_or(defaults.default_delay)
+            .context("invalid delay")?,
     })
 }
 

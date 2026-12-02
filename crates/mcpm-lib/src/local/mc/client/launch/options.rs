@@ -135,7 +135,7 @@ pub struct LauncherInfo {
 impl Default for LauncherInfo {
     fn default() -> Self {
         Self {
-            name: "mcpm".into(),
+            name: crate::local::mc::client::DEFAULT_CLIENT_LAUNCHER_NAME.into(),
             version: env!("CARGO_PKG_VERSION").into(),
         }
     }

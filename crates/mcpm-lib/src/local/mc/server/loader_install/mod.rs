@@ -74,6 +74,19 @@ pub fn stage_and_verify_with_hook(
     request: &InstallRequest<'_>,
     on_verifying: impl FnOnce(),
 ) -> Result<StagedInstall> {
+    let default_java = crate::local::mc::server::DEFAULT_JAVA_EXECUTABLE;
+    stage_and_verify_with_java(snapshot, staging, request, default_java, on_verifying)
+}
+
+/// Like [`stage_and_verify_with_hook`], using a Host-configured fallback Java executable when
+/// `conf.toml` omits `java.executable`.
+pub fn stage_and_verify_with_java(
+    snapshot: &PreflightSnapshot,
+    staging: &StagingDir,
+    request: &InstallRequest<'_>,
+    default_java: &str,
+    on_verifying: impl FnOnce(),
+) -> Result<StagedInstall> {
     let prepared = adapters::prepare(
         request.family,
         request.loader_version,
@@ -82,10 +95,11 @@ pub fn stage_and_verify_with_hook(
         request.force,
     )?;
 
-    let execution = runner::run_installer(
+    let execution = runner::run_installer_with_java(
         &snapshot.root,
         &snapshot.launch,
         &snapshot.conf,
+        default_java,
         staging,
         &prepared.installer_args,
         request.agent,
@@ -113,12 +127,13 @@ pub fn stage_and_verify_with_hook(
     on_verifying();
 
     let artifacts = adapters::collect(prepared, snapshot, staging)?;
-    let verified = verify::merge_and_verify(
+    let verified = verify::merge_and_verify_with_java(
         request.family,
         request.loader_version,
         snapshot,
         staging,
         artifacts,
+        default_java,
     )?;
 
     Ok(StagedInstall {

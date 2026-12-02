@@ -9,8 +9,10 @@ use url::Url;
 
 use super::{
     Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, SearchPage,
-    SearchQuery, SearchSort, Source, SourceId,
+    SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
+    config::DEFAULT_MODRINTH_PROJECT_URL,
 };
+use crate::config::DEFAULT_USER_AGENT;
 
 mod api;
 mod catalog;
@@ -19,7 +21,7 @@ mod identify;
 
 /// A configured Modrinth v2 API endpoint and its source identity.
 /// # Implementations
-/// - [`Self::new`], [`Self::with_endpoint`]: configured HTTP source construction.
+/// - [`Self::new`], [`Self::from_config`], [`Self::with_endpoint`]: configured HTTP source construction.
 /// - [`Self::fetch_game_versions`]: version catalog in `catalog`.
 /// - [`Self::list_project_files`], [`Self::fetch_project_file`]: file lookup in `files`.
 /// - [`Self::identify_summary_file`]: digest identification in `identify`.
@@ -29,18 +31,31 @@ pub struct ModrinthSource {
     id: SourceId,
     client: Client,
     base_url: Url,
+    project_url: Url,
+    user_agent: String,
 }
 
 impl ModrinthSource {
     /// Uses the public Modrinth v2 API without authentication.
     pub fn new(id: SourceId) -> Result<Self> {
-        Self::with_endpoint(
-            id,
-            Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()?,
-            Url::parse("https://api.modrinth.com/v2/")?,
-        )
+        Self::from_config(id, &SourcesHttpConfig::default())
+    }
+
+    /// Builds a Modrinth source from Host outbound HTTP configuration.
+    pub fn from_config(id: SourceId, config: &SourcesHttpConfig) -> Result<Self> {
+        config.validate()?;
+        let client = Client::builder()
+            .timeout(config.modrinth_timeout())
+            .build()
+            .context("failed to build Modrinth HTTP client")?;
+        let mut source = Self::with_endpoint(id, client, Url::parse(&config.modrinth.endpoint)?)?;
+        let mut project_url = Url::parse(&config.modrinth.project_url)?;
+        if !project_url.path().ends_with('/') {
+            project_url.set_path(&format!("{}/", project_url.path()));
+        }
+        source.project_url = project_url;
+        source.user_agent = config.effective_user_agent().to_owned();
+        Ok(source)
     }
 
     /// Uses a compatible API root and a caller-configured HTTP client.
@@ -61,14 +76,16 @@ impl ModrinthSource {
             id,
             client,
             base_url,
+            project_url: Url::parse(DEFAULT_MODRINTH_PROJECT_URL)?,
+            user_agent: DEFAULT_USER_AGENT.to_owned(),
         })
     }
 
     fn request(&self, path: &str) -> Result<reqwest::RequestBuilder> {
-        Ok(self.client.get(self.base_url.join(path)?).header(
-            USER_AGENT,
-            concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")),
-        ))
+        Ok(self
+            .client
+            .get(self.base_url.join(path)?)
+            .header(USER_AGENT, self.user_agent.as_str()))
     }
 
     pub(super) fn request_segments(&self, segments: &[&str]) -> Result<reqwest::RequestBuilder> {
@@ -82,10 +99,10 @@ impl ModrinthSource {
                 path.push(segment);
             }
         }
-        Ok(self.client.get(url).header(
-            USER_AGENT,
-            concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")),
-        ))
+        Ok(self
+            .client
+            .get(url)
+            .header(USER_AGENT, self.user_agent.as_str()))
     }
 
     fn project_info(&self, project: api::SearchHit) -> Result<ProjectInfo> {
@@ -94,7 +111,7 @@ impl ModrinthSource {
             "Modrinth project is not a mod"
         );
         // Use the opaque ID so website links do not depend on slug escaping.
-        let mut website_url = Url::parse("https://modrinth.com/mod/")?;
+        let mut website_url = self.project_url.clone();
         website_url
             .path_segments_mut()
             .expect("website URL is hierarchical")

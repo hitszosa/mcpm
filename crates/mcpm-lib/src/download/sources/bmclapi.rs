@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::official::normalize_neoforge_version;
@@ -17,25 +17,92 @@ use crate::download::{
     },
 };
 
-const BMCLAPI_FORGE_MC_ROOT: &str = "https://bmclapi2.bangbang93.com/forge/minecraft";
-const BMCLAPI_FORGE_PROMOS: &str = "https://bmclapi2.bangbang93.com/forge/promos";
-const BMCLAPI_NEOFORGE_LIST_ROOT: &str = "https://bmclapi2.bangbang93.com/neoforge/list";
+pub(crate) const BMCLAPI_FORGE_MC_ROOT: &str = "https://bmclapi2.bangbang93.com/forge/minecraft";
+pub(crate) const BMCLAPI_FORGE_PROMOS: &str = "https://bmclapi2.bangbang93.com/forge/promos";
+pub(crate) const BMCLAPI_NEOFORGE_LIST_ROOT: &str = "https://bmclapi2.bangbang93.com/neoforge/list";
+
+/// Optional mirror-specific JSON catalog endpoints (`[mirrors.<name>.catalog]` in `mirrors.toml`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MirrorCatalogConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forge_mc_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forge_promos: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub neoforge_list_root: Option<String>,
+}
+
+impl MirrorCatalogConfig {
+    pub fn bmclapi_default() -> Self {
+        Self {
+            forge_mc_root: Some(BMCLAPI_FORGE_MC_ROOT.to_owned()),
+            forge_promos: Some(BMCLAPI_FORGE_PROMOS.to_owned()),
+            neoforge_list_root: Some(BMCLAPI_NEOFORGE_LIST_ROOT.to_owned()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.forge_mc_root.is_none()
+            && self.forge_promos.is_none()
+            && self.neoforge_list_root.is_none()
+    }
+
+    pub fn validate(&self, mirror_id: &str) -> Result<()> {
+        for (field, value) in [
+            ("forge_mc_root", &self.forge_mc_root),
+            ("forge_promos", &self.forge_promos),
+            ("neoforge_list_root", &self.neoforge_list_root),
+        ] {
+            if let Some(raw) = value {
+                crate::config::validate_http_url(
+                    raw,
+                    &format!("mirrors.{mirror_id}.catalog.{field}"),
+                    false,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
 
 /// BMCLAPI catalog overrides for Forge and NeoForge mirror-specific JSON endpoints.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct BmclapiCatalog;
+#[derive(Debug, Clone)]
+pub struct BmclapiCatalog {
+    endpoints: MirrorCatalogConfig,
+}
+
+impl Default for BmclapiCatalog {
+    fn default() -> Self {
+        Self {
+            endpoints: MirrorCatalogConfig::bmclapi_default(),
+        }
+    }
+}
+
+impl BmclapiCatalog {
+    pub fn new(endpoints: MirrorCatalogConfig) -> Self {
+        Self { endpoints }
+    }
+}
 
 impl Catalog for BmclapiCatalog {
     fn forge_versions(&self, mc: &str) -> Result<Option<CatalogEndpoint<Vec<ForgeVersionEntry>>>> {
+        let Some(root) = &self.endpoints.forge_mc_root else {
+            return Ok(None);
+        };
         Ok(Some(CatalogEndpoint {
-            url: append_path_segments(BMCLAPI_FORGE_MC_ROOT, &[mc], "Minecraft version")?,
+            url: append_path_segments(root, &[mc], "Minecraft version")?,
             decode: decode_forge_versions,
         }))
     }
 
     fn forge_promotions(&self) -> Result<Option<CatalogEndpoint<ForgePromotions>>> {
+        let Some(promos) = &self.endpoints.forge_promos else {
+            return Ok(None);
+        };
         Ok(Some(CatalogEndpoint {
-            url: Url::parse(BMCLAPI_FORGE_PROMOS)?,
+            url: Url::parse(promos)?,
             decode: decode_forge_promotions,
         }))
     }
@@ -44,8 +111,11 @@ impl Catalog for BmclapiCatalog {
         &self,
         mc: &str,
     ) -> Result<Option<CatalogEndpoint<Vec<NeoForgeVersionEntry>>>> {
+        let Some(root) = &self.endpoints.neoforge_list_root else {
+            return Ok(None);
+        };
         Ok(Some(CatalogEndpoint {
-            url: append_path_segments(BMCLAPI_NEOFORGE_LIST_ROOT, &[mc], "Minecraft version")?,
+            url: append_path_segments(root, &[mc], "Minecraft version")?,
             decode: decode_neoforge_versions,
         }))
     }

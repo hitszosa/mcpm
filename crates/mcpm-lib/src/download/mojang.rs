@@ -10,7 +10,6 @@ use url::Url;
 use super::{
     Checksum, ChecksumAlgorithm, DownloadOutcome, DownloadRequest, Downloader, Event,
     catalog::{MinecraftVersionEntry, MinecraftVersionList},
-    sources::OfficialCatalog,
 };
 use crate::local::codec::Codec;
 
@@ -22,7 +21,7 @@ pub async fn resolve_server(
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<ServerRelease> {
     ensure!(!version.trim().is_empty(), "Minecraft version is empty");
-    let official = OfficialCatalog::minecraft_versions_endpoint()?;
+    let official = downloader.official().minecraft_versions_endpoint()?;
     let selected = downloader
         .query_catalog_with_progress(
             official,

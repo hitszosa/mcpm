@@ -9,6 +9,10 @@ pub mod mods;
 
 mod cache;
 pub use cache::{CacheDir, ContentHashMismatch};
+mod config;
+pub use config::{
+    CacheConfig, CachePathsConfig, DEFAULT_MODS_CACHE_PATH, TransferDefaultsConfig,
+};
 mod content;
 pub use content::{CacheContent, ContentVerification};
 mod inventory;

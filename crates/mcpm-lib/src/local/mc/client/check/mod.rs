@@ -25,11 +25,13 @@ pub use report::{
 };
 
 /// Verification policy for an independently selectable resource category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckOptionValue {
     Size,
     /// Check size first, then verify SHA-1. A size mismatch skips hashing.
     Hash,
+    #[serde(alias = "none")]
     Skip,
 }
 
@@ -39,7 +41,8 @@ impl CheckOptionValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct CheckOptions {
     pub libraries: CheckOptionValue,
     pub assets: CheckOptionValue,

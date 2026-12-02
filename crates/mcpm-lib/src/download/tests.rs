@@ -158,7 +158,7 @@ fn mapping_table_rejects_duplicates_and_sorts_longest_prefix_first() {
 
 #[test]
 fn source_mapping_tables_and_bmclapi_creeperhost() {
-    let official = OfficialSource.mapping_table().unwrap().unwrap();
+    let official = OfficialSource::default().mapping_table().unwrap().unwrap();
     assert!(official.is_empty());
 
     let mapped = MappedSource::new(
@@ -294,7 +294,8 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
     assert!(catalog.fabric_loaders("1.21.1").unwrap().is_none());
     assert!(catalog.fabric_installers().unwrap().is_none());
 
-    let versions_ep = BmclapiCatalog.forge_versions("1.7.10").unwrap().unwrap();
+    let bmcl_catalog = BmclapiCatalog::default();
+    let versions_ep = bmcl_catalog.forge_versions("1.7.10").unwrap().unwrap();
     assert_eq!(
         versions_ep.url.as_str(),
         "https://bmclapi2.bangbang93.com/forge/minecraft/1.7.10"
@@ -328,9 +329,9 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
             },
         ]
     );
-    assert!(BmclapiCatalog.forge_versions("../1.20.4").is_err());
+    assert!(BmclapiCatalog::default().forge_versions("../1.20.4").is_err());
 
-    let promos_ep = BmclapiCatalog.forge_promotions().unwrap().unwrap();
+    let promos_ep = BmclapiCatalog::default().forge_promotions().unwrap().unwrap();
     assert_eq!(
         promos_ep.url.as_str(),
         "https://bmclapi2.bangbang93.com/forge/promos"
@@ -357,7 +358,7 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
     assert_eq!(promos.latest.len(), 1);
 
     // BMCLAPI NeoForge list endpoints (oldest-first upstream reversed to newest-first).
-    let neo_261 = BmclapiCatalog.neoforge_versions("26.1").unwrap().unwrap();
+    let neo_261 = BmclapiCatalog::default().neoforge_versions("26.1").unwrap().unwrap();
     assert_eq!(
         neo_261.url.as_str(),
         "https://bmclapi2.bangbang93.com/neoforge/list/26.1"
@@ -396,7 +397,7 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
         ]
     );
 
-    let neo_1201 = BmclapiCatalog.neoforge_versions("1.20.1").unwrap().unwrap();
+    let neo_1201 = BmclapiCatalog::default().neoforge_versions("1.20.1").unwrap().unwrap();
     let decoded_1201 = (neo_1201.decode)(
         br#"[
             {"mcversion": "1.20.1", "version": "47.1.5", "rawVersion": "1.20.1-47.1.5"},
@@ -428,7 +429,7 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
             },
         ]
     );
-    assert!(BmclapiCatalog.neoforge_versions("../26.1").is_err());
+    assert!(BmclapiCatalog::default().neoforge_versions("../26.1").is_err());
 }
 
 #[test]
@@ -507,7 +508,8 @@ fn official_catalog_decodes_neoforge_modrinth_manifest() {
 
 #[test]
 fn official_catalog_decodes_fabric_loaders_and_installers() {
-    let loaders_ep = OfficialCatalog.fabric_loaders("1.21.4").unwrap().unwrap();
+    let official_catalog = OfficialCatalog::default();
+    let loaders_ep = official_catalog.fabric_loaders("1.21.4").unwrap().unwrap();
     assert_eq!(
         loaders_ep.url.as_str(),
         "https://meta.fabricmc.net/v2/versions/loader/1.21.4"
@@ -533,9 +535,9 @@ fn official_catalog_decodes_fabric_loaders_and_installers() {
             },
         ]
     );
-    assert!(OfficialCatalog.fabric_loaders("1.21/../../etc").is_err());
+    assert!(official_catalog.fabric_loaders("1.21/../../etc").is_err());
 
-    let installers_ep = OfficialCatalog.fabric_installers().unwrap().unwrap();
+    let installers_ep = official_catalog.fabric_installers().unwrap().unwrap();
     assert_eq!(
         installers_ep.url.as_str(),
         "https://meta.fabricmc.net/v2/versions/installer"
@@ -559,7 +561,7 @@ fn official_catalog_decodes_fabric_loaders_and_installers() {
 
 #[test]
 fn mojang_select_ignores_unrelated_empty_or_duplicate_entries() {
-    let endpoint = OfficialCatalog.minecraft_versions().unwrap().unwrap();
+    let endpoint = OfficialCatalog::default().minecraft_versions().unwrap().unwrap();
     let list = (endpoint.decode)(
         br#"{
             "latest": {"release": "1.21.4", "snapshot": ""},

@@ -2,12 +2,16 @@
 
 use super::Content;
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Requested policy; only capability errors permit fallback from hard linking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CacheLinkPreference {
+    #[serde(alias = "hard_link")]
     HardLink,
+    #[serde(alias = "prefer_hard_link")]
     PreferHardLink,
     Copy,
 }

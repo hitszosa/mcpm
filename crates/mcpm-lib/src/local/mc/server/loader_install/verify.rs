@@ -50,12 +50,31 @@ pub struct VerifiedInstall {
 
 /// Expands staged installer output, merges it into `snapshot.launch`, validates cross-file
 /// constraints against `snapshot.conf`, and verifies identity via [`BUILTIN_LOADERS`].
+#[cfg(test)]
 pub(crate) fn merge_and_verify(
     family: LoaderFamily,
     expected_loader_version: &str,
     snapshot: &PreflightSnapshot,
     staging: &StagingDir,
     artifacts: InstalledArtifacts,
+) -> Result<VerifiedInstall> {
+    merge_and_verify_with_java(
+        family,
+        expected_loader_version,
+        snapshot,
+        staging,
+        artifacts,
+        crate::local::mc::server::DEFAULT_JAVA_EXECUTABLE,
+    )
+}
+
+pub(crate) fn merge_and_verify_with_java(
+    family: LoaderFamily,
+    expected_loader_version: &str,
+    snapshot: &PreflightSnapshot,
+    staging: &StagingDir,
+    artifacts: InstalledArtifacts,
+    default_java: &str,
 ) -> Result<VerifiedInstall> {
     let effective_platform = if artifacts.expanded_platform_argfile {
         Platform::current()
@@ -145,7 +164,7 @@ pub(crate) fn merge_and_verify(
             .java
             .executable
             .clone()
-            .unwrap_or_else(|| "java".to_owned()),
+            .unwrap_or_else(|| default_java.to_owned()),
         script: snapshot.root.join("launch.toml"),
         line: 0,
         directory: staging.stage_cwd().to_path_buf(),

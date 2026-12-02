@@ -11,9 +11,7 @@ use super::{InstallerRelease, LoaderFamily, finalize_release};
 use crate::download::{
     Downloader, Event, append_path_segments,
     catalog::NeoForgeVersionEntry,
-    sources::{
-        NEOFORGE_LEGACY_MAVEN_ROOT, NEOFORGE_LEGACY_MC, NEOFORGE_MODERN_MAVEN_ROOT, OfficialCatalog,
-    },
+    sources::NEOFORGE_LEGACY_MC,
 };
 
 pub(super) async fn resolve(
@@ -22,7 +20,8 @@ pub(super) async fn resolve(
     requested: Option<&str>,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<InstallerRelease> {
-    let official = OfficialCatalog::neoforge_versions_endpoint()?;
+    let official_endpoints = downloader.official();
+    let official = official_endpoints.neoforge_versions_endpoint()?;
     let (entry, jar_url) = downloader
         .query_catalog_with_progress(
             official,
@@ -32,7 +31,12 @@ pub(super) async fn resolve(
                     Some(input) => select_requested(entries, mc, input)?,
                     None => select_latest(entries, mc)?,
                 };
-                let jar_url = installer_jar_url(mc, &entry.maven_coord)?;
+                let jar_url = installer_jar_url_from(
+                    mc,
+                    &entry.maven_coord,
+                    &official_endpoints.neoforge_legacy_maven,
+                    &official_endpoints.neoforge_modern_maven,
+                )?;
                 Ok((entry, jar_url))
             },
             progress,
@@ -74,20 +78,36 @@ fn select_latest(entries: Vec<NeoForgeVersionEntry>, mc: &str) -> Result<NeoForg
     first.with_context(|| format!("no NeoForge versions available for Minecraft {mc}"))
 }
 
-fn installer_jar_url(mc: &str, maven_coord: &str) -> Result<Url> {
+fn installer_jar_url_from(
+    mc: &str,
+    maven_coord: &str,
+    legacy_maven_root: &str,
+    modern_maven_root: &str,
+) -> Result<Url> {
     if mc == NEOFORGE_LEGACY_MC {
         append_path_segments(
-            NEOFORGE_LEGACY_MAVEN_ROOT,
+            legacy_maven_root,
             &[maven_coord, &format!("forge-{maven_coord}-installer.jar")],
             "NeoForge Maven coordinate",
         )
     } else {
         append_path_segments(
-            NEOFORGE_MODERN_MAVEN_ROOT,
+            modern_maven_root,
             &[maven_coord, &format!("neoforge-{maven_coord}-installer.jar")],
             "NeoForge Maven coordinate",
         )
     }
+}
+
+#[cfg(test)]
+fn installer_jar_url(mc: &str, maven_coord: &str) -> Result<Url> {
+    let endpoints = crate::download::sources::OfficialEndpoints::default();
+    installer_jar_url_from(
+        mc,
+        maven_coord,
+        &endpoints.neoforge_legacy_maven,
+        &endpoints.neoforge_modern_maven,
+    )
 }
 
 #[cfg(test)]

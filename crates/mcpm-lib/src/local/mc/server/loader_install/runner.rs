@@ -236,13 +236,38 @@ pub fn run_installer(
     round: usize,
     cancel: Option<&AtomicBool>,
 ) -> Result<InstallerExecution> {
+    run_installer_with_java(
+        server_root,
+        launch,
+        conf,
+        crate::local::mc::server::DEFAULT_JAVA_EXECUTABLE,
+        staging,
+        installer_args,
+        agent,
+        round,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_installer_with_java(
+    server_root: &Path,
+    launch: &LaunchConfig,
+    conf: &ServerConfig,
+    default_java: &str,
+    staging: &StagingDir,
+    installer_args: &[String],
+    agent: Option<&MirrorAgentSpec>,
+    round: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<InstallerExecution> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(InstallCancelled.into());
     }
     let environment = executable::merge_environment(&launch.process.environment);
     let java = executable::resolve(
         server_root,
-        conf.java.executable.as_deref().unwrap_or("java"),
+        conf.java.executable.as_deref().unwrap_or(default_java),
         &environment,
     )?;
 

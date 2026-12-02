@@ -9,7 +9,6 @@ use super::{InstallerRelease, LoaderFamily, finalize_release, parse_numeric_segm
 use crate::download::{
     Downloader, Event, append_path_segments,
     catalog::{ForgePromotions, ForgeVersionEntry},
-    sources::{FORGE_MAVEN_ROOT, OfficialCatalog},
 };
 
 struct ResolvedForgeEntry {
@@ -23,10 +22,11 @@ pub(super) async fn resolve(
     requested: Option<&str>,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<InstallerRelease> {
+    let forge_maven = downloader.official().forge_maven.as_str();
     let promoted = match requested {
         Some(_) => None,
         None => {
-            let promos_official = OfficialCatalog::forge_promotions_endpoint()?;
+            let promos_official = downloader.official().forge_promotions_endpoint()?;
             let observer_failed = AtomicBool::new(false);
             let promo_progress = |event: Event<'_>| {
                 let result = progress(event);
@@ -58,7 +58,7 @@ pub(super) async fn resolve(
         }
     };
 
-    let versions_official = OfficialCatalog::forge_versions_endpoint()?;
+    let versions_official = downloader.official().forge_versions_endpoint()?;
     let (entry, jar_url) = downloader
         .query_catalog_with_progress(
             versions_official,
@@ -80,7 +80,7 @@ pub(super) async fn resolve(
                     },
                     (None, None) => select_latest(&entries, mc)?,
                 };
-                let jar_url = installer_jar_url(&entry.maven_coord)?;
+                let jar_url = installer_jar_url_from(forge_maven, &entry.maven_coord)?;
                 Ok((entry, jar_url))
             },
             progress,
@@ -207,11 +207,19 @@ fn pick_preferred_entry(
     matches.into_iter().next()
 }
 
-fn installer_jar_url(maven_coord: &str) -> Result<Url> {
+fn installer_jar_url_from(forge_maven: &str, maven_coord: &str) -> Result<Url> {
     append_path_segments(
-        FORGE_MAVEN_ROOT,
+        forge_maven,
         &[maven_coord, &format!("forge-{maven_coord}-installer.jar")],
         "Forge Maven coordinate",
+    )
+}
+
+#[cfg(test)]
+fn installer_jar_url(maven_coord: &str) -> Result<Url> {
+    installer_jar_url_from(
+        &crate::download::sources::OfficialEndpoints::default().forge_maven,
+        maven_coord,
     )
 }
 
@@ -339,7 +347,7 @@ mod tests {
         struct ObserverAborted;
 
         let downloader = Downloader::new(
-            vec![Arc::new(OfficialSource) as Arc<dyn DownloadSource>],
+            vec![Arc::new(OfficialSource::default()) as Arc<dyn DownloadSource>],
             DownloadOptions::default(),
         )
         .unwrap();

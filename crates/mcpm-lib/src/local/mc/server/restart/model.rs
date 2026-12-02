@@ -1,10 +1,12 @@
 //! Configuration schema, duration parsing, and static validation for server auto-restart policies.
 
+pub use crate::config::{
+    DurationParseError, MAX_DURATION as MAX_RESTART_DURATION, parse_duration,
+};
 use crate::local::mc::{crash_report::CrashReportType, server::launch::LaunchExit};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{collections::BTreeSet, time::Duration};
-use thiserror::Error;
 
 use super::cel;
 
@@ -18,9 +20,6 @@ pub const DEFAULT_BACKOFF_MAX_DELAY: Duration = Duration::from_secs(5 * 60);
 pub const DEFAULT_BACKOFF_MULTIPLIER: f64 = 2.0;
 /// Default uptime threshold that resets a `backoff` rule's consecutive crash streak.
 pub const DEFAULT_BACKOFF_RESET_AFTER: Duration = Duration::from_secs(10 * 60);
-
-/// Maximum accepted duration for restart delays, windows, and reset thresholds (365 days).
-pub const MAX_RESTART_DURATION: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// Ordered list of auto-restart rules configured via `[[restart_on]]` in `conf.toml`.
 /// Rules are evaluated top-to-bottom on each Java exit; the first matching rule decides the action.
@@ -37,6 +36,14 @@ impl RestartPolicy {
 
     /// Validates all rules, rule name uniqueness, duration syntax, numeric bounds, and CEL syntax.
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+    }
+
+    /// Validates all rules using Host-configured default delay/backoff parameters.
+    pub fn validate_with_defaults(
+        &self,
+        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+    ) -> Result<()> {
         let mut names = BTreeSet::new();
         for (index, rule) in self.rules.iter().enumerate() {
             let label = rule.display_name(index);
@@ -50,7 +57,7 @@ impl RestartPolicy {
                 names.insert(label.clone()),
                 "duplicate restart_on rule name {label:?}"
             );
-            rule.validate()
+            rule.validate_with_defaults(defaults)
                 .with_context(|| format!("invalid restart_on rule {label}"))?;
         }
         Ok(())
@@ -74,10 +81,17 @@ impl RestartRule {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+    }
+
+    pub fn validate_with_defaults(
+        &self,
+        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+    ) -> Result<()> {
         match &self.mode {
-            RestartMode::Simple(rule) => rule.validate(),
-            RestartMode::Backoff(rule) => rule.validate(),
-            RestartMode::Custom(rule) => rule.validate(),
+            RestartMode::Simple(rule) => rule.validate_with_defaults(defaults),
+            RestartMode::Backoff(rule) => rule.validate_with_defaults(defaults),
+            RestartMode::Custom(rule) => rule.validate_with_defaults(defaults),
         }
     }
 }
@@ -121,13 +135,24 @@ impl SimpleRule {
     }
 
     pub fn parsed_delay(&self) -> Result<Duration, DurationParseError> {
+        self.parsed_delay_or(DEFAULT_RESTART_DELAY)
+    }
+
+    pub fn parsed_delay_or(&self, default: Duration) -> Result<Duration, DurationParseError> {
         match self.delay.as_deref() {
             Some(value) => parse_duration(value),
-            None => Ok(DEFAULT_RESTART_DELAY),
+            None => Ok(default),
         }
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+    }
+
+    pub fn validate_with_defaults(
+        &self,
+        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+    ) -> Result<()> {
         ensure!(
             !self.exit_type.0.is_empty(),
             "exit_type must contain at least one matcher"
@@ -142,7 +167,7 @@ impl SimpleRule {
             );
             ensure!(!window.is_zero(), "window must be greater than zero");
         }
-        let _ = self.parsed_delay()?;
+        let _ = self.parsed_delay_or(defaults.default_delay)?;
         Ok(())
     }
 }
@@ -161,47 +186,76 @@ pub struct BackoffRule {
 
 impl BackoffRule {
     pub fn parsed_initial_delay(&self) -> Result<Duration, DurationParseError> {
+        self.parsed_initial_delay_or(DEFAULT_BACKOFF_INITIAL_DELAY)
+    }
+
+    pub fn parsed_initial_delay_or(
+        &self,
+        default: Duration,
+    ) -> Result<Duration, DurationParseError> {
         match self.initial_delay.as_deref() {
             Some(value) => parse_duration(value),
-            None => Ok(DEFAULT_BACKOFF_INITIAL_DELAY),
+            None => Ok(default),
         }
     }
 
     pub fn parsed_max_delay(&self) -> Result<Duration, DurationParseError> {
+        self.parsed_max_delay_or(DEFAULT_BACKOFF_MAX_DELAY)
+    }
+
+    pub fn parsed_max_delay_or(&self, default: Duration) -> Result<Duration, DurationParseError> {
         match self.max_delay.as_deref() {
             Some(value) => parse_duration(value),
-            None => Ok(DEFAULT_BACKOFF_MAX_DELAY),
+            None => Ok(default),
         }
     }
 
     pub fn effective_multiplier(&self) -> f64 {
-        self.multiplier.unwrap_or(DEFAULT_BACKOFF_MULTIPLIER)
+        self.effective_multiplier_or(DEFAULT_BACKOFF_MULTIPLIER)
+    }
+
+    pub fn effective_multiplier_or(&self, default: f64) -> f64 {
+        self.multiplier.unwrap_or(default)
     }
 
     pub fn parsed_reset_after(&self) -> Result<Duration, DurationParseError> {
+        self.parsed_reset_after_or(DEFAULT_BACKOFF_RESET_AFTER)
+    }
+
+    pub fn parsed_reset_after_or(
+        &self,
+        default: Duration,
+    ) -> Result<Duration, DurationParseError> {
         match self.reset_after.as_deref() {
             Some(value) => parse_duration(value),
-            None => Ok(DEFAULT_BACKOFF_RESET_AFTER),
+            None => Ok(default),
         }
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+    }
+
+    pub fn validate_with_defaults(
+        &self,
+        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+    ) -> Result<()> {
         ensure!(
             !self.exit_type.0.is_empty(),
             "exit_type must contain at least one matcher"
         );
-        let initial = self.parsed_initial_delay()?;
-        let max = self.parsed_max_delay()?;
+        let initial = self.parsed_initial_delay_or(defaults.backoff_initial_delay)?;
+        let max = self.parsed_max_delay_or(defaults.backoff_max_delay)?;
         ensure!(
             initial <= max,
             "initial_delay ({initial:?}) must not exceed max_delay ({max:?})"
         );
-        let multiplier = self.effective_multiplier();
+        let multiplier = self.effective_multiplier_or(defaults.backoff_multiplier);
         ensure!(
             multiplier.is_finite() && multiplier >= 1.0,
             "multiplier must be finite and at least 1.0"
         );
-        let reset_after = self.parsed_reset_after()?;
+        let reset_after = self.parsed_reset_after_or(defaults.backoff_reset_after)?;
         ensure!(
             !reset_after.is_zero(),
             "reset_after must be greater than zero"
@@ -222,19 +276,30 @@ pub struct CustomRule {
 
 impl CustomRule {
     pub fn parsed_delay(&self) -> Result<Duration, DurationParseError> {
+        self.parsed_delay_or(DEFAULT_RESTART_DELAY)
+    }
+
+    pub fn parsed_delay_or(&self, default: Duration) -> Result<Duration, DurationParseError> {
         match self.delay.as_deref() {
             Some(value) => parse_duration(value),
-            None => Ok(DEFAULT_RESTART_DELAY),
+            None => Ok(default),
         }
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+    }
+
+    pub fn validate_with_defaults(
+        &self,
+        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+    ) -> Result<()> {
         ensure!(
             !self.condition.trim().is_empty(),
             "condition must not be empty"
         );
         cel::compile(&self.condition)?;
-        let _ = self.parsed_delay()?;
+        let _ = self.parsed_delay_or(defaults.default_delay)?;
         Ok(())
     }
 }
@@ -359,93 +424,6 @@ impl<'de> Deserialize<'de> for ExitMatchers {
             OneOrMany::Many(matchers) => Ok(Self(matchers)),
         }
     }
-}
-
-/// Parses a duration string composed of integer segments with units `ms`, `s`, `m`, `h`, or `d`
-/// (for example `"500ms"`, `"5s"`, `"10m"`, `"1h30m"`).
-pub fn parse_duration(input: &str) -> Result<Duration, DurationParseError> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err(DurationParseError::Empty);
-    }
-
-    let bytes = trimmed.as_bytes();
-    let mut index = 0;
-    let mut total_ms: u128 = 0;
-
-    while index < bytes.len() {
-        let num_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        if index == num_start {
-            return Err(DurationParseError::InvalidSyntax {
-                input: input.to_owned(),
-            });
-        }
-        let value: u128 = trimmed[num_start..index]
-            .parse()
-            .map_err(|_| DurationParseError::Overflow {
-                input: input.to_owned(),
-            })?;
-
-        let unit_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
-            index += 1;
-        }
-        let unit = &trimmed[unit_start..index];
-        let unit_ms: u128 = match unit {
-            "ms" => 1,
-            "s" => 1_000,
-            "m" => 60 * 1_000,
-            "h" => 60 * 60 * 1_000,
-            "d" => 24 * 60 * 60 * 1_000,
-            _ => {
-                return Err(DurationParseError::UnknownUnit {
-                    input: input.to_owned(),
-                    unit: unit.to_owned(),
-                });
-            }
-        };
-
-        let segment_ms = value
-            .checked_mul(unit_ms)
-            .ok_or_else(|| DurationParseError::Overflow {
-                input: input.to_owned(),
-            })?;
-        total_ms =
-            total_ms
-                .checked_add(segment_ms)
-                .ok_or_else(|| DurationParseError::Overflow {
-                    input: input.to_owned(),
-                })?;
-    }
-
-    let secs = u64::try_from(total_ms / 1_000).map_err(|_| DurationParseError::Overflow {
-        input: input.to_owned(),
-    })?;
-    let millis = (total_ms % 1_000) as u32;
-    let duration = Duration::new(secs, millis * 1_000_000);
-    if duration > MAX_RESTART_DURATION {
-        return Err(DurationParseError::Overflow {
-            input: input.to_owned(),
-        });
-    }
-    Ok(duration)
-}
-
-#[derive(Debug, Error)]
-pub enum DurationParseError {
-    #[error("duration string must not be empty")]
-    Empty,
-    #[error("invalid duration {input:?}; expected segments like \"5s\", \"10m\", or \"1h30m\"")]
-    InvalidSyntax { input: String },
-    #[error(
-        "unknown duration unit {unit:?} in {input:?}; supported units are ms, s, m, h, d"
-    )]
-    UnknownUnit { input: String, unit: String },
-    #[error("duration {input:?} is too large")]
-    Overflow { input: String },
 }
 
 // Serde bridge keeping `type` optional (defaulting to "simple") while rejecting unknown

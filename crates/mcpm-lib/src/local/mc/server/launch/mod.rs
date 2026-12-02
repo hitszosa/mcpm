@@ -8,12 +8,12 @@ use crate::local::java::jar;
 use thiserror::Error;
 
 mod description;
-pub use description::{CommandDescription, describe};
+pub use description::{CommandDescription, describe, describe_with_java};
 pub(crate) use description::compose_command;
 mod plan;
 pub use plan::{
-    LaunchPlan, PreparedLaunch, prepare, prepare_launch_with_progress, prepare_with_overrides,
-    prepare_with_progress,
+    LaunchPlan, PreparedLaunch, prepare, prepare_launch_with_defaults,
+    prepare_launch_with_progress, prepare_with_overrides, prepare_with_progress,
 };
 mod progress;
 pub use progress::{Event, Stage};

@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{ArgumentError, LaunchOptions, LoggingOptions, arguments};
-use crate::local::mc::client::{LibrariesDirectory, MinecraftDirectory, MinecraftVersion};
+use crate::local::mc::client::{MinecraftDirectory, MinecraftVersion};
 
 mod config;
 mod error;
@@ -167,7 +167,7 @@ impl MinecraftDirectory {
             .as_deref()
             .map(&resolve)
             .unwrap_or(game.clone());
-        let libraries = LibrariesDirectory::new(
+        let libraries = self.libraries_at(
             options
                 .directories
                 .libraries
