@@ -16,7 +16,6 @@ use mcpm_backend::operations::server::{
     info::ServerInfo,
     loader::{AddLoader, AddLoaderEvent, AddLoaderInput, AddLoaderStage},
 };
-use mcpm_lib::local::codec::Codec;
 use mcpm_rich::rich;
 
 use super::loader_spec::LoaderSpec;
@@ -100,7 +99,7 @@ pub(super) fn run(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
 
 async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
     let request = args.loader.into_request(args.loader_version)?;
-    let config = args.source.download_config()?;
+    let overrides = args.source.download_overrides()?;
     let (executor, path, remote) = ssh.create_executor(Some(args.server)).await?;
     let path = path.context("add-loader requires a server path")?;
     let family = request.family;
@@ -110,7 +109,8 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
             path,
             family,
             loader_version: request.version,
-            download_config: config.encode()?,
+            download_config: None,
+            download_overrides: overrides,
             force: args.force,
         })
         .await?;

@@ -42,8 +42,8 @@ pub(in crate::commands) struct FilesArgs {
     #[arg(long, default_value_t = 0)]
     offset: u64,
     /// Maximum matching files per project; newest first.
-    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
-    limit: u32,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    limit: Option<u32>,
     /// Disable interactive browsing and print numbered file summaries.
     #[arg(short = 'N', long)]
     no_ui: bool,
@@ -92,7 +92,11 @@ pub(in crate::commands) fn run_at(
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    let source = args.source;
+    let sources_config = &crate::config::get().sources;
+    let limit = args.limit.unwrap_or(sources_config.query.page_limit);
+    let source = args
+        .source
+        .with_default_curseforge_key(sources_config.curseforge_api_key());
     let mut failed = 0;
     let interactive = !args.no_ui
         && !args.columns.is_explicit()
@@ -107,7 +111,7 @@ pub(in crate::commands) fn run_at(
         loaders: args.loader,
         release_type: args.release_type.map(Into::into),
         offset: args.offset,
-        limit: args.limit,
+        limit,
     };
     for value in args.projects {
         let progress = super::progress::Progress::new(format!(

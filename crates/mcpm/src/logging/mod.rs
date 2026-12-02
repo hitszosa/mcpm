@@ -72,18 +72,29 @@ pub(crate) async fn subscribe_executor(executor: &mcpm_exec::service::Executor) 
     Ok(())
 }
 
-pub(crate) fn init(level: LogLevel, started: SystemTime, remote_logs: bool) -> Result<()> {
-    let (file, path) = file::open(started)?;
-    let _ = LEVEL.set(level);
+pub(crate) fn init(
+    console_level: LogLevel,
+    file_level: LogLevel,
+    logs_dir: &std::path::Path,
+    started: SystemTime,
+    remote_logs: bool,
+) -> Result<()> {
+    let (file, path) = file::open(logs_dir, started)?;
+    let _ = LEVEL.set(console_level);
     let _ = REMOTE_LOGS.set(remote_logs);
-    subscriber(level, writer::WriterFactory, file)
+    subscriber(console_level, file_level, writer::WriterFactory, file)
         .try_init()
         .map_err(|error| anyhow::anyhow!("failed to initialize diagnostic logging: {error}"))?;
     tracing::debug!(version = crate::build_info::VERSION, pid = std::process::id(), log_file = %path.display(), "mcpm started");
     Ok(())
 }
 
-fn subscriber<W>(level: LogLevel, console: W, file: File) -> impl tracing::Subscriber + Send + Sync
+fn subscriber<W>(
+    console_level: LogLevel,
+    file_level: LogLevel,
+    console: W,
+    file: File,
+) -> impl tracing::Subscriber + Send + Sync
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
@@ -91,7 +102,7 @@ where
         .with_ansi(terminal::stderr_color_enabled())
         .with_writer(console)
         .event_format(format::Console::default())
-        .with_filter(level.filter())
+        .with_filter(console_level.filter())
         // diagnostics renders its themed error chain separately on stderr.
         .with_filter(filter_fn(|metadata| {
             metadata.target() != DIAGNOSTIC_TARGET
@@ -100,7 +111,7 @@ where
     let file = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(Mutex::new(file))
-        .with_filter(LevelFilter::DEBUG);
+        .with_filter(file_level.filter());
     tracing_subscriber::registry().with(console).with(file)
 }
 

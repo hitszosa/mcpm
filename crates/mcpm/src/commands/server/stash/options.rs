@@ -6,7 +6,7 @@ use clap::Args;
 
 #[derive(Debug, Args)]
 pub(super) struct WorkArgs {
-    /// Maximum concurrent files per stage; positive, default 10.
-    #[arg(long, default_value_t = crate::commands::execution::default_parallelism())]
-    pub parallelism: NonZeroUsize,
+    /// Maximum concurrent files per stage; positive (defaults to Host backend/runtime.toml).
+    #[arg(long)]
+    pub parallelism: Option<NonZeroUsize>,
 }

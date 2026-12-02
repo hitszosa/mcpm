@@ -29,20 +29,20 @@ pub(super) struct OptionArgs {
     #[arg(long, conflicts_with_all = ["libraries", "assets", "asset_index", "version_jar", "logging"])]
     shallow: bool,
     /// Library/native verification: size, size then SHA-1, or skip.
-    #[arg(long, value_enum, default_value = "hash")]
-    libraries: Mode,
+    #[arg(long, value_enum)]
+    libraries: Option<Mode>,
     /// Asset object verification: size, size then SHA-1, or skip.
-    #[arg(long, value_enum, default_value = "size")]
-    assets: Mode,
+    #[arg(long, value_enum)]
+    assets: Option<Mode>,
     /// Asset index verification; skipped indexes are still read when assets need them.
-    #[arg(long, value_enum, default_value = "hash")]
-    asset_index: Mode,
+    #[arg(long, value_enum)]
+    asset_index: Option<Mode>,
     /// Client JAR verification, respecting jar aliases and inherited base versions.
-    #[arg(long, value_enum, default_value = "hash")]
-    version_jar: Mode,
+    #[arg(long, value_enum)]
+    version_jar: Option<Mode>,
     /// Verify the declared client logging configuration: size, hash, or skip.
-    #[arg(long, value_enum, default_value = "hash")]
-    logging: Mode,
+    #[arg(long, value_enum)]
+    logging: Option<Mode>,
 }
 
 impl OptionArgs {
@@ -63,12 +63,19 @@ impl OptionArgs {
                 logging: mode,
             };
         }
+        let defaults = crate::config::get().client.check;
         CheckOptions {
-            libraries: self.libraries.into(),
-            assets: self.assets.into(),
-            asset_index: self.asset_index.into(),
-            version_jar: self.version_jar.into(),
-            logging: self.logging.into(),
+            libraries: self.libraries.map(Into::into).unwrap_or(defaults.libraries),
+            assets: self.assets.map(Into::into).unwrap_or(defaults.assets),
+            asset_index: self
+                .asset_index
+                .map(Into::into)
+                .unwrap_or(defaults.asset_index),
+            version_jar: self
+                .version_jar
+                .map(Into::into)
+                .unwrap_or(defaults.version_jar),
+            logging: self.logging.map(Into::into).unwrap_or(defaults.logging),
         }
     }
 }

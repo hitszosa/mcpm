@@ -28,11 +28,17 @@ pub(crate) fn selection() -> Style {
     if std::env::var_os("NO_COLOR").is_some() {
         return Style::default().add_modifier(Modifier::REVERSED);
     }
-    Style::default().bg(if terminal::light_background().unwrap_or(false) {
-        Color::Rgb(220, 220, 220)
-    } else {
-        Color::Rgb(48, 48, 48)
-    })
+    let light = terminal::light_background().unwrap_or(false);
+    let bg = get()
+        .config
+        .palette_for(true, light)
+        .selection_bg
+        .unwrap_or(if light {
+            super::RgbColor::new(220, 220, 220)
+        } else {
+            super::RgbColor::new(48, 48, 48)
+        });
+    Style::default().bg(Color::Rgb(bg.r, bg.g, bg.b))
 }
 
 fn content(value: ContentStyle) -> Style {

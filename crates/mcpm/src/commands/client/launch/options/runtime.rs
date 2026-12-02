@@ -16,11 +16,11 @@ enum VersionCheck {
 #[command(next_help_heading = "Java")]
 pub(super) struct RuntimeArgs {
     /// Java executable path or program name resolved through PATH.
-    #[arg(long, default_value = "java")]
-    pub(super) java: PathBuf,
+    #[arg(long)]
+    pub(super) java: Option<PathBuf>,
     /// Compare java -version with the manifest's majorVersion.
-    #[arg(long, value_enum, default_value = "minimum")]
-    java_version_check: VersionCheck,
+    #[arg(long, value_enum)]
+    java_version_check: Option<VersionCheck>,
     /// Override the host architecture when using a different-architecture JVM.
     #[arg(long)]
     java_arch: Option<String>,
@@ -50,9 +50,10 @@ pub(super) struct RuntimeArgs {
 impl RuntimeArgs {
     pub(super) fn apply(&self, options: &mut LaunchOptions) {
         options.java.version_check = match self.java_version_check {
-            VersionCheck::Minimum => JavaVersionCheck::AtLeastManifest,
-            VersionCheck::Exact => JavaVersionCheck::ExactManifest,
-            VersionCheck::Skip => JavaVersionCheck::Skip,
+            Some(VersionCheck::Minimum) => JavaVersionCheck::AtLeastManifest,
+            Some(VersionCheck::Exact) => JavaVersionCheck::ExactManifest,
+            Some(VersionCheck::Skip) => JavaVersionCheck::Skip,
+            None => crate::config::get().client.java.version_check.into(),
         };
         if let Some(arch) = &self.java_arch {
             let arch = crate::commands::client::platform::normalize_architecture(arch);

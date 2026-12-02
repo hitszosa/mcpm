@@ -1,4 +1,4 @@
-//! Load embedded defaults and user overrides; validate and atomically save customization.
+//! Load embedded defaults and user overrides; validate and atomically save theme customization.
 
 use std::{
     collections::BTreeMap,
@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use toml::Value;
 
-use super::Color;
+use super::{Color, RgbColor};
 
 mod loading;
 mod palette;
@@ -19,10 +19,7 @@ use palette::Palette;
 mod schemes;
 
 const DEFAULTS: [(&str, &str); 4] = [
-    (
-        "settings.toml",
-        include_str!("../../../config/settings.toml"),
-    ),
+    ("theme.toml", include_str!("../../../config/theme.toml")),
     (
         "loader_colors.toml",
         include_str!("../../../config/loader_colors.toml"),
@@ -45,33 +42,16 @@ const DEFAULTS: [(&str, &str); 4] = [
 #[derive(Clone, Debug)]
 pub(crate) struct Config {
     documents: BTreeMap<String, Value>,
-    settings: Settings,
-    link: LinkSettings,
+    theme: ThemeSelection,
     styles: BTreeMap<String, Palette>,
     loaders: ColorMap,
     sources: ColorMap,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct LinkSettings {
-    idle_timeout: u64,
-}
-
-impl Default for LinkSettings {
-    fn default() -> Self {
-        Self { idle_timeout: 600 }
-    }
-}
-
 impl Config {
-    pub(crate) fn link_idle_timeout(&self) -> u64 {
-        self.link.idle_timeout
-    }
     /// Compare effective values without treating a move to custom.toml as an edit.
     pub(crate) fn same_values(&self, other: &Self) -> bool {
-        self.settings == other.settings
-            && self.link == other.link
+        self.theme == other.theme
             && self.styles == other.styles
             && self.loaders == other.loaders
             && self.sources == other.sources
@@ -112,10 +92,6 @@ impl Config {
                 }
             }
         }
-        documents.get_mut("settings.toml").unwrap()["settings"]
-            .as_table_mut()
-            .context("settings must be a table")?
-            .remove("appearance");
         loading::styles(&mut documents, directory);
         loading::repair_selections(&mut documents);
         let config = Self::parse(documents)
@@ -125,29 +101,30 @@ impl Config {
 
     fn parse(documents: BTreeMap<String, Value>) -> Result<Self> {
         #[derive(Deserialize, Debug)]
-        struct SettingsFile {
-            settings: Settings,
-            #[serde(default)]
-            link: LinkSettings,
+        #[serde(deny_unknown_fields)]
+        struct ThemeFile {
+            version: u32,
+            theme: ThemeSelection,
         }
         #[derive(Deserialize, Debug)]
+        #[serde(deny_unknown_fields)]
         struct LoadersFile {
+            version: u32,
             loader_colors: ColorMap,
         }
         #[derive(Deserialize, Debug)]
+        #[serde(deny_unknown_fields)]
         struct SourcesFile {
+            version: u32,
             source_colors: ColorMap,
         }
-        let file = documents["settings.toml"]
-            .clone()
-            .try_into::<SettingsFile>()?;
-        let settings = file.settings;
-        let link = file.link;
+        let file = documents["theme.toml"].clone().try_into::<ThemeFile>()?;
         ensure!(
-            settings.version == 1,
-            "unsupported settings version {}",
-            settings.version
+            file.version == 2,
+            "unsupported theme.toml version {}; expected 2",
+            file.version
         );
+        let theme = file.theme;
         let mut styles = BTreeMap::new();
         for document in documents
             .values()
@@ -166,10 +143,10 @@ impl Config {
             }
         }
         for (id, kind) in [
-            (&settings.console_style_dark, "console"),
-            (&settings.console_style_light, "console"),
-            (&settings.tui_style_dark, "tui"),
-            (&settings.tui_style_light, "tui"),
+            (&theme.console_dark, "console"),
+            (&theme.console_light, "console"),
+            (&theme.tui_dark, "tui"),
+            (&theme.tui_light, "tui"),
         ] {
             let palette = styles
                 .get(id)
@@ -179,18 +156,27 @@ impl Config {
                 "style {id:?} does not support {kind}"
             );
         }
-        let loaders = documents["loader_colors.toml"]
+        let loaders_file = documents["loader_colors.toml"]
             .clone()
-            .try_into::<LoadersFile>()?
-            .loader_colors;
-        let sources = documents["source_colors.toml"]
+            .try_into::<LoadersFile>()?;
+        ensure!(
+            loaders_file.version == 1,
+            "unsupported loader_colors.toml version {}; expected 1",
+            loaders_file.version
+        );
+        let loaders = loaders_file.loader_colors;
+        let sources_file = documents["source_colors.toml"]
             .clone()
-            .try_into::<SourcesFile>()?
-            .source_colors;
+            .try_into::<SourcesFile>()?;
+        ensure!(
+            sources_file.version == 1,
+            "unsupported source_colors.toml version {}; expected 1",
+            sources_file.version
+        );
+        let sources = sources_file.source_colors;
         Ok(Self {
             documents,
-            settings,
-            link,
+            theme,
             styles,
             loaders,
             sources,
@@ -203,10 +189,10 @@ impl Config {
 
     pub(crate) fn palette_for(&self, tui: bool, light: bool) -> &Palette {
         let id = match (tui, light) {
-            (false, false) => &self.settings.console_style_dark,
-            (false, true) => &self.settings.console_style_light,
-            (true, false) => &self.settings.tui_style_dark,
-            (true, true) => &self.settings.tui_style_light,
+            (false, false) => &self.theme.console_dark,
+            (false, true) => &self.theme.console_light,
+            (true, false) => &self.theme.tui_dark,
+            (true, true) => &self.theme.tui_light,
         };
         &self.styles[id]
     }
@@ -235,16 +221,11 @@ impl Config {
     /// Stable keys shared by the CLI and interactive editor.
     pub(crate) fn entries(&self) -> Vec<(String, String)> {
         let mut entries = Vec::new();
-        for key in [
-            "console_style_dark",
-            "console_style_light",
-            "tui_style_dark",
-            "tui_style_light",
-        ] {
-            let value = &self.documents["settings.toml"]["settings"][key];
+        for key in ["console_dark", "console_light", "tui_dark", "tui_light"] {
+            let value = &self.documents["theme.toml"]["theme"][key];
             entries.push((
-                format!("settings.{key}"),
-                value.as_str().unwrap_or("dark").to_owned(),
+                format!("theme.{key}"),
+                value.as_str().unwrap_or("default_dark").to_owned(),
             ));
         }
         for document in self
@@ -277,7 +258,7 @@ impl Config {
     }
 
     pub(crate) fn choices(&self, key: &str) -> Vec<String> {
-        if key.starts_with("settings.") {
+        if key.starts_with("theme.") {
             let kind = if key.contains("console") {
                 "console"
             } else {
@@ -296,25 +277,31 @@ impl Config {
     /// Validate a draft before replacing any in-memory or on-disk state.
     pub(crate) fn set(&mut self, key: &str, value: &str) -> Result<()> {
         let mut documents = self.documents.clone();
-        if let Some(field) = key.strip_prefix("settings.") {
+        if let Some(field) = key.strip_prefix("theme.") {
             ensure!(
-                [
-                    "console_style_dark",
-                    "console_style_light",
-                    "tui_style_dark",
-                    "tui_style_light"
-                ]
-                .contains(&field),
-                "unknown setting {key:?}"
+                ["console_dark", "console_light", "tui_dark", "tui_light"].contains(&field),
+                "unknown theme setting {key:?}"
             );
-            documents.get_mut("settings.toml").unwrap()["settings"][field] =
-                Value::String(value.into());
+            documents.get_mut("theme.toml").unwrap()["theme"][field] = Value::String(value.into());
         } else if let Some(rest) = key.strip_prefix("styles.") {
             let (id, field) = rest
                 .rsplit_once('.')
                 .context("expected styles.ID.primary or styles.ID.secondary")?;
             ensure!(
-                matches!(field, "primary" | "secondary" | "name" | "types"),
+                matches!(
+                    field,
+                    "primary"
+                        | "secondary"
+                        | "important"
+                        | "normal"
+                        | "muted"
+                        | "warning"
+                        | "success"
+                        | "danger"
+                        | "selection_bg"
+                        | "name"
+                        | "types"
+                ),
                 "unknown style field {field:?}"
             );
             let style = documents
@@ -340,9 +327,9 @@ impl Config {
                 // Selections must remain compatible when a palette drops a supported type.
                 for (key, fallback, kind) in default_selections() {
                     if !palette.supports(kind)
-                        && documents["settings.toml"]["settings"][key].as_str() == Some(id)
+                        && documents["theme.toml"]["theme"][key].as_str() == Some(id)
                     {
-                        documents.get_mut("settings.toml").unwrap()["settings"][key] =
+                        documents.get_mut("theme.toml").unwrap()["theme"][key] =
                             Value::String(fallback);
                     }
                 }
@@ -373,8 +360,8 @@ impl Config {
 
     /// Only the edited document is replaced, so unrelated user files remain intact.
     pub(crate) fn save_key(&self, directory: &Path, key: &str) -> Result<()> {
-        let name = if key.starts_with("settings.") {
-            "settings.toml"
+        let name = if key.starts_with("theme.") {
+            "theme.toml"
         } else if key.starts_with("loader_colors.") {
             "loader_colors.toml"
         } else {
@@ -416,32 +403,34 @@ impl Config {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-struct Settings {
-    version: u32,
-    console_style_dark: String,
-    console_style_light: String,
-    tui_style_dark: String,
-    tui_style_light: String,
+#[serde(deny_unknown_fields)]
+struct ThemeSelection {
+    console_dark: String,
+    console_light: String,
+    tui_dark: String,
+    tui_light: String,
 }
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct ColorMap {
     console: BTreeMap<String, Color>,
     tui: BTreeMap<String, Color>,
 }
 
-/// Bundled selections define fallback IDs; no legacy identifiers are migrated.
+/// Bundled selections define fallback IDs; no legacy identifiers are migrated here.
 fn default_selections() -> [(&'static str, String, &'static str); 4] {
-    let document: Value = toml::from_str(DEFAULTS[0].1).expect("valid bundled settings");
+    let document: Value = toml::from_str(DEFAULTS[0].1).expect("valid bundled theme.toml");
     [
-        ("console_style_dark", "console"),
-        ("console_style_light", "console"),
-        ("tui_style_dark", "tui"),
-        ("tui_style_light", "tui"),
+        ("console_dark", "console"),
+        ("console_light", "console"),
+        ("tui_dark", "tui"),
+        ("tui_light", "tui"),
     ]
     .map(|(key, kind)| {
         (
             key,
-            document["settings"][key]
+            document["theme"][key]
                 .as_str()
                 .expect("bundled selection")
                 .to_owned(),
@@ -451,9 +440,7 @@ fn default_selections() -> [(&'static str, String, &'static str); 4] {
 }
 
 pub(crate) fn directory() -> Result<PathBuf> {
-    dirs::home_dir()
-        .map(|home| home.join(".mcpm"))
-        .context("cannot locate the user home directory")
+    Ok(crate::config::theme_dir(&crate::config::root_dir()?))
 }
 
 /// Tables merge recursively; style arrays merge by ID so partial overrides keep defaults.

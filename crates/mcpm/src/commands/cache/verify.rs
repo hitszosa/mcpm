@@ -37,8 +37,7 @@ pub(super) async fn run(
     out: &mut impl Write,
 ) -> Result<()> {
     let inputs = args.inputs.read()?;
-    let parallelism = std::num::NonZeroUsize::new(args.parallelism.selected(inputs.is_all()))
-        .expect("positive parallelism");
+    let parallelism = args.parallelism.selected(inputs.is_all());
     let mut stream = context
         .executor()
         .await?

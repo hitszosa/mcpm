@@ -10,7 +10,7 @@ use mcpm_backend::operations::mods::backup::{
 
 use super::DisplayArgs;
 use crate::{
-    commands::{cache_support::FileStrategy, execution::default_parallelism},
+    commands::cache_support::FileStrategy,
     display::backup::{self as display, Presentation},
 };
 
@@ -24,8 +24,8 @@ pub(super) struct CreateArgs {
     /// New or empty backup directory; its parent must exist.
     backup: PathBuf,
     /// Copy, require a hard link, or copy when hard links are unsupported.
-    #[arg(long, value_enum, default_value = "hard-link")]
-    mode: FileStrategy,
+    #[arg(long, value_enum)]
+    mode: Option<FileStrategy>,
     /// Save only the manifest; restoring requires cache contents, which cleanup or loss may remove.
     #[arg(long, conflicts_with = "mode")]
     cache_only: bool,
@@ -33,8 +33,8 @@ pub(super) struct CreateArgs {
     #[arg(long, value_name = "PATH")]
     cache_dir: Option<PathBuf>,
     /// Maximum concurrent files in each stage; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT", default_value_t = default_parallelism())]
-    parallelism: NonZeroUsize,
+    #[arg(long, value_name = "COUNT")]
+    parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,
 }
@@ -52,7 +52,7 @@ pub(super) async fn run(args: CreateArgs, context: &super::Context) -> Result<()
             storage: if args.cache_only {
                 CreateStorage::CacheOnly
             } else {
-                CreateStorage::Full(args.mode.into())
+                CreateStorage::Full(args.mode.map(Into::into))
             },
             cache_dir: args.cache_dir,
             parallelism: args.parallelism,

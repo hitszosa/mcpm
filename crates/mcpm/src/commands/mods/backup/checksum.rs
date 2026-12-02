@@ -7,7 +7,7 @@ use clap::Args;
 use mcpm_backend::operations::mods::backup::{Checksum, ChecksumEvent, ChecksumInput};
 
 use super::{DisplayArgs, input};
-use crate::{commands::execution::default_parallelism, display::backup::Presentation};
+use crate::display::backup::Presentation;
 
 #[derive(Debug, Args)]
 #[command(
@@ -18,8 +18,8 @@ pub(super) struct ChecksumArgs {
     #[arg(value_name = "DIRECTORY", num_args = 0..)]
     directories: Vec<PathBuf>,
     /// Maximum concurrent files within each directory; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT", default_value_t = default_parallelism())]
-    parallelism: NonZeroUsize,
+    #[arg(long, value_name = "COUNT")]
+    parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,
 }

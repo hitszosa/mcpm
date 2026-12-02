@@ -25,7 +25,7 @@ pub(super) async fn run(
     args: IdentArgs,
     selection: Selection,
     force: bool,
-    parallelism: usize,
+    parallelism: Option<usize>,
     context: &super::super::Context,
     output: &mut Presentation<'_>,
 ) -> Result<()> {

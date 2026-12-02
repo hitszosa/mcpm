@@ -5,7 +5,7 @@ use std::{process::ExitCode, time::SystemTime};
 use clap::ColorChoice;
 
 use crate::{
-    build_info, cli, commands, diagnostics, display, logging,
+    build_info, cli, commands, config, diagnostics, display, logging,
     program::{CommandRoots, Program},
     terminal, theme,
 };
@@ -30,7 +30,15 @@ pub fn run(program: Program) -> ExitCode {
     );
     terminal::init(cli.common.raw);
     let result = (|| {
-        logging::init(cli.common.log_level, started, cli.remote_logs)?;
+        let frontend = config::init()?;
+        let console_level = cli
+            .common
+            .log_level
+            .unwrap_or(frontend.cli.logging.console_level);
+        let file_level = frontend.cli.logging.file_level;
+        let logs_dir = frontend.cli.resolved_logs_dir()?;
+        let remote_logs = cli.remote_logs || frontend.cli.logging.remote_logs;
+        logging::init(console_level, file_level, &logs_dir, started, remote_logs)?;
         theme::init()?;
         if build_info::is_unofficial_release() {
             let mut stderr = std::io::stderr().lock();

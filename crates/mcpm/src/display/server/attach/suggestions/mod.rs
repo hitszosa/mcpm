@@ -19,7 +19,9 @@ mod syntax;
 pub(crate) use help_parser::help_page_count;
 pub(super) use syntax::{Diagnostic, Recommendation, Syntax, ValidityPolicy};
 
-const LIMIT: usize = 5;
+fn limit() -> usize {
+    crate::config::get().server.attach.suggestions_limit.max(1)
+}
 
 /// Constructs the checked syntax module for `@debug`.
 pub(super) fn debug_syntax() -> Syntax {
@@ -218,14 +220,15 @@ impl Suggestions {
         }
         let prefix = input(draft);
         let count = self.matches(draft).count();
-        let start = self.selected.unwrap_or(0).saturating_sub(LIMIT - 1);
+        let max_items = limit();
+        let start = self.selected.unwrap_or(0).saturating_sub(max_items - 1);
         let title = if let Some(index) = self.selected.filter(|index| *index < count) {
             format!(" Commands {}/{count} · ↑/↓ select · Tab fill ", index + 1)
         } else {
             format!(
                 " Commands {}–{}/{count} · ↑/↓ select · Tab fill ",
                 usize::from(count > 0),
-                count.min(LIMIT)
+                count.min(max_items)
             )
         };
         let primary = style(Role::Primary);
@@ -237,7 +240,7 @@ impl Suggestions {
             .matches(draft)
             .enumerate()
             .skip(start)
-            .take(LIMIT)
+            .take(max_items)
             .map(|(index, command)| {
                 let matched = prefix.len();
                 let summary = command.syntax.summary();
@@ -294,7 +297,7 @@ impl Suggestions {
             .collect::<Vec<_>>();
         if self.failed && !draft.starts_with('@') {
             rows.insert(0, Line::styled(" Failed to fetch help", output));
-            rows.truncate(LIMIT);
+            rows.truncate(max_items);
         }
         View {
             rows,
@@ -311,8 +314,9 @@ impl Suggestions {
     ) -> View<'a> {
         let query = arguments.query;
         let count = query.matches().count();
+        let max_items = limit();
         let selected = self.selected.filter(|index| *index < count);
-        let start = selected.unwrap_or(0).saturating_sub(LIMIT - 1);
+        let start = selected.unwrap_or(0).saturating_sub(max_items - 1);
         let title = if count == 0 {
             " Arguments ".to_owned()
         } else if let Some(index) = selected {
@@ -320,7 +324,7 @@ impl Suggestions {
         } else {
             format!(
                 " Arguments 1–{}/{count} · ↑/↓ select · Tab fill ",
-                count.min(LIMIT)
+                count.min(max_items)
             )
         };
         let primary = style(Role::Primary);
@@ -349,7 +353,7 @@ impl Suggestions {
         }
         let mut rows = vec![Line::from(header_spans)];
         let matched = query.prefix.len();
-        rows.extend(query.matches().enumerate().skip(start).take(LIMIT).map(
+        rows.extend(query.matches().enumerate().skip(start).take(max_items).map(
             |(index, candidate)| {
                 let mut spans = vec![Span::raw(if selected == Some(index) {
                     "› "

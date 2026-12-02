@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 use std::{
     borrow::Cow,
     io::{self, Write},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use super::{format_exit, log, text};
@@ -118,8 +118,6 @@ impl RestartCountdown {
     }
 }
 
-const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
-
 /// Result of checking a command's recommendation validity before submission.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SendDecision {
@@ -163,10 +161,11 @@ impl SendConfirmGuard {
                     SendDecision::Send
                 } else {
                     let message = reason.clone().into_owned();
+                    let confirm_window = crate::config::get().server.attach.confirm_window;
                     self.pending = Some(PendingConfirmation {
                         text: text.to_owned(),
                         reason,
-                        deadline: now + CONFIRM_WINDOW,
+                        deadline: now + confirm_window,
                     });
                     SendDecision::NeedsConfirmation { reason: message }
                 }
@@ -1048,6 +1047,7 @@ fn emit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn confirm_guard_requires_uninterrupted_double_submit_within_window() {

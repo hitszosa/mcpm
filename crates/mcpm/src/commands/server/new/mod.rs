@@ -6,7 +6,6 @@ use std::{io, path::PathBuf, time::Duration};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use mcpm_backend::operations::server::new::{New, NewEvent, NewInput, Prepared, RconOptions};
-use mcpm_lib::local::codec::Codec;
 use mcpm_rich::rich;
 
 use super::loader_spec::LoaderSpec;
@@ -122,7 +121,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
         .loader
         .map(|spec| spec.into_request(args.loader_version))
         .transpose()?;
-    let config = args.source.download_config()?;
+    let overrides = args.source.download_overrides()?;
     let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
     let path = path.context("server creation requires a path")?;
     let prepared = prepare(
@@ -130,14 +129,16 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
         NewInput::Prepare {
             path: path.clone(),
             version: args.version,
-            download_config: config.encode()?,
+            download_config: None,
+            download_overrides: overrides,
             rcon_requested: args.rcon_port.is_some() || args.rcon_password.is_some(),
             loader: loader.clone(),
         },
     )
     .await?;
     let accepted = if args.eula {
-        if !eula::accept(&config).await? {
+        let eula_config = args.source.download_config(remote.is_some())?;
+        if !eula::accept(&eula_config).await? {
             return Ok(CommandOutcome::Completed);
         }
         true

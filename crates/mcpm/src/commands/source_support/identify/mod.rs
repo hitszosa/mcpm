@@ -16,7 +16,7 @@ use mcpm_backend::operations::mods::source::{
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use crate::commands::execution::{DEFAULT_PARALLELISM, Runtime};
+use crate::commands::execution::Runtime;
 
 mod columns;
 mod model;
@@ -50,8 +50,8 @@ pub(in crate::commands) struct IdentifyOptions {
     #[arg(long, value_name = "SOURCE")]
     source: Configuration,
     /// Maximum simultaneous file lookups; results retain input order.
-    #[arg(short = 'p', long, default_value_t = NonZeroUsize::new(DEFAULT_PARALLELISM).unwrap(), value_name = "COUNT")]
-    parallelism: NonZeroUsize,
+    #[arg(short = 'p', long, value_name = "COUNT")]
+    parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     columns: columns::ColumnArgs,
     /// Include one header row in Raw TSV output; ignored by Console.
@@ -62,8 +62,8 @@ pub(in crate::commands) struct IdentifyOptions {
 }
 
 impl IdentifyOptions {
-    pub(in crate::commands) fn parallelism(&self) -> usize {
-        self.parallelism.get()
+    pub(in crate::commands) fn parallelism(&self) -> Option<usize> {
+        self.parallelism.map(NonZeroUsize::get)
     }
 }
 
@@ -138,10 +138,13 @@ fn present_target(options: IdentifyOptions, target: Target, location: Location<'
     let mut output = io::stdout().lock();
     output::headers(&mut output, &columns, options.headers)?;
     let parallelism = options.parallelism();
+    let source = options
+        .source
+        .with_default_curseforge_key(crate::config::get().sources.curseforge_api_key());
     runtime.block_on(async {
         let mut stream = location.executor.call::<Identify>(Input {
             target,
-            sources: vec![options.source],
+            sources: vec![source],
             force: false,
             parallelism,
         }).await?;

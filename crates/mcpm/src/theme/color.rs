@@ -8,6 +8,11 @@ use serde::{Deserialize, Deserializer};
 pub(crate) struct Color(u8);
 
 impl Color {
+    pub(crate) const GREY: Self = Self(7);
+    pub(crate) const RED: Self = Self(9);
+    pub(crate) const GREEN: Self = Self(10);
+    pub(crate) const YELLOW: Self = Self(11);
+
     pub(crate) const CONSOLE: [&'static str; 17] = [
         "black",
         "red",
@@ -137,5 +142,39 @@ impl<'de> Deserialize<'de> for Color {
         let value = String::deserialize(deserializer)?;
         Self::parse(&value)
             .ok_or_else(|| serde::de::Error::custom(format!("unknown terminal color {value:?}")))
+    }
+}
+
+/// 24-bit `#RRGGBB` hex color used for TUI selection backgrounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RgbColor {
+    pub(crate) r: u8,
+    pub(crate) g: u8,
+    pub(crate) b: u8,
+}
+
+impl RgbColor {
+    pub(crate) const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        let hex = value.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(Self { r, g, b })
+    }
+}
+
+impl<'de> Deserialize<'de> for RgbColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).ok_or_else(|| {
+            serde::de::Error::custom(format!("invalid hex RGB color {value:?}; expected #RRGGBB"))
+        })
     }
 }

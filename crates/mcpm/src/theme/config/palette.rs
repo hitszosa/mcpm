@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use serde::Deserialize;
 use toml::Value;
 
-use super::Color;
+use super::{Color, RgbColor};
 
 /// Effective palette data; source TOML is retained separately only for persistence.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +14,13 @@ pub(crate) struct Palette {
     pub(super) types: Vec<String>,
     pub(crate) primary: Color,
     pub(crate) secondary: Color,
+    pub(crate) important: Color,
+    pub(crate) normal: Color,
+    pub(crate) muted: Color,
+    pub(crate) warning: Color,
+    pub(crate) success: Color,
+    pub(crate) danger: Color,
+    pub(crate) selection_bg: Option<RgbColor>,
 }
 
 impl Palette {
@@ -27,6 +34,20 @@ impl Palette {
             types: Vec<String>,
             primary: Color,
             secondary: Color,
+            #[serde(default)]
+            important: Option<Color>,
+            #[serde(default)]
+            normal: Option<Color>,
+            #[serde(default)]
+            muted: Option<Color>,
+            #[serde(default)]
+            warning: Option<Color>,
+            #[serde(default)]
+            success: Option<Color>,
+            #[serde(default)]
+            danger: Option<Color>,
+            #[serde(default)]
+            selection_bg: Option<RgbColor>,
         }
 
         let fields: Fields = value.try_into()?;
@@ -61,6 +82,13 @@ impl Palette {
             types: fields.types,
             primary: fields.primary,
             secondary: fields.secondary,
+            important: fields.important.unwrap_or(Color::GREY),
+            normal: fields.normal.unwrap_or(Color::GREY),
+            muted: fields.muted.unwrap_or(Color::GREY),
+            warning: fields.warning.unwrap_or(Color::YELLOW),
+            success: fields.success.unwrap_or(Color::GREEN),
+            danger: fields.danger.unwrap_or(Color::RED),
+            selection_bg: fields.selection_bg,
         };
         for (_, fallback, kind) in super::default_selections() {
             ensure!(

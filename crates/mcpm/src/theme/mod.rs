@@ -12,7 +12,7 @@ use crate::terminal;
 mod color;
 pub(crate) mod config;
 pub(crate) mod widgets;
-pub(crate) use color::Color;
+pub(crate) use color::{Color, RgbColor};
 
 static THEME: OnceLock<Theme> = OnceLock::new();
 
@@ -23,16 +23,17 @@ pub(crate) struct Theme {
 
 impl Theme {
     pub(crate) fn console(&self, role: Role) -> Style {
+        let palette = self.config.palette(false);
         match role {
-            Role::Primary => self.config.palette(false).primary.console().bold(),
-            Role::Code => self.config.palette(false).primary.console(),
-            Role::Secondary => self.config.palette(false).secondary.console(),
-            Role::Important => Style::new().white().bold(),
-            Role::Normal => Style::new().white(),
-            Role::Muted => Style::new().white().dimmed(),
-            Role::Warning => Style::new().bright_yellow().bold(),
-            Role::Success => Style::new().bright_green().bold(),
-            Role::Danger => Style::new().bright_red().bold(),
+            Role::Primary => palette.primary.console().bold(),
+            Role::Code => palette.primary.console(),
+            Role::Secondary => palette.secondary.console(),
+            Role::Important => palette.important.console().bold(),
+            Role::Normal => palette.normal.console(),
+            Role::Muted => palette.muted.console().dimmed(),
+            Role::Warning => palette.warning.console().bold(),
+            Role::Success => palette.success.console().bold(),
+            Role::Danger => palette.danger.console().bold(),
         }
     }
 
@@ -41,14 +42,16 @@ impl Theme {
         if !enabled {
             return style;
         }
-        use crossterm::style::Color;
+        let palette = self.config.palette(true);
         style.foreground_color = Some(match role {
-            Role::Primary | Role::Code => self.config.palette(true).primary.tui(),
-            Role::Secondary => self.config.palette(true).secondary.tui(),
-            Role::Warning => Color::Yellow,
-            Role::Success => Color::Green,
-            Role::Danger => Color::Red,
-            _ => Color::Grey,
+            Role::Primary | Role::Code => palette.primary.tui(),
+            Role::Secondary => palette.secondary.tui(),
+            Role::Important => palette.important.tui(),
+            Role::Normal => palette.normal.tui(),
+            Role::Muted => palette.muted.tui(),
+            Role::Warning => palette.warning.tui(),
+            Role::Success => palette.success.tui(),
+            Role::Danger => palette.danger.tui(),
         });
         if matches!(
             role,

@@ -12,7 +12,6 @@ use mcpm_backend::operations::cache::refresh::{IdentReceipt, MetaReceipt};
 use mcpm_lib::local::cache::{hash::Blake3Hash, mods::ident::RefreshStatus};
 use std::io::Write;
 
-const SHORT_THRESHOLD: usize = 3;
 pub(super) struct Presentation<'a> {
     out: &'a mut dyn Write,
     mode: Mode,
@@ -31,9 +30,13 @@ impl<'a> Presentation<'a> {
         }
     }
     pub(super) fn selected(&mut self, count: usize) {
+        let short_threshold = crate::config::get()
+            .cli
+            .output
+            .cache_refresh_short_threshold;
         self.mode = if !terminal::stdout_is_tty() {
             Mode::Raw
-        } else if self.short || (!self.details && count > SHORT_THRESHOLD) {
+        } else if self.short || (!self.details && count > short_threshold) {
             Mode::Short
         } else {
             Mode::Details

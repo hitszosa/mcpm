@@ -55,7 +55,7 @@ pub(super) fn run(args: ListArgs, ssh: SshArgs) -> Result<()> {
                     selection,
                 )?,
             ),
-            parallelism: std::num::NonZeroUsize::new(args.loading.parallelism()).unwrap(),
+            parallelism: args.loading.parallelism(),
         },
         args.display,
         ssh,

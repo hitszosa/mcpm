@@ -40,7 +40,9 @@ enum CheckError {
 
 pub(super) fn run(args: CheckArgs) -> Result<()> {
     let input = input::resolve(args.directory)?;
-    let directory = MinecraftDirectory::new(input.path)?;
+    let client_config = &crate::config::get().client;
+    let directory =
+        MinecraftDirectory::new(input.path)?.with_libraries_url(&client_config.launch.libraries_url);
     if input.inferred {
         client_output::write_inferred_root(
             &mut io::stderr().lock(),

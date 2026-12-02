@@ -1,4 +1,4 @@
-//! Custom style discovery, persistence and isolation between collections.
+//! Custom style discovery, persistence, isolation between collections, and v1->v2 theme migration.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -7,6 +7,7 @@ fn run(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_mcpm-tools"))
         .env("HOME", home)
         .env("USERPROFILE", home)
+        .env_remove("MCPM_CONFIG_DIR")
         .args(args)
         .output()
         .unwrap()
@@ -15,13 +16,17 @@ fn run(home: &Path, args: &[&str]) -> Output {
 #[test]
 fn deleting_imported_schemes_survives_restart_without_rewriting_collections() {
     let home = tempfile::tempdir().unwrap();
-    let styles = home.path().join(".mcpm/styles");
+    let styles = home.path().join(".mcpm/frontend/theme/styles");
     std::fs::create_dir_all(&styles).unwrap();
     let imported = "[[style]]\nversion = 1\nid = 'imported'\nname = 'Imported'\ntypes = ['tui', 'console']\nprimary = 'Cyan'\nsecondary = 'Blue'\n";
     std::fs::write(styles.join("imported.toml"), imported).unwrap();
     let id = "imported";
     let selected = run(home.path(), &["customize", "scheme", "use", id]);
-    assert!(selected.status.success());
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stderr)
+    );
     let deleted = run(home.path(), &["customize", "scheme", "delete", id]);
     assert!(
         deleted.status.success(),
@@ -53,7 +58,7 @@ fn deleting_imported_schemes_survives_restart_without_rewriting_collections() {
 #[test]
 fn style_discovery_skips_bad_files_and_entries_and_saves_to_original_collection() {
     let home = tempfile::tempdir().unwrap();
-    let styles = home.path().join(".mcpm/styles");
+    let styles = home.path().join(".mcpm/frontend/theme/styles");
     std::fs::create_dir_all(&styles).unwrap();
     std::fs::write(styles.join("broken.toml"), "bad = [").unwrap();
     let path = styles.join("ocean.toml");
@@ -88,7 +93,7 @@ fn style_discovery_skips_bad_files_and_entries_and_saves_to_original_collection(
 #[test]
 fn panel_edits_use_custom_collection_without_rewriting_source_styles() {
     let home = tempfile::tempdir().unwrap();
-    let styles = home.path().join(".mcpm/styles");
+    let styles = home.path().join(".mcpm/frontend/theme/styles");
     std::fs::create_dir_all(&styles).unwrap();
     let source = "# Keep this collection untouched\n[[style]]\nversion = 1\nid = 'ocean'\nname = 'Ocean'\ntypes = ['console']\nprimary = 'blue'\nsecondary = 'cyan'\n";
     let path = styles.join("z-ocean.toml");
@@ -118,4 +123,38 @@ fn panel_edits_use_custom_collection_without_rewriting_source_styles() {
         String::from_utf8_lossy(&list.stderr)
     );
     assert!(String::from_utf8_lossy(&list.stdout).contains("ocean\tOcean Edited"));
+}
+
+#[test]
+fn legacy_v1_settings_auto_migrates_to_v2_theme_and_deletes_old_file() {
+    let home = tempfile::tempdir().unwrap();
+    let mcpm_dir = home.path().join(".mcpm");
+    std::fs::create_dir_all(mcpm_dir.join("styles")).unwrap();
+    std::fs::write(
+        mcpm_dir.join("settings.toml"),
+        "[settings]\nversion = 1\nconsole_style_dark = \"default_red\"\nconsole_style_light = \"default_light\"\ntui_style_dark = \"default_magenta\"\ntui_style_light = \"default_light\"\n\n[link]\nidle_timeout = 900\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mcpm_dir.join("styles/ocean.toml"),
+        "[[style]]\nversion = 1\nid = 'ocean'\nname = 'Ocean'\ntypes = ['console']\nprimary = 'Blue'\nsecondary = 'Cyan'\n",
+    )
+    .unwrap();
+
+    let list = run(home.path(), &["customize", "list"]);
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    assert!(!mcpm_dir.join("settings.toml").exists());
+    let theme_toml = std::fs::read_to_string(mcpm_dir.join("frontend/theme/theme.toml")).unwrap();
+    assert!(theme_toml.contains("version = 2"));
+    assert!(theme_toml.contains("console_dark = \"default_red\""));
+    assert!(mcpm_dir.join("frontend/theme/styles/ocean.toml").is_file());
+    let link_toml = std::fs::read_to_string(mcpm_dir.join("frontend/link.toml")).unwrap();
+    assert!(link_toml.contains("idle_timeout = \"900s\""));
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(stdout.contains("Console Dark\tRed"));
+    assert!(stdout.contains("TUI Dark\tMagenta"));
 }

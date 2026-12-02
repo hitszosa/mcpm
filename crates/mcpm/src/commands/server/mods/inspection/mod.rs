@@ -17,7 +17,7 @@ use std::num::NonZeroUsize;
 pub(super) fn run(
     files: FileArgs,
     query: QueryArgs,
-    parallelism: usize,
+    parallelism: Option<NonZeroUsize>,
     display: Display<'_>,
     ssh: SshArgs,
 ) -> Result<()> {
@@ -32,7 +32,7 @@ pub(super) fn run(
                 no_cache: query.no_cache,
             },
             selection: SelectionInput::from_selection(selection)?,
-            parallelism: NonZeroUsize::new(parallelism).expect("validated parallelism"),
+            parallelism,
         },
         display,
         ssh,

@@ -1,14 +1,15 @@
 //! Shared download-source selection and second-based timeout arguments.
 
-use std::{str::FromStr, time::Duration};
+use std::str::FromStr;
 
 use anyhow::{Result, anyhow, ensure};
 use clap::Args;
-use mcpm_lib::download::{DownloadConfig, DownloadOptions};
+use mcpm_backend::config::DownloadOverrides;
+use mcpm_lib::download::DownloadConfig;
 
 #[derive(Args, Debug, Default)]
 pub(crate) struct SourceArgs {
-    /// Ordered download sources, comma-separated; replaces bmclapi,official rather than appending.
+    /// Ordered download sources, comma-separated; overrides Host backend/download.toml when set.
     #[arg(
         long = "source",
         value_delimiter = ',',
@@ -21,22 +22,51 @@ pub(crate) struct SourceArgs {
 }
 
 impl SourceArgs {
-    /// Resolves CLI overrides once, using the library's sole configuration validation path.
-    pub(crate) fn download_config(&self) -> Result<DownloadConfig> {
-        let defaults = DownloadConfig::default();
-        let sources = match &self.sources {
-            Some(values) => values.iter().map(|value| value.trim().to_owned()).collect(),
-            None => defaults.sources().to_vec(),
+    /// Explicit CLI overrides to layer on top of the Host's `backend/download.toml` and `mirrors.toml`.
+    pub(crate) fn download_overrides(&self) -> Result<DownloadOverrides> {
+        let sources = self.sources.as_ref().map(|values| {
+            values
+                .iter()
+                .map(|value| value.trim().to_owned())
+                .collect::<Vec<_>>()
+        });
+        if let Some(list) = &sources {
+            ensure!(!list.is_empty(), "--source must not be empty");
+        }
+        let (connect_timeout_ms, read_timeout_ms) = match &self.timeout {
+            Some(value) => (
+                Some(
+                    value
+                        .connect
+                        .checked_mul(1000)
+                        .ok_or_else(|| anyhow!("connect timeout overflows milliseconds"))?,
+                ),
+                Some(
+                    value
+                        .read
+                        .checked_mul(1000)
+                        .ok_or_else(|| anyhow!("read timeout overflows milliseconds"))?,
+                ),
+            ),
+            None => (None, None),
         };
-        let options = self
-            .timeout
-            .as_ref()
-            .map(|value| DownloadOptions {
-                connect_timeout: Duration::from_secs(value.connect),
-                read_timeout: Duration::from_secs(value.read),
-            })
-            .unwrap_or_else(|| defaults.options());
-        DownloadConfig::new(sources, options)
+        Ok(DownloadOverrides {
+            sources,
+            connect_timeout_ms,
+            read_timeout_ms,
+        })
+    }
+
+    /// Resolves a [`DownloadConfig`] for frontend-side requests (such as EULA preview).
+    /// Local targets layer CLI overrides on top of local `backend/{download,mirrors}.toml`;
+    /// remote targets stay isolated from local `backend/*.toml` and layer on defaults.
+    pub(crate) fn download_config(&self, remote: bool) -> Result<DownloadConfig> {
+        let overrides = self.download_overrides()?;
+        if remote {
+            mcpm_backend::config::BackendConfig::default().download_config(&overrides)
+        } else {
+            crate::config::load_local_backend()?.download_config(&overrides)
+        }
     }
 }
 

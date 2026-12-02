@@ -4,6 +4,7 @@ mod app;
 mod build_info;
 mod cli;
 mod commands;
+mod config;
 mod diagnostics;
 mod display;
 mod help;

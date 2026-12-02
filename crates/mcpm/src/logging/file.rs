@@ -10,9 +10,8 @@ use std::{
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 
-pub(super) fn open(started: SystemTime) -> Result<(File, PathBuf)> {
-    let home = dirs::home_dir().context("cannot locate home directory for mcpm logs")?;
-    create(&home.join(".mcpm/logs"), started.into())
+pub(super) fn open(root: &Path, started: SystemTime) -> Result<(File, PathBuf)> {
+    create(root, started.into())
 }
 
 fn create(root: &Path, started: DateTime<Local>) -> Result<(File, PathBuf)> {
