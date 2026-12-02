@@ -59,7 +59,15 @@ impl Endpoint {
     }
 
     pub async fn connect(&self) -> Result<(ReadHalf<NamedPipeClient>, WriteHalf<NamedPipeClient>)> {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        self.connect_with_timeout(crate::service::DEFAULT_WINDOWS_PIPE_CONNECT_TIMEOUT)
+            .await
+    }
+
+    pub async fn connect_with_timeout(
+        &self,
+        busy_timeout: std::time::Duration,
+    ) -> Result<(ReadHalf<NamedPipeClient>, WriteHalf<NamedPipeClient>)> {
+        let deadline = tokio::time::Instant::now() + busy_timeout;
         loop {
             match ClientOptions::new().open(&self.name) {
                 Ok(pipe) => return Ok(tokio::io::split(pipe)),

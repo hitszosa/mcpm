@@ -1,7 +1,7 @@
 //! Connecting to a shared link or starting one with an inherited readiness pipe.
 
 use super::{
-    Connection,
+    Connection, LinkConfig,
     control::{Hello, Ready, VERSION},
 };
 use crate::{endpoint::Endpoint, messaging::Session, operation};
@@ -12,9 +12,10 @@ use tokio::{
     process::Command,
 };
 
-pub(super) async fn open(connection: &Connection, idle_timeout: u64) -> Result<Session> {
+pub(super) async fn open(connection: &Connection, config: &LinkConfig) -> Result<Session> {
     let endpoint = Endpoint::for_key(&connection.key()?)?;
-    let session = match endpoint.connect().await {
+    let pipe_timeout = config.ipc.windows_pipe_connect_timeout;
+    let session = match endpoint.connect_with_timeout(pipe_timeout).await {
         Ok(carrier) => Session::new(carrier),
         Err(error) => {
             let retryable = error
@@ -29,10 +30,10 @@ pub(super) async fn open(connection: &Connection, idle_timeout: u64) -> Result<S
             if !retryable {
                 return Err(error);
             }
-            start(connection, idle_timeout, &endpoint).await?;
+            start(connection, config, &endpoint).await?;
             Session::new(
                 endpoint
-                    .connect()
+                    .connect_with_timeout(pipe_timeout)
                     .await
                     .context("failed to connect to the ready link")?,
             )
@@ -49,7 +50,7 @@ pub(super) async fn open(connection: &Connection, idle_timeout: u64) -> Result<S
     Ok(session)
 }
 
-async fn start(connection: &Connection, idle_timeout: u64, endpoint: &Endpoint) -> Result<()> {
+async fn start(connection: &Connection, config: &LinkConfig, endpoint: &Endpoint) -> Result<()> {
     let executable = crate::daemon::executable()?;
     let log = OpenOptions::new()
         .create(true)
@@ -62,7 +63,9 @@ async fn start(connection: &Connection, idle_timeout: u64, endpoint: &Endpoint) 
         .arg("--connection")
         .arg(serde_json::to_string(connection)?)
         .arg("--idle-timeout")
-        .arg(idle_timeout.to_string())
+        .arg(config.idle_timeout_secs().to_string())
+        .arg("--link-config")
+        .arg(serde_json::to_string(config)?)
         .arg("--ready")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

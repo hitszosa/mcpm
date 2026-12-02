@@ -8,8 +8,14 @@ use crate::{
 use anyhow::Result;
 use std::sync::Arc;
 
+pub mod config;
 pub mod control;
 mod link;
+pub use config::{
+    DEFAULT_LINK_IDLE_TIMEOUT, DEFAULT_LINK_LIST_PROBE_TIMEOUT, DEFAULT_SSH_EXTRA_ARGS,
+    DEFAULT_WINDOWS_PIPE_CONNECT_TIMEOUT, LinkConfig, LinkIpcConfig, LinkLoggingConfig,
+    LinkPolicyConfig,
+};
 
 /// One flow's execution session; all remote calls share one IPC connection.
 #[derive(Clone)]
@@ -39,15 +45,23 @@ impl Executor {
     }
 
     pub async fn open(target: Target) -> Result<Self> {
-        Self::open_with_idle_timeout(target, 600).await
+        Self::open_with_config(target, &LinkConfig::default()).await
     }
 
     /// Applies an idle timeout only when a new link must be started.
     pub async fn open_with_idle_timeout(target: Target, idle_timeout: u64) -> Result<Self> {
+        let mut config = LinkConfig::default();
+        config.link.idle_timeout = std::time::Duration::from_secs(idle_timeout);
+        Self::open_with_config(target, &config).await
+    }
+
+    /// Opens an executor using caller-provided link configuration when a new link must be started.
+    pub async fn open_with_config(target: Target, config: &LinkConfig) -> Result<Self> {
+        config.validate()?;
         let inner = match target {
             Target::Local => Inner::Local,
             Target::Remote(connection) => {
-                Inner::Remote(Arc::new(link::open(&connection, idle_timeout).await?))
+                Inner::Remote(Arc::new(link::open(&connection, config).await?))
             }
         };
         Ok(Self { inner })
