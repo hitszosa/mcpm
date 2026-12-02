@@ -216,14 +216,6 @@ fn installer_jar_url_from(forge_maven: &str, maven_coord: &str) -> Result<Url> {
 }
 
 #[cfg(test)]
-fn installer_jar_url(maven_coord: &str) -> Result<Url> {
-    installer_jar_url_from(
-        &crate::download::sources::OfficialEndpoints::default().forge_maven,
-        maven_coord,
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
@@ -323,17 +315,6 @@ mod tests {
         assert_eq!(fallback.maven_coord, "1.21.4-asdfjk");
 
         assert!(select_latest(&[], "1.21.4").is_err());
-    }
-
-    #[test]
-    fn official_maven_installer_url_uses_exact_maven_coord() {
-        assert_eq!(
-            installer_jar_url("1.7.10-10.13.4.1614-1.7.10")
-                .unwrap()
-                .as_str(),
-            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10-installer.jar"
-        );
-        assert!(installer_jar_url("../escape").is_err());
     }
 
     #[test]

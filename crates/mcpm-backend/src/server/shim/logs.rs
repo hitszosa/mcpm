@@ -11,8 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Maximum retained bytes per source (`stdout` and `stderr` each have an independent 1 MiB quota).
-const CAPACITY_PER_SOURCE: usize = MAX_LOG_BLOCK_BYTES;
 /// Coalesce tiny consecutive same-source reads up to 8 KiB without changing cross-source ordering.
 const MERGE_CHUNK_BYTES: usize = 8 * 1024;
 const FRAMED_LOG_MAGIC: &[u8; 8] = b"MCPMLOG\x01";
@@ -23,12 +21,6 @@ pub(super) struct Buffer {
     source_bytes: [usize; 2],
     capacity_per_source: usize,
     pub closed: bool,
-}
-
-impl Default for Buffer {
-    fn default() -> Self {
-        Self::with_capacity(CAPACITY_PER_SOURCE)
-    }
 }
 
 impl Buffer {
@@ -177,11 +169,6 @@ impl Buffer {
         }
         file.flush()?;
         file.sync_all().context("failed to sync retained log bytes")
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn restore(directory: &Path, run_id: &str, range: &CursorRange) -> Result<Self> {
-        Self::restore_with_capacity(directory, run_id, range, CAPACITY_PER_SOURCE)
     }
 
     pub fn restore_with_capacity(
@@ -360,7 +347,8 @@ mod tests {
 
     #[test]
     fn tail_split_resume_and_per_source_quota_eviction_are_loss_explicit() -> Result<()> {
-        let mut buffer = Buffer::default();
+        const TEST_CAPACITY: usize = MERGE_CHUNK_BYTES;
+        let mut buffer = Buffer::with_capacity(TEST_CAPACITY);
         buffer.push(Source::Stderr, b"ERR!".to_vec());
         buffer.push(Source::Stdout, b"abcdef".to_vec());
 
@@ -372,7 +360,7 @@ mod tests {
         assert_eq!(first.next_cursor, 6);
 
         // Overflowing stdout evicts old stdout ("abcdef") while retaining earlier stderr ("ERR!").
-        buffer.push(Source::Stdout, vec![b'x'; CAPACITY_PER_SOURCE]);
+        buffer.push(Source::Stdout, vec![b'x'; TEST_CAPACITY]);
         let before_gap = buffer.read(&input(Some(0), None, 10))?;
         assert_eq!(before_gap.batch.len(), 1);
         assert_eq!(before_gap.batch[0].source, Source::Stderr);
@@ -399,12 +387,13 @@ mod tests {
 
     #[test]
     fn framed_persist_preserves_interleaved_sources_gaps_and_rejects_corrupt_files() -> Result<()> {
+        const TEST_CAPACITY: usize = MERGE_CHUNK_BYTES;
         let directory = tempfile::tempdir()?;
         let run = "00000000-0000-0000-0000-000000000001";
-        let mut buffer = Buffer::default();
+        let mut buffer = Buffer::with_capacity(TEST_CAPACITY);
         buffer.push(Source::Stderr, b"early-err\n".to_vec());
         buffer.push(Source::Stdout, b"evicted\n".to_vec());
-        let flood: Vec<u8> = (0..CAPACITY_PER_SOURCE)
+        let flood: Vec<u8> = (0..TEST_CAPACITY)
             .map(|index| (index % 256) as u8)
             .collect();
         buffer.push(Source::Stdout, flood.clone());
@@ -413,25 +402,25 @@ mod tests {
         let range = buffer.range();
         buffer.persist(directory.path(), run)?;
 
-        let loaded = Buffer::restore(directory.path(), run, &range)?;
-        let first = loaded.read(&input(Some(0), None, MAX_LOG_BLOCK_BYTES))?;
+        let loaded = Buffer::restore_with_capacity(directory.path(), run, &range, TEST_CAPACITY)?;
+        let first = loaded.read(&input(Some(0), None, TEST_CAPACITY))?;
         assert_eq!(first.batch.len(), 1);
         assert_eq!(first.batch[0].source, Source::Stderr);
         assert_eq!(first.batch[0].bytes, b"early-err\n");
         assert!(first.gap.is_none());
 
-        let second = loaded.read(&input(Some(first.next_cursor), None, MAX_LOG_BLOCK_BYTES))?;
+        let second = loaded.read(&input(Some(first.next_cursor), None, TEST_CAPACITY))?;
         assert_eq!(second.gap.as_ref().map(|g| (g.from, g.to)), Some((10, 18)));
         assert_eq!(second.batch[0].source, Source::Stdout);
         assert_eq!(second.batch[0].bytes, flood);
 
-        let third = loaded.read(&input(Some(second.next_cursor), None, MAX_LOG_BLOCK_BYTES))?;
+        let third = loaded.read(&input(Some(second.next_cursor), None, TEST_CAPACITY))?;
         assert_eq!(third.batch[0].source, Source::Stderr);
         assert_eq!(third.batch[0].bytes, b"late-err\n");
         assert!(third.finished);
 
         std::fs::write(log_path(directory.path(), run)?, b"truncated")?;
-        assert!(Buffer::restore(directory.path(), run, &range).is_err());
+        assert!(Buffer::restore_with_capacity(directory.path(), run, &range, TEST_CAPACITY).is_err());
         Ok(())
     }
 }

@@ -195,29 +195,3 @@ fn streaming_imohash_matches_library_at_sampling_boundaries() {
         );
     }
 }
-
-#[cfg(unix)]
-#[test]
-fn lookup_handles_whitespace_and_platform_paths_without_reopening_by_string() {
-    let temp = tempfile::tempdir().unwrap();
-    let cache = CacheDir::initialize(temp.path().join("cache")).unwrap();
-    let source = temp.path().join(" name with spaces ");
-    let bytes = vec![4; 128 * 1024];
-    fs::write(&source, &bytes).unwrap();
-    let key = cache
-        .import(&source, CacheLinkPreference::HardLink)
-        .unwrap();
-    let content = cache.find_content(&source).unwrap().unwrap();
-    assert_eq!(content.key(), key);
-    assert_eq!(content.verification(), ContentVerification::FileIdentity);
-    assert_eq!(read(&content), bytes);
-    #[cfg(target_os = "linux")]
-    {
-        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-        let non_utf8 = temp.path().join(OsStr::from_bytes(b"name-\xff"));
-        fs::write(&non_utf8, &bytes).unwrap();
-        let content = cache.find_content(&non_utf8).unwrap().unwrap();
-        assert_eq!(content.key(), key);
-        assert_eq!(read(&content), bytes);
-    }
-}

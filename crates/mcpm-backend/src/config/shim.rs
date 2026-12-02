@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::operations::server::shim::{MAX_LOG_BLOCK_BYTES, StatusInput};
 
-pub(crate) const DEFAULT_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-pub(crate) const DEFAULT_EVENTS_MAX_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
-pub(crate) const DEFAULT_EVENTS_MAX_ITEMS: usize = 128;
-pub(crate) const DEFAULT_HISTORY_MAX_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) const DEFAULT_HISTORY_MAX_RESPONSES: usize = 256;
+const DEFAULT_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const DEFAULT_EVENTS_MAX_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
+const DEFAULT_EVENTS_MAX_ITEMS: usize = 128;
+const DEFAULT_HISTORY_MAX_BYTES: usize = 8 * 1024 * 1024;
+const DEFAULT_HISTORY_MAX_RESPONSES: usize = 256;
 
 /// Host Server Shim configuration (`backend/shim.toml`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

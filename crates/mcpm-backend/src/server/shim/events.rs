@@ -1,9 +1,6 @@
 //! Bounded live command results; subscriber cursors report loss without blocking execution.
 
-use crate::{
-    config::{DEFAULT_EVENTS_MAX_BYTES as MAX_BYTES, DEFAULT_EVENTS_MAX_ITEMS as MAX_ITEMS},
-    operations::server::shim::CommandEvent,
-};
+use crate::operations::server::shim::CommandEvent;
 use std::{collections::VecDeque, sync::Arc};
 
 pub(super) struct Events {
@@ -13,12 +10,6 @@ pub(super) struct Events {
     max_items: usize,
     pub next: u64,
     pub closed: bool,
-}
-
-impl Default for Events {
-    fn default() -> Self {
-        Self::with_limits(MAX_BYTES, MAX_ITEMS)
-    }
 }
 
 impl Events {
@@ -96,7 +87,8 @@ mod tests {
 
     #[test]
     fn lag_reports_gap_then_retained_results_before_done() {
-        let mut events = Events::default();
+        const MAX_ITEMS: usize = 4;
+        let mut events = Events::with_limits(1024, MAX_ITEMS);
         let mut live = events.next;
         for index in 0..MAX_ITEMS + 3 {
             events.push(completed(index.to_string()));
@@ -121,6 +113,20 @@ mod tests {
         assert!(matches!(
             events.read(&mut joined_late).as_deref(),
             Some(CommandEvent::Done)
+        ));
+
+        // Byte budget evicts older events while retaining at least the newest one.
+        let mut byte_bounded = Events::with_limits(1024, 16);
+        let mut cursor = byte_bounded.next;
+        byte_bounded.push(completed("a".repeat(600)));
+        byte_bounded.push(completed("b".repeat(600)));
+        assert!(matches!(
+            byte_bounded.read(&mut cursor).as_deref(),
+            Some(CommandEvent::Gap { missed: 1 })
+        ));
+        assert!(matches!(
+            byte_bounded.read(&mut cursor).as_deref(),
+            Some(CommandEvent::Completed { text, .. }) if text.len() == 600 && text.starts_with('b')
         ));
     }
 }

@@ -151,11 +151,6 @@ fn selection_stays_visible_across_resizing_and_detail_expansion() {
             .unwrap();
         assert!(browser.full_details);
         assert_eq!(browser.table_area.height, 0);
-        browser.field = 4;
-        browser.detail_offset = 0;
-        terminal
-            .draw(|frame| view::draw(frame, "curseforge", &query, &page, &mut browser, ""))
-            .unwrap();
         assert_eq!(
             browser.handle(
                 KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
@@ -180,23 +175,22 @@ fn selection_stays_visible_across_resizing_and_detail_expansion() {
 #[test]
 fn mouse_navigation_uses_rendered_table_offset_and_never_fetches_pages() {
     let page = SearchPage {
-        projects: vec![
-            ProjectInfo {
+        projects: (0..20)
+            .map(|index| ProjectInfo {
                 reference: ProjectRef {
                     source: SourceId("modrinth".into()),
-                    id: ProjectId("test".into())
+                    id: ProjectId(format!("test-{index}")),
                 },
-                name: "Create".into(),
+                name: format!("Project {index:02}"),
                 summary: String::new(),
-                slug: Some("create".into()),
+                slug: Some(format!("project-{index:02}")),
                 categories: Vec::new(),
                 loaders: Vec::new(),
                 game_versions: Vec::new(),
                 icon_url: None,
                 website_url: None,
-            };
-            20
-        ],
+            })
+            .collect(),
         offset: 20,
         total: Some(100),
     };
@@ -223,9 +217,19 @@ fn mouse_navigation_uses_rendered_table_offset_and_never_fetches_pages() {
             modifiers: KeyModifiers::NONE,
         })
     };
-    let x = browser.table_area.x + 1;
-    let y = browser.table_area.y + 1 + view::TABLE_HEADER_HEIGHT;
+    let area = browser.table_area;
     let offset = browser.table.offset();
+    let buffer = terminal.backend().buffer();
+    let expected_name = format!("Project {offset:02}");
+    let y = (area.y..area.bottom())
+        .find(|&row| {
+            (area.x..area.right())
+                .map(|x| buffer[(x, row)].symbol())
+                .collect::<String>()
+                .contains(&expected_name)
+        })
+        .expect("first visible offset project rendered in table");
+    let x = area.x + 1;
     assert_eq!(
         input::handle(
             &mut browser,

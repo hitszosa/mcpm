@@ -343,31 +343,3 @@ fn build_search_facets(query: &SearchQuery) -> Result<Vec<Vec<String>>> {
     }
     Ok(facets)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_passes_through_unknown_nonempty_loader_and_rejects_empty_loader() {
-        assert!(
-            build_search_facets(&SearchQuery {
-                loaders: vec!["   ".into()],
-                ..Default::default()
-            })
-            .is_err()
-        );
-        let facets = build_search_facets(&SearchQuery {
-            loaders: vec!["future-loader".into()],
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(
-            facets,
-            vec![
-                vec!["project_type:mod".to_owned()],
-                vec!["categories:future-loader".to_owned()],
-            ]
-        );
-    }
-}

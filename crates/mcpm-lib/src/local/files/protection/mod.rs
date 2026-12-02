@@ -134,3 +134,36 @@ impl Drop for DirectoryProtection {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, io::Write};
+
+    use super::protect_file_contents;
+
+    #[test]
+    fn protect_file_contents_blocks_writes_while_allowing_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("protected.jar");
+        fs::write(&path, b"unchanged").unwrap();
+
+        protect_file_contents(&path).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o222, 0);
+        }
+        #[cfg(windows)]
+        {
+            assert!(!fs::metadata(&path).unwrap().permissions().readonly());
+            assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+            assert!(fs::OpenOptions::new().append(true).open(&path).is_err());
+        }
+
+        let mut replacement = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+        replacement.write_all(b"replacement").unwrap();
+        replacement.persist(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    }
+}

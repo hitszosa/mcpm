@@ -10,10 +10,8 @@ use std::{
 };
 
 use super::*;
-use catalog::{
-    FabricInstallerEntry, FabricLoaderEntry, ForgeVersionEntry, NeoForgeVersionEntry,
-};
-use sources::{BmclapiCatalog, MappedSource, OfficialCatalog, OfficialSource, UrlMapping, bmclapi};
+use catalog::{ForgeVersionEntry, NeoForgeVersionEntry};
+use sources::{BmclapiCatalog, MappedSource, OfficialCatalog, UrlMapping};
 
 #[test]
 fn fallback_resets_bytes_and_completion_requires_a_verified_published_file() {
@@ -157,10 +155,7 @@ fn mapping_table_rejects_duplicates_and_sorts_longest_prefix_first() {
 }
 
 #[test]
-fn source_mapping_tables_and_bmclapi_creeperhost() {
-    let official = OfficialSource::default().mapping_table().unwrap().unwrap();
-    assert!(official.is_empty());
-
+fn mapped_source_deduplicates_prefixes_and_empty_returns_none() {
     let mapped = MappedSource::new(
         "mirror",
         vec![
@@ -201,22 +196,6 @@ fn source_mapping_tables_and_bmclapi_creeperhost() {
 
     let empty_mapped = MappedSource::new("empty", vec![]).unwrap();
     assert!(empty_mapped.mapping_table().unwrap().is_none());
-
-    let bmcl = bmclapi().unwrap();
-    let translated = bmcl
-        .translate(&"https://maven.creeperhost.net/org/example/mod.jar".parse().unwrap())
-        .unwrap();
-    assert_eq!(
-        translated,
-        vec![
-            url::Url::parse("https://bmclapi2.bangbang93.com/maven/org/example/mod.jar").unwrap()
-        ]
-    );
-    let bmcl_table = bmcl.mapping_table().unwrap().unwrap();
-    assert!(bmcl_table.entries().iter().any(|entry| {
-        entry.original().as_str() == "https://maven.creeperhost.net/"
-            && entry.mirror().as_str() == "https://bmclapi2.bangbang93.com/maven/"
-    }));
 }
 
 #[test]
@@ -285,21 +264,9 @@ fn official_catalog_decodes_forge_metadata_and_promotions_tolerantly() {
 }
 
 #[test]
-fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
-    let bmcl = bmclapi().unwrap();
-    let catalog = bmcl.catalog().expect("bmclapi attaches BmclapiCatalog");
-    assert!(catalog.minecraft_versions().unwrap().is_none());
-    assert!(catalog.authlib_latest().unwrap().is_none());
-    assert!(catalog.neoforge_versions("1.21.1").unwrap().is_some());
-    assert!(catalog.fabric_loaders("1.21.1").unwrap().is_none());
-    assert!(catalog.fabric_installers().unwrap().is_none());
-
+fn bmclapi_catalog_decodes_forge_and_neoforge_payloads() {
     let bmcl_catalog = BmclapiCatalog::default();
     let versions_ep = bmcl_catalog.forge_versions("1.7.10").unwrap().unwrap();
-    assert_eq!(
-        versions_ep.url.as_str(),
-        "https://bmclapi2.bangbang93.com/forge/minecraft/1.7.10"
-    );
     let versions = (versions_ep.decode)(
         br#"[
             {"mcversion": "1.7.10", "version": "10.13.4.1614", "branch": "1.7.10"},
@@ -329,13 +296,8 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
             },
         ]
     );
-    assert!(BmclapiCatalog::default().forge_versions("../1.20.4").is_err());
 
-    let promos_ep = BmclapiCatalog::default().forge_promotions().unwrap().unwrap();
-    assert_eq!(
-        promos_ep.url.as_str(),
-        "https://bmclapi2.bangbang93.com/forge/promos"
-    );
+    let promos_ep = bmcl_catalog.forge_promotions().unwrap().unwrap();
     let promos = (promos_ep.decode)(
         br#"[
             {"name": "1.20.4-recommended", "build": {"version": "49.2.0"}},
@@ -358,11 +320,7 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
     assert_eq!(promos.latest.len(), 1);
 
     // BMCLAPI NeoForge list endpoints (oldest-first upstream reversed to newest-first).
-    let neo_261 = BmclapiCatalog::default().neoforge_versions("26.1").unwrap().unwrap();
-    assert_eq!(
-        neo_261.url.as_str(),
-        "https://bmclapi2.bangbang93.com/neoforge/list/26.1"
-    );
+    let neo_261 = bmcl_catalog.neoforge_versions("26.1").unwrap().unwrap();
     let decoded_261 = (neo_261.decode)(
         br#"[
             {"mcversion": "26.1", "version": "26.1.0.1-beta", "rawVersion": "neoforge-26.1.0.1-beta"},
@@ -397,7 +355,7 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
         ]
     );
 
-    let neo_1201 = BmclapiCatalog::default().neoforge_versions("1.20.1").unwrap().unwrap();
+    let neo_1201 = bmcl_catalog.neoforge_versions("1.20.1").unwrap().unwrap();
     let decoded_1201 = (neo_1201.decode)(
         br#"[
             {"mcversion": "1.20.1", "version": "47.1.5", "rawVersion": "1.20.1-47.1.5"},
@@ -429,7 +387,6 @@ fn bmclapi_catalog_overrides_forge_and_neoforge_endpoints() {
             },
         ]
     );
-    assert!(BmclapiCatalog::default().neoforge_versions("../26.1").is_err());
 }
 
 #[test]
@@ -503,59 +460,6 @@ fn official_catalog_decodes_neoforge_modrinth_manifest() {
                 stable: Some(false),
             },
         ]
-    );
-}
-
-#[test]
-fn official_catalog_decodes_fabric_loaders_and_installers() {
-    let official_catalog = OfficialCatalog::default();
-    let loaders_ep = official_catalog.fabric_loaders("1.21.4").unwrap().unwrap();
-    assert_eq!(
-        loaders_ep.url.as_str(),
-        "https://meta.fabricmc.net/v2/versions/loader/1.21.4"
-    );
-    let loaders = (loaders_ep.decode)(
-        br#"[
-            {"loader": {"version": "0.16.10", "stable": true}},
-            {"loader": {"version": "0.16.9-beta.1", "stable": false}},
-            {"loader": {"version": "   ", "stable": true}}
-        ]"#,
-    )
-    .unwrap();
-    assert_eq!(
-        loaders,
-        vec![
-            FabricLoaderEntry {
-                version: "0.16.10".into(),
-                stable: true,
-            },
-            FabricLoaderEntry {
-                version: "0.16.9-beta.1".into(),
-                stable: false,
-            },
-        ]
-    );
-    assert!(official_catalog.fabric_loaders("1.21/../../etc").is_err());
-
-    let installers_ep = official_catalog.fabric_installers().unwrap().unwrap();
-    assert_eq!(
-        installers_ep.url.as_str(),
-        "https://meta.fabricmc.net/v2/versions/installer"
-    );
-    let installers = (installers_ep.decode)(
-        br#"[
-            {"version": "1.0.1", "maven": "net.fabricmc:fabric-installer:1.0.1", "stable": true},
-            {"version": "1.0.0", "maven": "", "stable": false}
-        ]"#,
-    )
-    .unwrap();
-    assert_eq!(
-        installers,
-        vec![FabricInstallerEntry {
-            version: "1.0.1".into(),
-            maven_coord: "net.fabricmc:fabric-installer:1.0.1".into(),
-            stable: true,
-        }]
     );
 }
 

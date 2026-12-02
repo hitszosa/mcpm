@@ -66,10 +66,10 @@ fn invalid_name_edits_are_atomic_and_partial_file_overrides_use_the_effective_pa
     .unwrap();
     let loaded = Config::load(root.path()).unwrap();
     assert_eq!(loaded.palette_name("default_dark"), "Ocean");
-    assert_eq!(loaded.palette(false).primary.tui_name(), "Blue");
+    assert_eq!(loaded.palette_for(false, false).primary.tui_name(), "Blue");
     assert_eq!(
-        loaded.palette(false).secondary,
-        Config::defaults().palette(false).secondary
+        loaded.palette_for(false, false).secondary,
+        Config::defaults().palette_for(false, false).secondary
     );
 
     let mut documents = config.documents.clone();

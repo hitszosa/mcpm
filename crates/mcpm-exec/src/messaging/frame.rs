@@ -15,7 +15,8 @@ use uuid::Uuid;
 /// One message on the wire.
 ///
 /// `id` is the channel GUID. A frame without a body is only valid when it finishes the channel,
-/// and only a finishing frame may abort it.
+/// and only a finishing frame may abort it. Intentionally omits `Debug` so untyped JSON payloads
+/// cannot leak through debug formatting.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Frame {
     pub id: Uuid,
@@ -27,16 +28,6 @@ pub(crate) struct Frame {
         deserialize_with = "present"
     )]
     pub body: Option<Value>,
-}
-
-impl fmt::Debug for Frame {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Frame")
-            .field("id", &self.id)
-            .field("flags", &self.flags)
-            .field("has_body", &self.body.is_some())
-            .finish()
-    }
 }
 
 impl Frame {
@@ -110,7 +101,7 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, 
 }
 
 /// Frame flags, encoded as an array of flag names. Unknown names are rejected.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Flags {
     /// The channel is unusable after this frame, for both sides.
     pub finish: bool,
@@ -167,21 +158,5 @@ impl<'de> Deserialize<'de> for Flags {
         }
 
         deserializer.deserialize_seq(FlagsVisitor)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn debug_never_exposes_nested_untyped_payloads() {
-        let frame = Frame::message(
-            Uuid::nil(),
-            serde_json::json!({"nested": [{"key": "PRIVATE_PAYLOAD_SENTINEL"}]}),
-        );
-        for rendered in [format!("{frame:?}"), format!("{frame:#?}")] {
-            assert!(!rendered.contains("PRIVATE_PAYLOAD_SENTINEL"));
-        }
     }
 }

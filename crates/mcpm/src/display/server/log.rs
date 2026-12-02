@@ -168,22 +168,22 @@ pub(crate) fn write(
 mod tests {
     use super::*;
     #[test]
-    fn recognizes_optional_threads_dates_paper_jul_and_only_the_prefix() {
+    fn write_styles_only_the_header_prefix_and_leaves_unmatched_lines_plain() {
         let text = "[2026-11-06T12:34:56] [Worker-Main-1/ERROR] [mod/logger]: 中文";
         let mut bytes = Vec::new();
         let fragment = Formatting::default().fragment(text, true, true);
         write(&mut bytes, text, &fragment, true, false).unwrap();
         let rendered = String::from_utf8(bytes).unwrap();
-        assert_ne!(rendered, text);
         assert_eq!(mcpm_lib::local::mc::log::strip_ansi(&rendered), text);
-    }
-    #[test]
-    fn leaves_nonmatching_and_embedded_prefixes_untouched() {
-        let text = "body [12:34:56] [INFO] text";
-        let mut bytes = Vec::new();
-        let fragment = Formatting::default().fragment(text, true, true);
-        write(&mut bytes, text, &fragment, true, true).unwrap();
-        assert_eq!(bytes, text.as_bytes());
+        // ERROR does not mute the body: ANSI codes only wrap the header prefix, not the body.
+        assert!(rendered.ends_with(": 中文"));
+        assert!(rendered[..rendered.len() - ": 中文".len()].contains('\x1b'));
+
+        let plain = "plain text";
+        let mut plain_bytes = Vec::new();
+        let plain_fragment = Formatting::default().fragment(plain, true, true);
+        write(&mut plain_bytes, plain, &plain_fragment, true, true).unwrap();
+        assert_eq!(plain_bytes, plain.as_bytes());
     }
     #[test]
     fn muted_body_continues_only_until_its_own_newline() {

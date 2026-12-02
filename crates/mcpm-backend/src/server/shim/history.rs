@@ -1,12 +1,7 @@
 //! Run-owned command outcomes: relative-path storage, lifetime deduplication and bounded responses.
 
 use super::{publish, read_optional};
-use crate::{
-    config::{
-        DEFAULT_HISTORY_MAX_BYTES as MAX_BYTES, DEFAULT_HISTORY_MAX_RESPONSES as MAX_RESPONSES,
-    },
-    operations::server::shim::{Channel, CommandOutcome, CommandResult, CommandStatus},
-};
+use crate::operations::server::shim::{Channel, CommandOutcome, CommandResult, CommandStatus};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,11 +18,6 @@ pub(super) struct History {
     max_responses: usize,
 }
 impl History {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn create(directory: &Path, run_id: &str) -> Result<Self> {
-        Self::create_with_limits(directory, run_id, MAX_BYTES, MAX_RESPONSES)
-    }
-
     pub fn create_with_limits(
         directory: &Path,
         run_id: &str,
@@ -154,8 +144,9 @@ mod tests {
     }
     #[test]
     fn expired_output_and_pending_requests_never_become_new_commands() -> Result<()> {
+        const TEST_MAX_BYTES: usize = 1024;
         let directory = tempfile::tempdir()?;
-        let mut history = History::create(directory.path(), "test")?;
+        let mut history = History::create_with_limits(directory.path(), "test", TEST_MAX_BYTES, 4)?;
         let ticket = match history.prepare("same".into(), "digest".into(), &pending())? {
             Prepared::Pending(ticket) => ticket,
             _ => panic!("first request already exists"),
@@ -172,7 +163,7 @@ mod tests {
                 .is_err()
         );
         let mut output = pending();
-        output.output = Some("x".repeat(MAX_BYTES + 1));
+        output.output = Some("x".repeat(TEST_MAX_BYTES + 1));
         output.result = CommandOutcome::Completed;
         history.complete(ticket, &output)?;
         let Prepared::Existing(evicted) =

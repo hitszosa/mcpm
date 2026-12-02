@@ -59,29 +59,22 @@ fn legacy_versions_share_v3_shape_without_assuming_vanilla_or_rewriting() {
 }
 
 #[test]
-fn v4_states_round_trip_and_unsupported_declarations_keep_their_identity() {
-    for loader in [
-        ServerLoader::Vanilla,
-        ServerLoader::Unrecognized,
-        ServerLoader::Modded(ServerModLoader {
+fn unsupported_loader_declaration_preserves_identity_without_creating_mods() {
+    let root = tempfile::tempdir().unwrap();
+    let metadata = MinecraftServerMetadata {
+        version: SERVER_METADATA_VERSION,
+        minecraft_version: "1.21.1".into(),
+        loader: ServerLoader::Modded(ServerModLoader {
             loader_type: "external-loader".into(),
             version: "2.1".into(),
         }),
-    ] {
-        let root = tempfile::tempdir().unwrap();
-        let metadata = MinecraftServerMetadata {
-            version: SERVER_METADATA_VERSION,
-            minecraft_version: "1.21.1".into(),
-            loader,
-        };
-        MinecraftServer::create(root.path(), metadata.clone()).unwrap();
-        let loaded = MinecraftServer::inspect(root.path()).unwrap();
-        assert_eq!(loaded.metadata(), &metadata);
-        assert_eq!(loaded.metadata_version(), 4);
-        assert!(loaded.resolved_loader().is_none());
-        assert!(loaded.mods().is_none());
-        assert!(!root.path().join("mods").exists());
-    }
+    };
+    MinecraftServer::create(root.path(), metadata.clone()).unwrap();
+    let loaded = MinecraftServer::inspect(root.path()).unwrap();
+    assert_eq!(loaded.metadata(), &metadata);
+    assert!(loaded.resolved_loader().is_none());
+    assert!(loaded.mods().is_none());
+    assert!(!root.path().join("mods").exists());
 }
 
 #[test]

@@ -752,20 +752,34 @@ mod tests {
     }
 
     #[test]
-    fn installer_source_selection_supports_direct_mirror_and_mixed_lists() {
-        let official_only =
-            DownloadConfig::new(vec!["official".into()], DownloadOptions::default()).unwrap();
-        let plan =
-            select_installer_source(&sources::downloader(&official_only).unwrap()).unwrap();
+    fn installer_source_selection_skips_dynamic_sources_and_rejects_unusable_lists() {
+        use std::sync::Arc;
+        use mcpm_lib::download::{
+            DownloadSource,
+            sources::{MappedSource, OfficialSource},
+        };
+
+        let dynamic = |id| Arc::new(MappedSource::new(id, vec![]).unwrap()) as Arc<dyn DownloadSource>;
+        let official = || Arc::new(OfficialSource::default()) as Arc<dyn DownloadSource>;
+
+        let all_dynamic =
+            Downloader::new(vec![dynamic("dyn-a"), dynamic("dyn-b")], DownloadOptions::default())
+                .unwrap();
+        let error = select_installer_source(&all_dynamic).unwrap_err();
+        assert!(error.to_string().contains("dyn-a, dyn-b"));
+
+        let mixed =
+            Downloader::new(vec![dynamic("dyn-a"), official()], DownloadOptions::default())
+                .unwrap();
+        let plan = select_installer_source(&mixed).unwrap();
         assert_eq!(plan.source_id, "official");
         assert!(!plan.uses_mirror_agent());
-        assert!(plan.notice.is_none());
+        let notice = plan.notice.expect("skipping a dynamic source emits a notice");
+        assert!(notice.contains("dyn-a") && notice.contains("official"));
 
-        let default_mixed = DownloadConfig::default();
-        let plan =
-            select_installer_source(&sources::downloader(&default_mixed).unwrap()).unwrap();
-        assert_eq!(plan.source_id, "bmclapi");
-        assert!(plan.uses_mirror_agent());
+        let direct = Downloader::new(vec![official()], DownloadOptions::default()).unwrap();
+        let plan = select_installer_source(&direct).unwrap();
+        assert_eq!(plan.source_id, "official");
         assert!(plan.notice.is_none());
     }
 
