@@ -9,14 +9,14 @@ use std::{
 };
 
 /// Probe the remote command interpreter, never the local OS or the daemon basename.
-pub async fn command(connection: &Connection) -> Result<Command> {
+pub async fn command(connection: &Connection, extra_args: &[String]) -> Result<Command> {
     if let Some(daemon) = &connection.mcpmd {
         ensure!(
             !daemon.trim().is_empty() && !daemon.contains(['\0', '\r', '\n']),
             "remote mcpmd executable is empty or contains NUL or line breaks"
         );
     }
-    let mut probe = transport(connection)?;
+    let mut probe = transport(connection, extra_args)?;
     probe.arg("echo mcpm-shell:%OS%");
     let output = tokio::process::Command::from(probe)
         .stdin(Stdio::null())
@@ -64,19 +64,19 @@ pub async fn command(connection: &Connection) -> Result<Command> {
             "unsupported remote SSH command interpreter: {marker:?}; expected POSIX shell or Windows cmd"
         ),
     };
-    let mut command = transport(connection)?;
+    let mut command = transport(connection, extra_args)?;
     command.arg(remote);
     Ok(command)
 }
 
-fn transport(connection: &Connection) -> Result<Command> {
+fn transport(connection: &Connection, extra_args: &[String]) -> Result<Command> {
     let words =
         shlex::split(&connection.ssh).context("invalid quoting in SSH connection command")?;
     let executable = words.first().context("SSH connection command is empty")?;
     ensure!(!executable.is_empty(), "SSH executable is empty");
     let mut command = Command::new(executable);
     if let Some(index) = openssh_target(&words) {
-        command.args(["-o", "RequestTTY=no", "-o", "BatchMode=yes"]);
+        command.args(extra_args);
         let options = &words[1..index];
         command.args(
             options

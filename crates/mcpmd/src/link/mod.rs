@@ -7,7 +7,10 @@ use mcpm_exec::{
     error::{ErrorReport, RemoteError, TipExt, TippedError},
     messaging::{Channel, Session, relay},
     operation::{self, Connection},
-    service::control::{DaemonHello, Ready, Status, Stop, StopInput, VERSION},
+    service::{
+        LinkConfig,
+        control::{DaemonHello, Ready, Status, Stop, StopInput, VERSION},
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,7 +23,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
@@ -36,8 +39,9 @@ mod ssh;
 use platform::{duplicate_stdout, redirect, shutdown_signal};
 
 pub async fn run(args: LinkArgs) -> Result<()> {
+    let link_config = crate::config::load_link_config(args.link_config.as_deref())?;
     match &args.command {
-        Some(LinkCommand::List) => return list(args.raw).await,
+        Some(LinkCommand::List) => return list(args.raw, &link_config).await,
         Some(LinkCommand::Stop {
             ssh,
             all,
@@ -46,7 +50,7 @@ pub async fn run(args: LinkArgs) -> Result<()> {
         }) => {
             if *all {
                 for (_, endpoint) in entries()? {
-                    stop(&endpoint, *force).await?;
+                    stop(&endpoint, *force, &link_config).await?;
                 }
                 return Ok(());
             }
@@ -60,7 +64,7 @@ pub async fn run(args: LinkArgs) -> Result<()> {
                 for (path, endpoint) in entries()? {
                     let record: StateRecord = serde_json::from_slice(&fs::read(path)?)?;
                     if record.ssh_key == fingerprint {
-                        stop(&endpoint, *force).await?;
+                        stop(&endpoint, *force, &link_config).await?;
                         matched = true;
                     }
                 }
@@ -68,7 +72,7 @@ pub async fn run(args: LinkArgs) -> Result<()> {
                     return Ok(());
                 }
             }
-            return stop(&Endpoint::for_key(&connection.key()?)?, *force).await;
+            return stop(&Endpoint::for_key(&connection.key()?)?, *force, &link_config).await;
         }
         None => {}
     }
@@ -78,7 +82,7 @@ pub async fn run(args: LinkArgs) -> Result<()> {
     } else {
         None
     };
-    let result = start(&args, &mut announced, &mut readiness).await;
+    let result = start(&args, &link_config, &mut announced, &mut readiness).await;
     if let Err(error) = &result
         && !announced
         && let Some(output) = readiness.as_mut()
@@ -90,9 +94,13 @@ pub async fn run(args: LinkArgs) -> Result<()> {
 
 async fn start(
     args: &LinkArgs,
+    link_config: &LinkConfig,
     announced: &mut bool,
     readiness: &mut Option<fs::File>,
 ) -> Result<()> {
+    let idle_timeout = args
+        .idle_timeout
+        .unwrap_or_else(|| link_config.idle_timeout_secs());
     let connection = match &args.connection {
         Some(json) => {
             serde_json::from_str::<Connection>(json).context("invalid link connection")?
@@ -120,8 +128,10 @@ async fn start(
             .create(true)
             .append(true)
             .open(endpoint.log_path())?,
+        &link_config.logging.level,
+        link_config.logging.ansi,
     )?;
-    let mut command = Command::from(ssh::command(&connection).await?);
+    let mut command = Command::from(ssh::command(&connection, &link_config.link.ssh_extra_args).await?);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -287,7 +297,7 @@ async fn start(
             _ = clients.join_next(), if !clients.is_empty() => {},
             _ = calls.join_next(), if !calls.is_empty() => {},
             _ = state.changed.notified() => {},
-            _ = idle::expired(&state, args.idle_timeout), if !state.stopping.load(Ordering::SeqCst) => state.stop(false),
+            _ = idle::expired(&state, idle_timeout), if !state.stopping.load(Ordering::SeqCst) => state.stop(false),
             _ = &mut signal, if !state.stopping.load(Ordering::SeqCst) => state.stop(false),
             ended = remote.closed() => {
                 state.ssh_alive.store(false, Ordering::SeqCst);
@@ -378,15 +388,17 @@ fn entries() -> Result<Vec<(PathBuf, Endpoint)>> {
     Ok(entries)
 }
 
-async fn list(raw: bool) -> Result<()> {
+async fn list(raw: bool, link_config: &LinkConfig) -> Result<()> {
+    let pipe_timeout = link_config.ipc.windows_pipe_connect_timeout;
+    let probe_timeout = link_config.link.list_probe_timeout;
     for (path, endpoint) in entries()? {
         let result = async {
             let record: StateRecord = serde_json::from_slice(&fs::read(&path)?)?;
-            let session = Session::new(endpoint.connect().await?);
+            let session = Session::new(endpoint.connect_with_timeout(pipe_timeout).await?);
             let status = operation::call::<Status>(&session, &()).await?;
             Ok::<_, anyhow::Error>((record, status))
         };
-        match tokio::time::timeout(Duration::from_secs(3), result).await {
+        match tokio::time::timeout(probe_timeout, result).await {
             Ok(Ok((record, status))) => {
                 if !raw && std::io::stdout().is_terminal() {
                     println!(
@@ -425,8 +437,12 @@ async fn list(raw: bool) -> Result<()> {
     Ok(())
 }
 
-async fn stop(endpoint: &Endpoint, force: bool) -> Result<()> {
-    let session = Session::new(endpoint.connect().await?);
+async fn stop(endpoint: &Endpoint, force: bool, link_config: &LinkConfig) -> Result<()> {
+    let session = Session::new(
+        endpoint
+            .connect_with_timeout(link_config.ipc.windows_pipe_connect_timeout)
+            .await?,
+    );
     operation::call::<Stop>(&session, &StopInput { force }).await?;
     Ok(())
 }

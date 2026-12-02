@@ -11,7 +11,12 @@ use std::sync::{Arc, OnceLock};
 static IDS: OnceLock<Vec<String>> = OnceLock::new();
 
 pub async fn run() -> Result<()> {
-    crate::logs::init()?;
+    let backend_config = crate::config::load_backend_config()?;
+    crate::logs::init(
+        &backend_config.runtime.logging.serve_level,
+        backend_config.runtime.logging.ansi,
+    )?;
+    mcpm_backend::config::init(backend_config)?;
     let mut registry = mcpm_backend::operations::registry()?;
     registry.register::<Hello>()?;
     registry.register::<crate::logs::Logs>()?;

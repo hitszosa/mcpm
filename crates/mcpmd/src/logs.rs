@@ -15,31 +15,53 @@ use tracing::{
     Subscriber,
     field::{Field, Visit},
 };
-use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
+use tracing_subscriber::{
+    Layer,
+    filter::LevelFilter,
+    layer::Context,
+    prelude::*,
+    registry::LookupSpan,
+};
 
 static HUB: LazyLock<broadcast::Sender<LogRecord>> = LazyLock::new(|| broadcast::channel(1024).0);
 
-pub fn init() -> Result<()> {
+pub fn init(level: &str, ansi: bool) -> Result<()> {
+    let filter = parse_level_filter(level)?;
     tracing_subscriber::registry()
         .with(Capture)
         .with(
             tracing_subscriber::fmt::layer()
-                .with_ansi(false)
+                .with_ansi(ansi)
                 .with_writer(std::io::stderr)
-                .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
+                .with_filter(filter),
         )
         .try_init()
         .map_err(|error| anyhow::anyhow!("failed to initialize daemon logging: {error}"))
 }
 
 /// Link diagnostics go directly to its per-target log, including startup lifecycle events.
-pub fn init_link(log: std::fs::File) -> Result<()> {
+pub fn init_link(log: std::fs::File, level: &str, ansi: bool) -> Result<()> {
+    let filter = parse_level_filter(level)?;
     tracing_subscriber::fmt()
-        .with_ansi(false)
+        .with_ansi(ansi)
         .with_writer(std::sync::Mutex::new(log))
-        .with_max_level(tracing::Level::DEBUG)
+        .with_max_level(filter)
         .try_init()
         .map_err(|error| anyhow::anyhow!("failed to initialize link logging: {error}"))
+}
+
+fn parse_level_filter(level: &str) -> Result<LevelFilter> {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "off" => Ok(LevelFilter::OFF),
+        "error" => Ok(LevelFilter::ERROR),
+        "warn" => Ok(LevelFilter::WARN),
+        "info" => Ok(LevelFilter::INFO),
+        "debug" => Ok(LevelFilter::DEBUG),
+        "trace" => Ok(LevelFilter::TRACE),
+        other => anyhow::bail!(
+            "invalid log level {other:?}; expected off, error, warn, info, debug, or trace"
+        ),
+    }
 }
 
 pub struct Logs;
