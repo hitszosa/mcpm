@@ -13,13 +13,16 @@ impl Operation for Create {
     type Input = CreateInput;
     type Output = StreamingOutput<CreateEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| crate::config::current().runtime.default_parallelism());
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender.clone(), CreateEvent::Progress);
             let stash = tokio::task::spawn_blocking(move || {
                 let server = crate::workspace::inspect_local(input.path)?;
                 let mut store = StashStore::write(&server)?;
                 let stash =
-                    store.create(input.name, input.parallelism, |event| progress.emit(event))?;
+                    store.create(input.name, parallelism, |event| progress.emit(event))?;
                 Ok::<_, anyhow::Error>(StashSnapshot::from(&stash))
             })
             .await??;
@@ -36,6 +39,9 @@ impl Operation for Switch {
     type Input = SwitchInput;
     type Output = StreamingOutput<SwitchEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| crate::config::current().runtime.default_parallelism());
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender.clone(), SwitchEvent::Progress);
             let outcome = tokio::task::spawn_blocking(move || {
@@ -44,7 +50,7 @@ impl Operation for Switch {
                 let outcome = store.switch(
                     &(&input.selector).into(),
                     input.force,
-                    input.parallelism,
+                    parallelism,
                     |event| progress.emit(event),
                 )?;
                 Ok::<_, anyhow::Error>((StashSnapshot::from(&outcome.stash), outcome.changed))
@@ -68,12 +74,15 @@ impl Operation for Status {
     type Input = StatusInput;
     type Output = StreamingOutput<StatusEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| crate::config::current().runtime.default_parallelism());
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender.clone(), StatusEvent::Progress);
             let status = tokio::task::spawn_blocking(move || {
                 let server = crate::workspace::inspect_local(input.path)?;
                 let store = StashStore::read(&server)?;
-                let status = store.status(input.parallelism, |event| progress.emit(event))?;
+                let status = store.status(parallelism, |event| progress.emit(event))?;
                 Ok::<_, anyhow::Error>(StatusComparison::from(&status))
             })
             .await??;
@@ -90,6 +99,9 @@ impl Operation for Verify {
     type Input = VerifyInput;
     type Output = StreamingOutput<VerifyEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| crate::config::current().runtime.default_parallelism());
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender, VerifyEvent::Progress);
             tokio::task::spawn_blocking(move || {
@@ -104,7 +116,7 @@ impl Operation for Verify {
                     let result = result.and_then(|stash| {
                         store.verify(
                             &mcpm_lib::local::mc::server::stash::Selector::Id(stash.id()),
-                            input.parallelism,
+                            parallelism,
                             |event| progress.emit(event),
                         )
                     });

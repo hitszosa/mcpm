@@ -19,7 +19,7 @@ pub use catalog::{Catalog, CatalogEndpoint};
 mod client;
 pub use client::{DownloadOptions, DownloadOutcome, Downloader};
 mod config;
-pub use config::DownloadConfig;
+pub use config::{DownloadConfig, DownloadPolicyConfig};
 mod integrity;
 pub use integrity::{Checksum, ChecksumAlgorithm, ChecksumMismatch, DownloadRequest, SizeMismatch};
 mod source;

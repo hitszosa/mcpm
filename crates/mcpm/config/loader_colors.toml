@@ -1,3 +1,5 @@
+version = 1
+
 [loader_colors.console]
 forge = "bright_red"
 fabric = "bright_magenta"

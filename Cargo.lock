@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-backend"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1624,6 +1624,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "uuid",
  "windows-sys 0.61.2",
@@ -1631,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-exec"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1641,6 +1642,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1649,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-lib"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1693,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-macros"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1702,7 +1704,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-rich"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "mcpm-macros",
  "serde",
@@ -1710,12 +1712,13 @@ dependencies = [
 
 [[package]]
 name = "mcpmd"
-version = "0.1.0-rc2"
+version = "0.1.0-rc3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "blake3",
  "clap",
+ "dirs",
  "libc",
  "mcpm-backend",
  "mcpm-exec",

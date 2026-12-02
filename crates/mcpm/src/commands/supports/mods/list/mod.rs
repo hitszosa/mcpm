@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use thiserror::Error;
 
-use crate::commands::{execution::DEFAULT_PARALLELISM, source_support::identify::Location};
+use crate::commands::source_support::identify::Location;
 use crate::{progress, terminal};
 
 use super::source_path::PathArgs;
@@ -35,11 +35,10 @@ pub(in crate::commands) struct ListDisplayArgs {
     #[arg(
         short = 'P',
         long,
-        default_value_t = std::num::NonZeroUsize::new(DEFAULT_PARALLELISM).unwrap(),
         value_name = "COUNT",
         help_heading = "Loading options"
     )]
-    identify_parallelism: std::num::NonZeroUsize,
+    identify_parallelism: Option<std::num::NonZeroUsize>,
     /// Expand all branches in TUI; print every mod declaration in Console and Raw. Console also lists ignored filenames.
     #[arg(short = 'E', long, help_heading = "Style options")]
     expanded: bool,
@@ -65,12 +64,12 @@ pub(in crate::commands) struct ListDisplayArgs {
 #[derive(Args, Debug)]
 pub(in crate::commands) struct ListLoadingArgs {
     /// Maximum simultaneous outer-JAR inspections, locally or on the SSH host.
-    #[arg(short = 'p', long, default_value_t = std::num::NonZeroUsize::new(DEFAULT_PARALLELISM).unwrap(), value_name = "COUNT", help_heading = "Loading options")]
-    parallelism: std::num::NonZeroUsize,
+    #[arg(short = 'p', long, value_name = "COUNT", help_heading = "Loading options")]
+    parallelism: Option<std::num::NonZeroUsize>,
 }
 impl ListLoadingArgs {
-    pub(in crate::commands) fn parallelism(&self) -> usize {
-        self.parallelism.get()
+    pub(in crate::commands) fn parallelism(&self) -> Option<std::num::NonZeroUsize> {
+        self.parallelism
     }
 }
 
@@ -220,7 +219,7 @@ pub(in crate::commands) fn present(
             &columns,
             options,
             &source_loaders,
-            args.identify_parallelism.get(),
+            args.identify_parallelism.map(std::num::NonZeroUsize::get),
             args.filter.unwrap_or_default(),
             tui::Summary {
                 location,

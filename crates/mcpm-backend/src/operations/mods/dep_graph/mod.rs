@@ -26,8 +26,9 @@ impl Operation for Build {
     type Input = BuildInput;
     type Output = StreamingOutput<BuildEvent>;
     async fn run(input: BuildInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(blocking_stream(move |sender| {
-            let resolved = input.scope.resolve()?;
+            let resolved = input.scope.resolve_with_config(&backend_config)?;
             let directory = ModDirectory::new(resolved.directory)
                 .context("failed to open dependency graph input directory")?;
             let send_error = std::cell::RefCell::new(None);

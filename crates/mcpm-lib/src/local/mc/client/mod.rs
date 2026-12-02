@@ -2,6 +2,7 @@
 
 mod assets;
 mod check;
+mod config;
 mod directory;
 pub mod launch;
 mod libraries;
@@ -15,6 +16,11 @@ pub use check::{
     CheckEvent, CheckIssue, CheckOptionValue, CheckOptions, CheckPlatform, CheckProblem,
     CheckProgress, CheckReport, CheckRules, CheckStep, CheckTarget, CheckedFile, FileCheckStatus,
     LibraryRuleError, PlannedFile,
+};
+pub use config::{
+    ClientConfig, ClientJavaConfig, ClientJavaVersionCheck, ClientLaunchConfig, ClientVerifyPolicy,
+    DEFAULT_CLIENT_JAVA, DEFAULT_CLIENT_LAUNCHER_NAME, DEFAULT_CLIENT_LIBRARIES_URL,
+    DEFAULT_CLIENT_USERNAME,
 };
 pub use directory::{MinecraftDirectory, MinecraftDirectoryError};
 pub use libraries::{LibrariesDirectory, LibraryError, LibraryFile, LibraryFileKind};

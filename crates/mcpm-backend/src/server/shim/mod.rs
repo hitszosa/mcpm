@@ -91,6 +91,12 @@ struct Record {
 struct Bootstrap {
     input: LaunchInput,
     record: Record,
+    #[serde(default)]
+    shim_config: crate::config::ShimConfig,
+    #[serde(default)]
+    rcon_timeout_ms: Option<u64>,
+    #[serde(default)]
+    restart_defaults: mcpm_lib::local::mc::server::RestartDefaultsConfig,
 }
 const RECEIPT_VERSION: u32 = 2;
 
@@ -356,6 +362,11 @@ fn is_running(directory: &Path) -> Result<bool> {
 }
 
 pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
+    let backend_config = crate::config::current();
+    let communication = input
+        .communication
+        .unwrap_or(backend_config.server.defaults.communication);
+    input.communication = Some(communication);
     input.server = std::fs::canonicalize(&input.server).context("failed to resolve server root")?;
     crate::workspace::require_current(&input.server)?;
     ensure!(
@@ -364,7 +375,7 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
     );
     let mut decoded_plan = None;
     // Check RCON configuration before creating `.mcpm/run`, truncating `shim.log`, or spawning a shim.
-    if input.communication == Communication::Rcon {
+    if communication == Communication::Rcon {
         let plan = input.plan.decode()?;
         let settings = mcpm_lib::local::mc::server::launch::rcon::Settings::from_plan(&plan)?;
         ensure!(
@@ -446,7 +457,16 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
         key,
         launch_request_id: input.launch_request_id.clone(),
     };
-    let bootstrap = Bootstrap { input, record };
+    let rcon_timeout_ms = u64::try_from(backend_config.server.rcon.timeout.as_millis())
+        .ok()
+        .filter(|&ms| ms > 0);
+    let bootstrap = Bootstrap {
+        input,
+        record,
+        shim_config: backend_config.shim,
+        rcon_timeout_ms,
+        restart_defaults: backend_config.server.restart.clone(),
+    };
     let executable = daemon_executable()?;
     let diagnostic = private_file(&directory.join("shim.log"))?;
     let mut command = tokio::process::Command::new(&executable);
@@ -465,10 +485,12 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
         stdin.shutdown().await?;
         drop(stdin);
         let mut stdout = child.stdout.take().context("missing shim readiness pipe")?;
-        let reply: std::result::Result<Launched, ErrorReport> =
-            tokio::time::timeout(Duration::from_secs(30), read_frame(&mut stdout))
-                .await
-                .context("shim did not acknowledge Java spawn; its state is unknown")??;
+        let reply: std::result::Result<Launched, ErrorReport> = tokio::time::timeout(
+            backend_config.shim.timeouts.launch_ready,
+            read_frame(&mut stdout),
+        )
+        .await
+        .context("shim did not acknowledge Java spawn; its state is unknown")??;
         reply.map_err(ErrorReport::into_error)
     }
     .await;
@@ -666,6 +688,7 @@ fn locate(request_input: &mut Request) -> Result<(Record, Option<PathBuf>)> {
 
 pub(crate) async fn subscribe_logs(
     input: LogsInput,
+    shim_config: crate::config::ShimConfig,
     sender: mcpm_exec::operation::StreamSender<LogBatch>,
 ) -> Result<()> {
     let mut request_input = Request::Logs(input);
@@ -678,7 +701,14 @@ pub(crate) async fn subscribe_logs(
             let Request::Logs(input) = request_input else {
                 unreachable!()
             };
-            return retained_logs(receipt, &server.join(".mcpm/run"), input, sender).await;
+            return retained_logs(
+                receipt,
+                &server.join(".mcpm/run"),
+                input,
+                shim_config,
+                sender,
+            )
+            .await;
         }
         ensure!(
             is_running(&server.join(".mcpm/run"))?,
@@ -686,7 +716,7 @@ pub(crate) async fn subscribe_logs(
         );
     }
     let endpoint = Endpoint::for_key(&record.key)?;
-    let connection = tokio::time::timeout(Duration::from_secs(2), endpoint.connect())
+    let connection = tokio::time::timeout(shim_config.timeouts.connect, endpoint.connect())
         .await
         .context("shim log channel connection timed out")?;
     let (mut reader, mut writer) = match connection {
@@ -700,7 +730,14 @@ pub(crate) async fn subscribe_logs(
                 let Request::Logs(input) = request_input else {
                     unreachable!()
                 };
-                return retained_logs(receipt, &server.join(".mcpm/run"), input, sender).await;
+                return retained_logs(
+                    receipt,
+                    &server.join(".mcpm/run"),
+                    input,
+                    shim_config,
+                    sender,
+                )
+                .await;
             }
             return Err(error).context("shim log channel unreachable; Java may still be running");
         }
@@ -720,10 +757,13 @@ pub(crate) async fn subscribe_logs(
 }
 
 pub(crate) async fn subscribe_status(
-    input: StatusInput,
+    mut input: StatusInput,
+    shim_config: crate::config::ShimConfig,
     sender: mcpm_exec::operation::StreamSender<Snapshot>,
 ) -> Result<()> {
-    let timeout = input.timeout();
+    let default_interval_ms = shim_config.runtime.default_status_interval_ms();
+    input.interval_ms.get_or_insert(default_interval_ms);
+    let timeout = input.timeout_with_default(default_interval_ms);
     let mut request_input = Request::Status(input);
     let (record, server) = locate(&mut request_input)?;
     if let Some(snapshot) = terminal_status(&record, server.as_deref())? {
@@ -740,7 +780,7 @@ pub(crate) async fn subscribe_status(
         bail!("shim is unmanaged or this is a copied running record; Java's exit was not confirmed");
     }
     let endpoint = Endpoint::for_key(&record.key)?;
-    let connection = tokio::time::timeout(Duration::from_secs(2), endpoint.connect())
+    let connection = tokio::time::timeout(shim_config.timeouts.connect, endpoint.connect())
         .await
         .context("state Channel connection timed out")?;
     let (mut reader, mut writer) = match connection {
@@ -807,6 +847,7 @@ pub(crate) async fn subscribe_status(
 /// Forwards a live-only subscription; Ready is sent only after the shim registered its cursor.
 pub(crate) async fn subscribe_commands(
     input: CommandsInput,
+    shim_config: crate::config::ShimConfig,
     sender: mcpm_exec::operation::StreamSender<CommandEvent>,
 ) -> Result<()> {
     let mut request_input = Request::Commands(input);
@@ -822,7 +863,11 @@ pub(crate) async fn subscribe_commands(
             "command results require the original managed instance"
         );
     }
-    let (mut reader, mut writer) = Endpoint::for_key(&record.key)?.connect().await?;
+    let endpoint = Endpoint::for_key(&record.key)?;
+    let (mut reader, mut writer) =
+        tokio::time::timeout(shim_config.timeouts.connect, endpoint.connect())
+            .await
+            .context("command result Channel connection timed out")??;
     write_frame(&mut writer, &request_input).await?;
     loop {
         let reply: std::result::Result<CommandEvent, ErrorReport> =
@@ -857,6 +902,7 @@ async fn retained_logs(
     receipt: Receipt,
     directory: &Path,
     mut input: LogsInput,
+    shim_config: crate::config::ShimConfig,
     sender: mcpm_exec::operation::StreamSender<LogBatch>,
 ) -> Result<()> {
     if receipt.version == 1 {
@@ -875,10 +921,12 @@ async fn retained_logs(
         "unsupported finished receipt version {}",
         receipt.version
     );
-    let buffer = logs::Buffer::restore(
+    let log_capacity = shim_config.limits.log_capacity_per_source();
+    let buffer = logs::Buffer::restore_with_capacity(
         directory,
         &receipt.snapshot.reference.run_id,
         &receipt.snapshot.logs,
+        log_capacity,
     )?;
     loop {
         let batch = buffer.read(&input)?;
@@ -907,13 +955,15 @@ impl Receipt {
     }
 }
 async fn request(record: &Record, input: &Request) -> Result<Value> {
+    let shim_config = crate::config::current().shim;
     let endpoint = Endpoint::for_key(&record.key)?;
-    let (mut reader, mut writer) = tokio::time::timeout(Duration::from_secs(2), endpoint.connect())
-        .await
-        .context("shim connection timed out")??;
+    let (mut reader, mut writer) =
+        tokio::time::timeout(shim_config.timeouts.connect, endpoint.connect())
+            .await
+            .context("shim connection timed out")??;
     write_frame(&mut writer, input).await?;
     let reply: std::result::Result<Value, ErrorReport> =
-        tokio::time::timeout(Duration::from_secs(15), read_frame(&mut reader))
+        tokio::time::timeout(shim_config.timeouts.request, read_frame(&mut reader))
             .await
             .with_context(|| match input {
                 Request::FullStatus { .. } => "shim full status request timed out",
@@ -1073,7 +1123,7 @@ mod tests {
             State::Exited {
                 reason: ExitReason::Crashed {
                     code: 1,
-                    crash_report: None,
+                    crash_reports: Vec::new(),
                 },
             }
         );

@@ -543,7 +543,7 @@ async fn full_status_counts_independent_subscriptions_and_observes_only_java_own
     // each command stream owns its own producer, so dropping one cannot cancel its peer.
     let mut status_stream = SubscribeStatus::run(StatusInput {
         reference: reference.clone(),
-        interval_ms: 100,
+        interval_ms: Some(100),
     })
     .await
     .unwrap();

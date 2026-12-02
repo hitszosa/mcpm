@@ -149,7 +149,7 @@ pub(super) enum Update {
 /// The TUI consumes the same Host operation as the source identify command.
 pub(super) fn start(
     paths: Vec<PathBuf>,
-    parallelism: usize,
+    parallelism: Option<usize>,
     location: Location<'_>,
 ) -> Result<Receiver<Update>> {
     let (sender, receiver) = channel();
@@ -158,6 +158,7 @@ pub(super) fn start(
         return Ok(receiver);
     }
     let executor = location.executor.clone();
+    let curseforge_key = crate::config::get().sources.curseforge_api_key();
     let input = Input {
         target: Target::Paths {
             paths,
@@ -165,7 +166,9 @@ pub(super) fn start(
         },
         sources: Platform::ALL
             .into_iter()
-            .map(|platform| Configuration::from(platform.id()))
+            .map(|platform| {
+                Configuration::from(platform.id()).with_default_curseforge_key(curseforge_key)
+            })
             .collect(),
         force: false,
         parallelism,

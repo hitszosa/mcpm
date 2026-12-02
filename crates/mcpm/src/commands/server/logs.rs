@@ -21,8 +21,6 @@ use crate::{
     ssh::SshArgs,
 };
 
-const DEFAULT_LINES: usize = 100;
-
 fn after_help() -> StyledStr {
     let mut help = Help::new();
     help.heading("Modes");
@@ -143,7 +141,9 @@ async fn run_async(args: LogsArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             interrupted = outcome == DrainOutcome::Interrupted;
         }
     } else {
-        let lines = args.lines.unwrap_or(DEFAULT_LINES);
+        let lines = args
+            .lines
+            .unwrap_or(crate::config::get().server.logs.default_lines);
         if lines == 0 && !args.follow {
             cursor = snapshot.logs.latest;
         } else {

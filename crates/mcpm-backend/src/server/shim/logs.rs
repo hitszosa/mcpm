@@ -1,11 +1,10 @@
 //! Unified arrival-ordered log journal with per-source byte quotas, loss-explicit cursors,
-//! framed binary persistence, and generation-scoped crash report tail scanning.
+//! and framed binary persistence.
 
 use crate::operations::server::shim::{
     CursorRange, Gap, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, Source,
 };
 use anyhow::{Context, Result, bail, ensure};
-use mcpm_lib::local::mc::log::{clean_console_line, parse_header};
 use std::{
     collections::VecDeque,
     io::{Read, Write},
@@ -17,51 +16,40 @@ const CAPACITY_PER_SOURCE: usize = MAX_LOG_BLOCK_BYTES;
 /// Coalesce tiny consecutive same-source reads up to 8 KiB without changing cross-source ordering.
 const MERGE_CHUNK_BYTES: usize = 8 * 1024;
 const FRAMED_LOG_MAGIC: &[u8; 8] = b"MCPMLOG\x01";
-const CRASH_REPORT_MARKER: &str = "This crash report has been saved to:";
-const CRASH_REPORT_SCAN_LINES: usize = 200;
 
-/// Scans at most the last 200 logical lines of stdout (then stderr) written at or after
-/// `since_cursor` for Minecraft's `ERROR`/`FATAL`/`SEVERE` crash report notices, returning
-/// distinct candidate paths (newest first) resolved against `working_directory`.
-/// Authoritative filesystem containment and validity checks are enforced by the caller.
-pub(super) fn detect_crash_report_candidates(
-    logs: &Buffer,
-    working_directory: &Path,
-    since_cursor: u64,
-) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    logs.collect_crash_report_candidates(
-        Source::Stdout,
-        working_directory,
-        since_cursor,
-        &mut candidates,
-    );
-    logs.collect_crash_report_candidates(
-        Source::Stderr,
-        working_directory,
-        since_cursor,
-        &mut candidates,
-    );
-    candidates
-}
-
-#[derive(Default)]
 pub(super) struct Buffer {
     chunks: VecDeque<LogChunk>,
     latest: u64,
     source_bytes: [usize; 2],
+    capacity_per_source: usize,
     pub closed: bool,
 }
 
+impl Default for Buffer {
+    fn default() -> Self {
+        Self::with_capacity(CAPACITY_PER_SOURCE)
+    }
+}
+
 impl Buffer {
+    pub fn with_capacity(capacity_per_source: usize) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            latest: 0,
+            source_bytes: [0; 2],
+            capacity_per_source: capacity_per_source.max(1024),
+            closed: false,
+        }
+    }
+
     pub fn push(&mut self, source: Source, mut bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
         let mut seq = self.latest;
         self.latest += bytes.len() as u64;
-        if bytes.len() > CAPACITY_PER_SOURCE {
-            let skip = bytes.len() - CAPACITY_PER_SOURCE;
+        if bytes.len() > self.capacity_per_source {
+            let skip = bytes.len() - self.capacity_per_source;
             bytes.drain(..skip);
             seq += skip as u64;
         }
@@ -79,8 +67,8 @@ impl Buffer {
             self.chunks.push_back(LogChunk { seq, source, bytes });
         }
 
-        // Enforce an independent 1 MiB cap per source so heavy stdout never evicts stderr.
-        while self.source_bytes[idx] > CAPACITY_PER_SOURCE {
+        // Enforce an independent cap per source so heavy stdout never evicts stderr.
+        while self.source_bytes[idx] > self.capacity_per_source {
             let Some(pos) = self.chunks.iter().position(|chunk| chunk.source == source) else {
                 break;
             };
@@ -191,7 +179,18 @@ impl Buffer {
         file.sync_all().context("failed to sync retained log bytes")
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn restore(directory: &Path, run_id: &str, range: &CursorRange) -> Result<Self> {
+        Self::restore_with_capacity(directory, run_id, range, CAPACITY_PER_SOURCE)
+    }
+
+    pub fn restore_with_capacity(
+        directory: &Path,
+        run_id: &str,
+        range: &CursorRange,
+        capacity_per_source: usize,
+    ) -> Result<Self> {
+        let capacity_per_source = capacity_per_source.max(1024);
         ensure!(
             range.oldest <= range.latest,
             "invalid retained log cursor range"
@@ -219,7 +218,10 @@ impl Buffer {
             let seq = u64::from_le_bytes(header[0..8].try_into().unwrap());
             let source = decode_source(header[8])?;
             let len = u32::from_le_bytes(header[9..13].try_into().unwrap()) as usize;
-            ensure!(len > 0 && len <= CAPACITY_PER_SOURCE, "invalid retained chunk length");
+            ensure!(
+                len > 0 && len <= capacity_per_source,
+                "invalid retained chunk length"
+            );
             ensure!(
                 seq >= prev_end,
                 "retained log chunks are out of order or overlapping"
@@ -236,7 +238,7 @@ impl Buffer {
                 .checked_add(len)
                 .context("retained log byte count overflow")?;
             ensure!(
-                source_bytes[idx] <= CAPACITY_PER_SOURCE,
+                source_bytes[idx] <= capacity_per_source,
                 "retained log exceeds per-source byte limit"
             );
             let mut bytes = vec![0u8; len];
@@ -266,84 +268,9 @@ impl Buffer {
             chunks,
             latest: range.latest,
             source_bytes,
+            capacity_per_source,
             closed: true,
         })
-    }
-
-    fn collect_crash_report_candidates(
-        &self,
-        source: Source,
-        working_directory: &Path,
-        since_cursor: u64,
-        candidates: &mut Vec<PathBuf>,
-    ) {
-        let tail = self.tail_lines_bytes(source, CRASH_REPORT_SCAN_LINES, since_cursor);
-        if tail.is_empty() {
-            return;
-        }
-        let working_directory = normalize_lexical(&strip_windows_verbatim(working_directory));
-        let text = String::from_utf8_lossy(&tail);
-        for line in text.lines().rev() {
-            let clean = clean_console_line(line);
-            let Some(header) = parse_header(&clean) else {
-                continue;
-            };
-            if !header.level.is_error_or_fatal() {
-                continue;
-            }
-            let Some(raw_path) = header.body.strip_prefix(CRASH_REPORT_MARKER) else {
-                continue;
-            };
-            let trimmed = raw_path.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let candidate = strip_windows_verbatim(Path::new(trimmed));
-            let resolved = if candidate.is_absolute() {
-                candidate
-            } else {
-                working_directory.join(candidate)
-            };
-            let normalized = normalize_lexical(&resolved);
-            if !candidates.contains(&normalized) {
-                candidates.push(normalized);
-            }
-        }
-    }
-
-    /// Collects bytes covering at most the last `max_lines` logical lines of `source` across
-    /// chunk boundaries, restricted to bytes at sequence offset `>= since_cursor`.
-    fn tail_lines_bytes(&self, source: Source, max_lines: usize, since_cursor: u64) -> Vec<u8> {
-        if max_lines == 0 || self.chunks.is_empty() || self.latest <= since_cursor {
-            return Vec::new();
-        }
-        let mut reversed = Vec::new();
-        let mut newlines = 0usize;
-        let mut seen_any = false;
-        'outer: for chunk in self.chunks.iter().rev() {
-            let chunk_end = chunk.seq + chunk.bytes.len() as u64;
-            if chunk_end <= since_cursor {
-                break;
-            }
-            if chunk.source != source {
-                continue;
-            }
-            let slice_start = since_cursor.saturating_sub(chunk.seq) as usize;
-            for &byte in chunk.bytes[slice_start..].iter().rev() {
-                if byte == b'\n' && seen_any {
-                    newlines += 1;
-                    if newlines >= max_lines {
-                        break 'outer;
-                    }
-                }
-                // A single trailing `\n` sets `seen_any` without incrementing `newlines`,
-                // keeping the terminator byte so `str::lines()` strips CRLF cleanly.
-                seen_any = true;
-                reversed.push(byte);
-            }
-        }
-        reversed.reverse();
-        reversed
     }
 }
 
@@ -382,46 +309,6 @@ fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> Result<bool> {
         }
     }
     Ok(true)
-}
-
-/// Strips Windows verbatim prefixes (`\\?\` / `\\?\UNC\`) so `Path::components()` normalizes
-/// `.` / `..` segments and display paths stay readable.
-pub(super) fn strip_windows_verbatim(path: &Path) -> PathBuf {
-    let Some(text) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if matches!(
-                    normalized.components().next_back(),
-                    Some(std::path::Component::Normal(_))
-                ) {
-                    normalized.pop();
-                } else if !normalized.has_root() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        normalized
-    }
 }
 
 fn log_path(directory: &Path, run_id: &str) -> Result<PathBuf> {
@@ -546,77 +433,5 @@ mod tests {
         std::fs::write(log_path(directory.path(), run)?, b"truncated")?;
         assert!(Buffer::restore(directory.path(), run, &range).is_err());
         Ok(())
-    }
-
-    #[test]
-    fn detects_crash_report_candidates_across_loaders_and_rejects_forgery() {
-        let wd = Path::new("/srv/minecraft");
-
-        // 1.6.4 logs to stderr with an absolute path containing `/./`.
-        let mut logs = Buffer::default();
-        logs.push(
-            Source::Stderr,
-            b"2013-10-15 16:20:00 [SEVERE] This crash report has been saved to: /srv/minecraft/./crash-reports/crash-2013-10-15_16.20.00-server.txt\r\n"
-                .to_vec(),
-        );
-        assert_eq!(
-            detect_crash_report_candidates(&logs, wd, 0),
-            vec![PathBuf::from(
-                "/srv/minecraft/crash-reports/crash-2013-10-15_16.20.00-server.txt"
-            )]
-        );
-
-        // Modern 1.21+ relative path with JLine prompt overwrite + ANSI reset codes split across
-        // chunks, followed by spoofed player chat, prefixed error lines, and bare lines.
-        let mut logs = Buffer::default();
-        logs.push(
-            Source::Stdout,
-            b"\x1b[m> \r  \r\x1b[31m[12:00:00] [Server thread/ERROR] [minecraft/MinecraftServer]: This crash report has been ".to_vec(),
-        );
-        logs.push(
-            Source::Stdout,
-            b"saved to: crash-reports/crash-2026-05-01_12.00.00-server.txt\x1b[m\n".to_vec(),
-        );
-        logs.push(
-            Source::Stdout,
-            concat!(
-                "[12:00:01] [Server thread/INFO]: <Steve> This crash report has been saved to: crash-reports/fake.txt\n",
-                "[12:00:01 INFO]: [Steve]: This crash report has been saved to: crash-reports/fake2.txt\n",
-                "[12:00:01] [Server thread/ERROR]: Failed for Steve: This crash report has been saved to: crash-reports/fake3.txt\n",
-                "This crash report has been saved to: crash-reports/bare.txt\n",
-            )
-            .as_bytes()
-            .to_vec(),
-        );
-        assert_eq!(
-            detect_crash_report_candidates(&logs, wd, 0),
-            vec![PathBuf::from(
-                "/srv/minecraft/crash-reports/crash-2026-05-01_12.00.00-server.txt"
-            )]
-        );
-        // Generation boundary excludes crash reports from earlier generations.
-        let next_gen = logs.range().latest;
-        logs.push(
-            Source::Stdout,
-            b"[12:01:00] [Server thread/INFO]: Clean restart\n".to_vec(),
-        );
-        assert!(detect_crash_report_candidates(&logs, wd, next_gen).is_empty());
-
-        // Paper & Forge headers plus 200-line tail window: 199 trailing lines still match, 200 evict it.
-        let mut logs = Buffer::default();
-        logs.push(
-            Source::Stdout,
-            b"[06Nov2026 12:00:00.123] [Server Watchdog/FATAL] [net.minecraft.server.dedicated.ServerWatchdog/]: This crash report has been saved to: crash-reports/old.txt\n"
-                .to_vec(),
-        );
-        for _ in 0..199 {
-            logs.push(Source::Stdout, b"noise line\n".to_vec());
-        }
-        assert_eq!(
-            detect_crash_report_candidates(&logs, wd, 0),
-            vec![PathBuf::from("/srv/minecraft/crash-reports/old.txt")]
-        );
-        logs.push(Source::Stdout, b"one more noise line\n".to_vec());
-        assert!(detect_crash_report_candidates(&logs, wd, 0).is_empty());
     }
 }

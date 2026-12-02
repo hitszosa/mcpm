@@ -36,6 +36,27 @@ pub fn commit_import(
     conf_overrides: &ConfigurationOverrides,
     policy: OverwritePolicy,
 ) -> Result<Published> {
+    commit_import_with_template(
+        root,
+        lock,
+        identity,
+        draft,
+        conf_overrides,
+        policy,
+        &template::TemplateOptions::default(),
+    )
+}
+
+/// Like [`commit_import`], applying Host-configured template and default `[[restart_on]]` rules.
+pub fn commit_import_with_template(
+    root: &Path,
+    lock: &ServerLock,
+    identity: &MinecraftServerMetadata,
+    draft: Option<&ConfigurationDraft>,
+    conf_overrides: &ConfigurationOverrides,
+    policy: OverwritePolicy,
+    template_options: &template::TemplateOptions<'_>,
+) -> Result<Published> {
     policy.validate()?;
     ensure!(
         conf_overrides.is_empty() || draft.is_none_or(|draft| draft.imported.is_empty()),
@@ -66,12 +87,12 @@ pub fn commit_import(
         .context("preserved conf.toml is invalid; fix it or explicitly override it")?;
         (None, conf)
     } else if !conf_overrides.is_empty() {
-        let (text, conf) = template::manual_template(conf_overrides)?;
+        let (text, conf) = template::manual_template(conf_overrides, template_options)?;
         (Some(text), conf)
     } else {
         let text = match draft {
-            Some(draft) => draft.template()?,
-            None => template::default_template(),
+            Some(draft) => draft.template_with_options(template_options)?,
+            None => template::default_template_with_options(template_options)?,
         };
         let conf = decode_conf(&text)?;
         (Some(text), conf)
@@ -113,10 +134,18 @@ pub struct ConfigurationDraft {
 
 impl ConfigurationDraft {
     pub(crate) fn template(&self) -> Result<String> {
+        self.template_with_options(&template::TemplateOptions::default())
+    }
+
+    pub(crate) fn template_with_options(
+        &self,
+        options: &template::TemplateOptions<'_>,
+    ) -> Result<String> {
         template::render_suggestions(
             self.imported
                 .iter()
                 .map(|setting| (setting.field.as_str(), &setting.value)),
+            options,
         )
     }
 }

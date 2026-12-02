@@ -20,10 +20,10 @@ impl Config {
 
     pub(crate) fn selected_palettes(&self) -> [String; 4] {
         [
-            self.settings.console_style_dark.clone(),
-            self.settings.console_style_light.clone(),
-            self.settings.tui_style_dark.clone(),
-            self.settings.tui_style_light.clone(),
+            self.theme.console_dark.clone(),
+            self.theme.console_light.clone(),
+            self.theme.tui_dark.clone(),
+            self.theme.tui_light.clone(),
         ]
     }
 
@@ -130,10 +130,10 @@ impl Config {
             if selected == id {
                 next.set(
                     [
-                        "settings.console_style_dark",
-                        "settings.console_style_light",
-                        "settings.tui_style_dark",
-                        "settings.tui_style_light",
+                        "theme.console_dark",
+                        "theme.console_light",
+                        "theme.tui_dark",
+                        "theme.tui_light",
                     ][index],
                     &super::default_selections()[index].1,
                 )?;
@@ -163,7 +163,7 @@ impl Config {
         if self.documents.contains_key("styles/custom.toml") {
             self.save_document(directory, "styles/custom.toml")?;
         }
-        self.save_key(directory, "settings.console_style_dark")?;
+        self.save_key(directory, "theme.console_dark")?;
         self.save_key(directory, "loader_colors.console.fabric")
     }
 }

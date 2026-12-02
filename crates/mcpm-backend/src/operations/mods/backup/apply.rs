@@ -14,15 +14,24 @@ impl Operation for Apply {
     type Input = ApplyInput;
     type Output = StreamingOutput<PublicationEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism());
+        let mode = input
+            .mode
+            .map(Into::into)
+            .unwrap_or(backend_config.cache.transfer.backup_apply);
         Ok(blocking_stream(move |sender| {
-            let selection = cache_selection(input.cache_dir);
+            let selection =
+                backend_config.resolve_cache_selection(cache_selection(input.cache_dir))?;
             let outcome = backup::apply_with_cache(
                 &input.backup,
                 &input.target,
                 || ModsCacheDir::new(selection.path()?),
                 backup::ApplyOptions {
-                    mode: input.mode.into(),
-                    parallelism: input.parallelism,
+                    mode,
+                    parallelism,
                     force: input.force,
                 },
                 |event| match event {
@@ -49,7 +58,11 @@ pub struct ApplyInput {
     pub backup: PathBuf,
     pub target: PathBuf,
     pub cache_dir: Option<PathBuf>,
-    pub mode: TransferPreference,
+    /// `None` resolves to Host `backend/cache.toml` `[transfer].backup_apply`.
+    #[serde(default)]
+    pub mode: Option<TransferPreference>,
     pub force: bool,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }

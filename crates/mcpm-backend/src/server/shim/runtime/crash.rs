@@ -1,131 +1,119 @@
-//! Filesystem verification of generation-scoped Minecraft crash report candidates.
+//! Resolution and analysis of stream-captured Minecraft crash report paths.
 
 use super::*;
+use std::collections::HashSet;
 
-/// Verifies crash report path candidates against authoritative filesystem facts:
-/// canonical containment inside `working_directory` (handling symlinked working directories
-/// and Windows case/8.3 aliases while blocking symlink and `..` escapes), regular file,
-/// written on or after this generation's start (floored to whole seconds for coarse
-/// filesystem timestamps), and valid Minecraft crash report banner.
-pub(super) fn verify_crash_report(
-    candidates: &[PathBuf],
+/// Resolves raw crash report paths captured during one server generation against
+/// `working_directory`, deduplicating by canonical path in arrival order and analysing each file.
+pub(super) fn resolve_crash_reports(
+    raw_paths: &[String],
     working_directory: &Path,
-    started_wall: SystemTime,
-) -> Option<(String, CrashReportAnalysis)> {
-    let Ok(canonical_wd) = std::fs::canonicalize(working_directory) else {
-        return None;
-    };
-    let min_mtime = floor_to_whole_seconds(started_wall);
-    for candidate in candidates {
-        let Ok(canonical) = std::fs::canonicalize(candidate) else {
-            continue;
-        };
-        if !canonical.starts_with(&canonical_wd) {
-            continue;
-        }
-        let Ok(metadata) = std::fs::metadata(&canonical) else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        if modified < min_mtime {
-            continue;
-        }
-        let Ok(analysis) = mcpm_lib::local::mc::crash_report::analyse_file(&canonical) else {
-            continue;
-        };
-        let display_path = logs::strip_windows_verbatim(&canonical);
-        return Some((display_path.to_string_lossy().into_owned(), analysis));
+) -> Vec<DetectedCrashReport> {
+    if raw_paths.is_empty() {
+        return Vec::new();
     }
-    None
+    let Ok(canonical_wd) = std::fs::canonicalize(working_directory) else {
+        return Vec::new();
+    };
+    let wd = strip_windows_verbatim(working_directory);
+    let mut seen = HashSet::new();
+    let mut reports = Vec::new();
+
+    for raw in raw_paths {
+        let candidate = strip_windows_verbatim(Path::new(raw));
+        let resolved = if candidate.is_absolute() {
+            candidate
+        } else {
+            wd.join(candidate)
+        };
+        let Ok(canonical) = std::fs::canonicalize(&resolved) else {
+            continue;
+        };
+        if !canonical.starts_with(&canonical_wd)
+            || !canonical.is_file()
+            || !seen.insert(canonical.clone())
+        {
+            continue;
+        }
+        let path = strip_windows_verbatim(&canonical)
+            .to_string_lossy()
+            .into_owned();
+        let analysis = mcpm_lib::local::mc::crash_report::analyse_file(&canonical)
+            .map_err(|error| ErrorReport::capture(&anyhow::Error::new(error)));
+        reports.push(DetectedCrashReport { path, analysis });
+    }
+    reports
 }
 
-fn floor_to_whole_seconds(time: SystemTime) -> SystemTime {
-    match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(duration) => SystemTime::UNIX_EPOCH + Duration::from_secs(duration.as_secs()),
-        Err(_) => time,
+/// Strips Windows verbatim prefixes (`\\?\` / `\\?\UNC\`) so `Path::components()` normalizes
+/// `.` / `..` segments and display paths stay readable.
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcpm_lib::local::mc::crash_report::CrashReportType;
 
     #[test]
-    fn verify_crash_report_enforces_containment_freshness_and_valid_banner() {
+    fn resolves_multiple_reports_deduplicates_and_keeps_containment() {
         let root = tempfile::tempdir().expect("tempdir");
         let wd = root.path().join("server");
         let outside = root.path().join("outside");
-        std::fs::create_dir_all(wd.join("logs")).unwrap();
         std::fs::create_dir_all(wd.join("crash-reports")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
 
-        let missing = wd.join("crash-reports/missing.txt");
-        let latest_log = wd.join("logs/latest.log");
-        let stale_report = wd.join("crash-reports/stale.txt");
-        let fresh_report = wd.join("crash-reports/fresh.txt");
-        let outside_report = outside.join("other-crash.txt");
+        let watchdog = wd.join("crash-reports/crash-1.txt");
+        let other = wd.join("crash-reports/crash-2.txt");
+        let broken = wd.join("crash-reports/broken.txt");
+        let outside_report = outside.join("escape.txt");
 
-        let report_body = "---- Minecraft Crash Report ----\n// Watchdog\n\nTime: 2026-11-28 00:00:00\nDescription: Watching Server\n";
-        std::fs::write(&stale_report, report_body).unwrap();
-        let stale_time = SystemTime::now()
-            .checked_sub(Duration::from_secs(60))
-            .unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&stale_report)
-            .unwrap()
-            .set_modified(stale_time)
-            .unwrap();
+        std::fs::write(
+            &watchdog,
+            "---- Minecraft Crash Report ----\n// Watchdog\n\nTime: 2026-12-02 14:20:48\nDescription: Watching Server\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &other,
+            "---- Minecraft Crash Report ----\n// Oops\n\nTime: 2026-12-02 14:20:49\nDescription: Exception in server tick loop\n",
+        )
+        .unwrap();
+        std::fs::write(&broken, "not a crash report\n").unwrap();
+        std::fs::write(
+            &outside_report,
+            "---- Minecraft Crash Report ----\nTime: 2026-12-02 14:20:49\nDescription: Watching Server\n",
+        )
+        .unwrap();
 
-        let started_wall = SystemTime::now();
-        std::fs::write(&latest_log, "[00:00:00] [Server thread/INFO]: normal log\n").unwrap();
-        std::fs::write(&fresh_report, report_body).unwrap();
-        std::fs::write(&outside_report, report_body).unwrap();
-
-        let mut invalid_candidates = vec![
-            missing.clone(),
-            latest_log.clone(),
-            stale_report.clone(),
-            outside_report.clone(),
-            wd.join("../outside/other-crash.txt"),
+        let raw_paths = vec![
+            format!("{}/./crash-reports/crash-1.txt", wd.display()),
+            "crash-reports/crash-1.txt".to_owned(),
+            "../outside/escape.txt".to_owned(),
+            "crash-reports/missing.txt".to_owned(),
+            "crash-reports/crash-2.txt".to_owned(),
+            "crash-reports/broken.txt".to_owned(),
         ];
 
-        #[cfg(unix)]
-        {
-            // Symlink inside server directory pointing outside must be rejected.
-            let escape_link = wd.join("crash-reports/escape.txt");
-            std::os::unix::fs::symlink(&outside_report, &escape_link).unwrap();
-            invalid_candidates.push(escape_link);
-
-            // Symlinked working directory alias pointing to the real server directory must work.
-            let wd_alias = root.path().join("server-alias");
-            std::os::unix::fs::symlink(&wd, &wd_alias).unwrap();
-            let aliased_candidate = wd_alias.join("crash-reports/fresh.txt");
-            let (path, analysis) = verify_crash_report(&[aliased_candidate], &wd, started_wall)
-                .expect("symlinked working directory alias accepted");
-            assert_eq!(
-                PathBuf::from(path),
-                logs::strip_windows_verbatim(&std::fs::canonicalize(&fresh_report).unwrap())
-            );
-            assert_eq!(analysis.report_type, CrashReportType::Watchdog);
-        }
-
-        // Only invalid/stale/outside candidates -> None.
-        assert!(verify_crash_report(&invalid_candidates, &wd, started_wall).is_none());
-
-        // Falls through spoofed/invalid candidates to accept the real fresh crash report.
-        invalid_candidates.push(fresh_report.clone());
-        let (path, analysis) = verify_crash_report(&invalid_candidates, &wd, started_wall)
-            .expect("fresh valid crash report");
+        let reports = resolve_crash_reports(&raw_paths, &wd);
+        assert_eq!(reports.len(), 3);
         assert_eq!(
-            PathBuf::from(path),
-            logs::strip_windows_verbatim(&std::fs::canonicalize(&fresh_report).unwrap())
+            reports[0].analysis.as_ref().unwrap().report_type,
+            CrashReportType::Watchdog
         );
-        assert_eq!(analysis.report_type, CrashReportType::Watchdog);
+        assert_eq!(
+            reports[1].analysis.as_ref().unwrap().report_type,
+            CrashReportType::Others
+        );
+        assert!(reports[2].analysis.is_err());
     }
 }

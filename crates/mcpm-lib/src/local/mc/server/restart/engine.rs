@@ -2,7 +2,7 @@
 
 use crate::local::mc::{
     crash_report::{CrashReportAnalysis, CrashReportType},
-    server::launch::LaunchExit,
+    server::{RestartDefaultsConfig, launch::LaunchExit},
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
@@ -25,16 +25,31 @@ pub struct CompiledRestartPolicy {
 }
 
 impl CompiledRestartPolicy {
-    /// Validates and pre-compiles all rules, including CEL expressions and duration strings.
+    /// Validates and pre-compiles all rules using built-in default restart parameters.
     pub fn compile(policy: &RestartPolicy) -> Result<Self> {
-        policy.validate()?;
+        Self::compile_with_defaults(policy, &RestartDefaultsConfig::default())
+    }
+
+    /// Validates and pre-compiles all rules, applying Host `defaults` for omitted delay/backoff fields.
+    pub fn compile_with_defaults(
+        policy: &RestartPolicy,
+        defaults: &RestartDefaultsConfig,
+    ) -> Result<Self> {
+        defaults.validate()?;
+        policy.validate_with_defaults(defaults)?;
         let mut rules = Vec::with_capacity(policy.rules.len());
         for (index, rule) in policy.rules.iter().enumerate() {
             let name = rule.display_name(index);
             let mode = match &rule.mode {
-                RestartMode::Simple(simple) => CompiledMode::Simple(compile_simple(simple)?),
-                RestartMode::Backoff(backoff) => CompiledMode::Backoff(compile_backoff(backoff)?),
-                RestartMode::Custom(custom) => CompiledMode::Custom(compile_custom(custom)?),
+                RestartMode::Simple(simple) => {
+                    CompiledMode::Simple(compile_simple(simple, defaults)?)
+                }
+                RestartMode::Backoff(backoff) => {
+                    CompiledMode::Backoff(compile_backoff(backoff, defaults)?)
+                }
+                RestartMode::Custom(custom) => {
+                    CompiledMode::Custom(compile_custom(custom, defaults)?)
+                }
             };
             rules.push(CompiledRule {
                 index,
@@ -206,7 +221,7 @@ pub struct ExitObservation {
     pub exit: LaunchExit,
     pub killed_by_mcpm: bool,
     pub stop_requested: bool,
-    pub crash_report: Option<ObservedCrashReport>,
+    pub crash_reports: Vec<ObservedCrashReport>,
     pub uptime: Duration,
     pub rcon_ever_connected: bool,
     pub now: DateTime<FixedOffset>,
@@ -215,16 +230,38 @@ pub struct ExitObservation {
 
 impl ExitObservation {
     pub fn exit_kind(&self) -> ExitKind {
-        ExitKind::classify(
-            self.exit,
-            self.killed_by_mcpm,
-            self.crash_report.is_some(),
-        )
+        let has_valid_crash_report = self
+            .crash_reports
+            .iter()
+            .any(|report| report.analysis.is_ok());
+        ExitKind::classify(self.exit, self.killed_by_mcpm, has_valid_crash_report)
     }
 
+    /// Selects the representative crash report for single-value rules and CEL summary fields:
+    /// prefers the latest `Watchdog` report if any, else the latest parsed report, else the last.
+    pub fn primary_crash_report(&self) -> Option<&ObservedCrashReport> {
+        self.crash_reports
+            .iter()
+            .rev()
+            .find(|report| {
+                matches!(
+                    &report.analysis,
+                    Ok(analysis) if analysis.report_type == CrashReportType::Watchdog
+                )
+            })
+            .or_else(|| {
+                self.crash_reports
+                    .iter()
+                    .rev()
+                    .find(|report| report.analysis.is_ok())
+            })
+            .or_else(|| self.crash_reports.last())
+    }
+
+    /// Returns `Watchdog` if any captured report is a watchdog crash; otherwise the latest parsed
+    /// report type.
     pub fn crash_type(&self) -> Option<CrashReportType> {
-        self.crash_report
-            .as_ref()
+        self.primary_crash_report()
             .and_then(|report| report.analysis.as_ref().ok())
             .map(|analysis| analysis.report_type)
     }
@@ -234,40 +271,14 @@ impl ExitObservation {
             LaunchExit::Signal(sig) => i64::from(sig),
             LaunchExit::Code(_) => 0,
         };
-        let (crash_detected, crash_parsed, crash_type, crash_desc, crash_path, crash_error) =
-            match &self.crash_report {
-                None => (false, false, None, "", "", ""),
-                Some(report) => match &report.analysis {
-                    Ok(analysis) => (
-                        true,
-                        true,
-                        Some(analysis.report_type),
-                        analysis.desc.as_deref().unwrap_or(""),
-                        report.path.as_str(),
-                        "",
-                    ),
-                    Err(error) => (
-                        true,
-                        false,
-                        None,
-                        "",
-                        report.path.as_str(),
-                        error.as_str(),
-                    ),
-                },
-            };
 
         CelContextInput {
             exit_kind: self.exit_kind(),
             exit_code: i64::from(self.exit.shell_code()),
             exit_signal,
             stop_requested: self.stop_requested,
-            crash_detected,
-            crash_parsed,
-            crash_type,
-            crash_desc,
-            crash_path,
-            crash_error,
+            primary_crash_report: self.primary_crash_report(),
+            crash_reports: &self.crash_reports,
             uptime: self.uptime,
             attempt: history.current_attempt(),
             total_restarts: history.total_restarts,
@@ -452,34 +463,45 @@ struct CompiledCustom {
     delay: Duration,
 }
 
-fn compile_simple(rule: &SimpleRule) -> Result<CompiledSimple> {
+fn compile_simple(rule: &SimpleRule, defaults: &RestartDefaultsConfig) -> Result<CompiledSimple> {
     Ok(CompiledSimple {
         exit_type: rule.exit_type.clone(),
         exit_codes: rule.exit_codes.clone(),
         max_runs: rule.max_runs,
         window: rule.parsed_window().context("invalid window")?,
-        delay: rule.parsed_delay().context("invalid delay")?,
+        delay: rule
+            .parsed_delay_or(defaults.default_delay)
+            .context("invalid delay")?,
     })
 }
 
-fn compile_backoff(rule: &BackoffRule) -> Result<CompiledBackoff> {
+fn compile_backoff(
+    rule: &BackoffRule,
+    defaults: &RestartDefaultsConfig,
+) -> Result<CompiledBackoff> {
     Ok(CompiledBackoff {
         exit_type: rule.exit_type.clone(),
         exit_codes: rule.exit_codes.clone(),
         initial_delay: rule
-            .parsed_initial_delay()
+            .parsed_initial_delay_or(defaults.backoff_initial_delay)
             .context("invalid initial_delay")?,
-        max_delay: rule.parsed_max_delay().context("invalid max_delay")?,
-        multiplier: rule.effective_multiplier(),
-        reset_after: rule.parsed_reset_after().context("invalid reset_after")?,
+        max_delay: rule
+            .parsed_max_delay_or(defaults.backoff_max_delay)
+            .context("invalid max_delay")?,
+        multiplier: rule.effective_multiplier_or(defaults.backoff_multiplier),
+        reset_after: rule
+            .parsed_reset_after_or(defaults.backoff_reset_after)
+            .context("invalid reset_after")?,
         max_consecutive: rule.max_consecutive,
     })
 }
 
-fn compile_custom(rule: &CustomRule) -> Result<CompiledCustom> {
+fn compile_custom(rule: &CustomRule, defaults: &RestartDefaultsConfig) -> Result<CompiledCustom> {
     Ok(CompiledCustom {
         expression: cel::compile(&rule.condition)?,
-        delay: rule.parsed_delay().context("invalid delay")?,
+        delay: rule
+            .parsed_delay_or(defaults.default_delay)
+            .context("invalid delay")?,
     })
 }
 

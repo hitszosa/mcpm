@@ -1,0 +1,7 @@
+version = 2
+
+[theme]
+console_dark = "default_dark"
+console_light = "default_light"
+tui_dark = "default_dark"
+tui_light = "default_light"

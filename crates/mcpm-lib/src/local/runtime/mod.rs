@@ -1,6 +1,6 @@
 //! Shared operation resources, with lazy cache access and explicit Mod-cache disabling.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 
@@ -16,9 +16,25 @@ pub struct RuntimeEnvironment {
 }
 
 impl RuntimeEnvironment {
-    /// Uses the global cache for every role without accessing the filesystem.
+    /// Uses the built-in global cache for every role without accessing the filesystem.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Uses a Host-configured default cache directory for every `ModsCacheSelection::Default` role.
+    pub fn with_default_cache_path(default_path: PathBuf) -> Self {
+        let global = Arc::new(RuntimeCache::with_default_path(
+            ModsCacheSelection::Default,
+            Some(default_path),
+        ));
+        Self {
+            cache: RuntimeCacheInfo {
+                mods: Some(global.clone()),
+                backup: global.clone(),
+                stash: global.clone(),
+                global,
+            },
+        }
     }
 
     /// Selects the Mod cache. `None` disables it without falling back to global.

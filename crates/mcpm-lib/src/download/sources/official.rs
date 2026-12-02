@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::download::{
@@ -17,6 +17,7 @@ use crate::download::{
         ForgePromotions, ForgeVersionEntry, MinecraftVersionEntry, MinecraftVersionList,
         NeoForgeVersionEntry,
     },
+    eula::EULA_URL,
 };
 
 pub(crate) const FORGE_MAVEN_ROOT: &str =
@@ -37,102 +38,207 @@ const NEOFORGE_MANIFEST: &str = "https://launcher-meta.modrinth.com/neo/v0/manif
 const FABRIC_LOADERS_ROOT: &str = "https://meta.fabricmc.net/v2/versions/loader";
 const FABRIC_INSTALLERS: &str = "https://meta.fabricmc.net/v2/versions/installer";
 
-/// Official upstream catalog protocol for all supported download targets.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct OfficialCatalog;
+/// Canonical upstream catalog and Maven root URLs (`[official]` in `backend/mirrors.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OfficialEndpoints {
+    pub mojang_manifest: String,
+    pub eula_url: String,
+    pub forge_maven: String,
+    pub forge_promotions: String,
+    pub neoforge_legacy_maven: String,
+    pub neoforge_modern_maven: String,
+    pub neoforge_manifest: String,
+    pub fabric_maven: String,
+    pub fabric_loaders: String,
+    pub fabric_installers: String,
+    pub authlib_latest: String,
+    pub authlib_artifact_root: String,
+}
 
-impl OfficialCatalog {
-    pub fn minecraft_versions_endpoint() -> Result<CatalogEndpoint<MinecraftVersionList>> {
+impl Default for OfficialEndpoints {
+    fn default() -> Self {
+        Self {
+            mojang_manifest: MOJANG_MANIFEST.to_owned(),
+            eula_url: EULA_URL.to_owned(),
+            forge_maven: FORGE_MAVEN_ROOT.to_owned(),
+            forge_promotions: FORGE_PROMOTIONS.to_owned(),
+            neoforge_legacy_maven: NEOFORGE_LEGACY_MAVEN_ROOT.to_owned(),
+            neoforge_modern_maven: NEOFORGE_MODERN_MAVEN_ROOT.to_owned(),
+            neoforge_manifest: NEOFORGE_MANIFEST.to_owned(),
+            fabric_maven: FABRIC_MAVEN_ROOT.to_owned(),
+            fabric_loaders: FABRIC_LOADERS_ROOT.to_owned(),
+            fabric_installers: FABRIC_INSTALLERS.to_owned(),
+            authlib_latest: AUTHLIB_LATEST.to_owned(),
+            authlib_artifact_root: AUTHLIB_ARTIFACT_ROOT.to_owned(),
+        }
+    }
+}
+
+impl OfficialEndpoints {
+    pub fn validate(&self) -> Result<()> {
+        for (name, raw) in [
+            ("mojang_manifest", &self.mojang_manifest),
+            ("eula_url", &self.eula_url),
+            ("forge_maven", &self.forge_maven),
+            ("forge_promotions", &self.forge_promotions),
+            ("neoforge_legacy_maven", &self.neoforge_legacy_maven),
+            ("neoforge_modern_maven", &self.neoforge_modern_maven),
+            ("neoforge_manifest", &self.neoforge_manifest),
+            ("fabric_maven", &self.fabric_maven),
+            ("fabric_loaders", &self.fabric_loaders),
+            ("fabric_installers", &self.fabric_installers),
+            ("authlib_latest", &self.authlib_latest),
+            ("authlib_artifact_root", &self.authlib_artifact_root),
+        ] {
+            crate::config::validate_http_url(raw, &format!("official.{name}"), false)?;
+        }
+        Ok(())
+    }
+
+    pub fn minecraft_versions_endpoint(&self) -> Result<CatalogEndpoint<MinecraftVersionList>> {
         Ok(CatalogEndpoint {
-            url: Url::parse(MOJANG_MANIFEST)?,
+            url: Url::parse(&self.mojang_manifest)?,
             decode: decode_minecraft_versions,
         })
     }
 
-    pub fn authlib_latest_endpoint() -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
+    pub fn authlib_latest_endpoint(&self) -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
         Ok(CatalogEndpoint {
-            url: Url::parse(AUTHLIB_LATEST)?,
+            url: Url::parse(&self.authlib_latest)?,
             decode: decode_authlib_build,
         })
     }
 
-    pub fn authlib_build_endpoint(build: u64) -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
+    pub fn authlib_build_endpoint(&self, build: u64) -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
+        let mut root = self.authlib_artifact_root.clone();
+        if !root.ends_with('/') {
+            root.push('/');
+        }
         Ok(CatalogEndpoint {
-            url: Url::parse(AUTHLIB_ARTIFACT_ROOT)?.join(&format!("{build}.json"))?,
+            url: Url::parse(&root)?.join(&format!("{build}.json"))?,
             decode: decode_authlib_build,
         })
     }
 
-    pub fn forge_versions_endpoint() -> Result<CatalogEndpoint<Vec<ForgeVersionEntry>>> {
+    pub fn forge_versions_endpoint(&self) -> Result<CatalogEndpoint<Vec<ForgeVersionEntry>>> {
         Ok(CatalogEndpoint {
-            url: append_path_segments(FORGE_MAVEN_ROOT, &["maven-metadata.xml"], "Forge metadata")?,
+            url: append_path_segments(&self.forge_maven, &["maven-metadata.xml"], "Forge metadata")?,
             decode: decode_forge_versions,
         })
     }
 
-    pub fn forge_promotions_endpoint() -> Result<CatalogEndpoint<ForgePromotions>> {
+    pub fn forge_promotions_endpoint(&self) -> Result<CatalogEndpoint<ForgePromotions>> {
         Ok(CatalogEndpoint {
-            url: Url::parse(FORGE_PROMOTIONS)?,
+            url: Url::parse(&self.forge_promotions)?,
             decode: decode_forge_promotions,
         })
     }
 
-    pub fn neoforge_versions_endpoint() -> Result<CatalogEndpoint<Vec<NeoForgeVersionEntry>>> {
+    pub fn neoforge_versions_endpoint(&self) -> Result<CatalogEndpoint<Vec<NeoForgeVersionEntry>>> {
         Ok(CatalogEndpoint {
-            url: Url::parse(NEOFORGE_MANIFEST)?,
+            url: Url::parse(&self.neoforge_manifest)?,
             decode: decode_neoforge_versions,
         })
     }
 
-    pub fn fabric_loaders_endpoint(mc: &str) -> Result<CatalogEndpoint<Vec<FabricLoaderEntry>>> {
+    pub fn fabric_loaders_endpoint(&self, mc: &str) -> Result<CatalogEndpoint<Vec<FabricLoaderEntry>>> {
         Ok(CatalogEndpoint {
-            url: append_path_segments(FABRIC_LOADERS_ROOT, &[mc], "Minecraft version")?,
+            url: append_path_segments(&self.fabric_loaders, &[mc], "Minecraft version")?,
             decode: decode_fabric_loaders,
         })
     }
 
-    pub fn fabric_installers_endpoint() -> Result<CatalogEndpoint<Vec<FabricInstallerEntry>>> {
+    pub fn fabric_installers_endpoint(&self) -> Result<CatalogEndpoint<Vec<FabricInstallerEntry>>> {
         Ok(CatalogEndpoint {
-            url: Url::parse(FABRIC_INSTALLERS)?,
+            url: Url::parse(&self.fabric_installers)?,
             decode: decode_fabric_installers,
         })
     }
 }
 
+/// Official upstream catalog protocol for all supported download targets.
+#[derive(Debug, Clone, Default)]
+pub struct OfficialCatalog {
+    endpoints: OfficialEndpoints,
+}
+
+impl OfficialCatalog {
+    pub fn new(endpoints: OfficialEndpoints) -> Self {
+        Self { endpoints }
+    }
+
+    pub fn endpoints(&self) -> &OfficialEndpoints {
+        &self.endpoints
+    }
+
+    pub fn minecraft_versions_endpoint() -> Result<CatalogEndpoint<MinecraftVersionList>> {
+        OfficialEndpoints::default().minecraft_versions_endpoint()
+    }
+
+    pub fn authlib_latest_endpoint() -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
+        OfficialEndpoints::default().authlib_latest_endpoint()
+    }
+
+    pub fn authlib_build_endpoint(build: u64) -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
+        OfficialEndpoints::default().authlib_build_endpoint(build)
+    }
+
+    pub fn forge_versions_endpoint() -> Result<CatalogEndpoint<Vec<ForgeVersionEntry>>> {
+        OfficialEndpoints::default().forge_versions_endpoint()
+    }
+
+    pub fn forge_promotions_endpoint() -> Result<CatalogEndpoint<ForgePromotions>> {
+        OfficialEndpoints::default().forge_promotions_endpoint()
+    }
+
+    pub fn neoforge_versions_endpoint() -> Result<CatalogEndpoint<Vec<NeoForgeVersionEntry>>> {
+        OfficialEndpoints::default().neoforge_versions_endpoint()
+    }
+
+    pub fn fabric_loaders_endpoint(mc: &str) -> Result<CatalogEndpoint<Vec<FabricLoaderEntry>>> {
+        OfficialEndpoints::default().fabric_loaders_endpoint(mc)
+    }
+
+    pub fn fabric_installers_endpoint() -> Result<CatalogEndpoint<Vec<FabricInstallerEntry>>> {
+        OfficialEndpoints::default().fabric_installers_endpoint()
+    }
+}
+
 impl Catalog for OfficialCatalog {
     fn minecraft_versions(&self) -> Result<Option<CatalogEndpoint<MinecraftVersionList>>> {
-        Ok(Some(Self::minecraft_versions_endpoint()?))
+        Ok(Some(self.endpoints.minecraft_versions_endpoint()?))
     }
 
     fn authlib_latest(&self) -> Result<Option<CatalogEndpoint<AuthlibBuildInfo>>> {
-        Ok(Some(Self::authlib_latest_endpoint()?))
+        Ok(Some(self.endpoints.authlib_latest_endpoint()?))
     }
 
     fn authlib_build(&self, build: u64) -> Result<Option<CatalogEndpoint<AuthlibBuildInfo>>> {
-        Ok(Some(Self::authlib_build_endpoint(build)?))
+        Ok(Some(self.endpoints.authlib_build_endpoint(build)?))
     }
 
     fn forge_versions(&self, _mc: &str) -> Result<Option<CatalogEndpoint<Vec<ForgeVersionEntry>>>> {
-        Ok(Some(Self::forge_versions_endpoint()?))
+        Ok(Some(self.endpoints.forge_versions_endpoint()?))
     }
 
     fn forge_promotions(&self) -> Result<Option<CatalogEndpoint<ForgePromotions>>> {
-        Ok(Some(Self::forge_promotions_endpoint()?))
+        Ok(Some(self.endpoints.forge_promotions_endpoint()?))
     }
 
     fn neoforge_versions(
         &self,
         _mc: &str,
     ) -> Result<Option<CatalogEndpoint<Vec<NeoForgeVersionEntry>>>> {
-        Ok(Some(Self::neoforge_versions_endpoint()?))
+        Ok(Some(self.endpoints.neoforge_versions_endpoint()?))
     }
 
     fn fabric_loaders(&self, mc: &str) -> Result<Option<CatalogEndpoint<Vec<FabricLoaderEntry>>>> {
-        Ok(Some(Self::fabric_loaders_endpoint(mc)?))
+        Ok(Some(self.endpoints.fabric_loaders_endpoint(mc)?))
     }
 
     fn fabric_installers(&self) -> Result<Option<CatalogEndpoint<Vec<FabricInstallerEntry>>>> {
-        Ok(Some(Self::fabric_installers_endpoint()?))
+        Ok(Some(self.endpoints.fabric_installers_endpoint()?))
     }
 }
 

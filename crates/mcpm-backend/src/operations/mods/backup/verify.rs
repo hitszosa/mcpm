@@ -17,11 +17,14 @@ impl Operation for Verify {
     type Input = VerifyInput;
     type Output = StreamingOutput<VerifyEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| crate::config::current().runtime.default_parallelism());
         Ok(blocking_stream(move |sender| {
             let mut failed = 0;
             for path in input.backups {
                 sender.checkpoint()?;
-                let result = backup::verify(&path, input.parallelism, |event| {
+                let result = backup::verify(&path, parallelism, |event| {
                     sender.send(VerifyEvent::Progress(event.into()))
                 })
                 .with_context(|| format!("failed to verify backup {path:?}"));
@@ -41,7 +44,9 @@ impl Operation for Verify {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct VerifyInput {
     pub backups: Vec<PathBuf>,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum VerifyEvent {

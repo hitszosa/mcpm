@@ -20,6 +20,7 @@ use super::{
 #[derive(Debug, Clone)]
 pub struct MinecraftDirectory {
     path: PathBuf,
+    default_libraries_url: Option<String>,
 }
 
 impl MinecraftDirectory {
@@ -33,7 +34,16 @@ impl MinecraftDirectory {
         {
             return Err(MinecraftDirectoryError::NotDirectory { path }.into());
         }
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            default_libraries_url: None,
+        })
+    }
+
+    /// Overrides the default Maven base URL used when library entries omit an explicit URL.
+    pub fn with_libraries_url(mut self, url: impl Into<String>) -> Self {
+        self.default_libraries_url = Some(url.into());
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -46,7 +56,15 @@ impl MinecraftDirectory {
     }
 
     pub fn libraries(&self) -> LibrariesDirectory {
-        LibrariesDirectory::new(self.path.join("libraries"))
+        self.libraries_at(self.path.join("libraries"))
+    }
+
+    pub(super) fn libraries_at(&self, path: PathBuf) -> LibrariesDirectory {
+        let dir = LibrariesDirectory::new(path);
+        match &self.default_libraries_url {
+            Some(url) => dir.with_default_url(url.clone()),
+            None => dir,
+        }
     }
 
     /// Checks selected resources using the caller's platform and feature rules.

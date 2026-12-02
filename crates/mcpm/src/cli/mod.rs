@@ -31,9 +31,11 @@ pub(crate) fn parse(program: Program, args: Vec<OsString>, color: ColorChoice) -
         let arg = command
             .get_arguments()
             .find(|arg| arg.get_id() == "log_level");
-        invocation.common.log_level = EnumValueParser::new()
-            .parse_ref(&command, arg, &value)
-            .unwrap_or_else(|error| error.exit());
+        invocation.common.log_level = Some(
+            EnumValueParser::new()
+                .parse_ref(&command, arg, &value)
+                .unwrap_or_else(|error| error.exit()),
+        );
     }
     invocation
 }
@@ -88,15 +90,9 @@ pub(crate) struct CommonArgs {
     /// Disable TUI interaction, formatting, colors, progress, and hints; otherwise each output stream follows its own TTY status.
     #[arg(long, global = true, help_heading = "Mode options")]
     pub(crate) raw: bool,
-    /// Diagnostic log level on stderr; falls back to MCPM_LOG_LEVEL when omitted.
-    #[arg(
-        long,
-        global = true,
-        value_enum,
-        default_value = "warn",
-        help_heading = "Global options"
-    )]
-    pub(crate) log_level: crate::logging::LogLevel,
+    /// Diagnostic log level on stderr; falls back to MCPM_LOG_LEVEL, then frontend/cli.toml.
+    #[arg(long, global = true, value_enum, help_heading = "Global options")]
+    pub(crate) log_level: Option<crate::logging::LogLevel>,
 }
 
 /// Remote log presentation, available to the server and tools roots.

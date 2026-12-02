@@ -18,6 +18,7 @@ pub(crate) fn argument_files(
     executable: &Path,
     directory: &Path,
     environment: &BTreeMap<OsString, OsString>,
+    timeout: Duration,
 ) -> Result<bool> {
     let mut argument_file = tempfile::NamedTempFile::new()?;
     writeln!(argument_file, "-version")?;
@@ -43,7 +44,7 @@ pub(crate) fn argument_files(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < Duration::from_secs(15) => {
+            Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(20))
             }
             result => {

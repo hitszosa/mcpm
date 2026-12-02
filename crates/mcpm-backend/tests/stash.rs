@@ -59,7 +59,7 @@ async fn create(remote: Option<&Session>, fixture: &Fixture, name: &str) -> Stas
         CreateInput {
             path: fixture.path(),
             name: name.into(),
-            parallelism: parallelism(),
+            parallelism: Some(parallelism()),
         },
     )
     .await
@@ -85,7 +85,7 @@ async fn local_and_session_batches_preserve_workspace_and_head_protection() {
             remote,
             StatusInput {
                 path: fixture.path(),
-                parallelism: parallelism(),
+                parallelism: Some(parallelism()),
             },
         )
         .await
@@ -164,7 +164,7 @@ async fn local_and_session_batches_preserve_workspace_and_head_protection() {
                 path: fixture.path(),
                 selector: Selector::Id(first.id),
                 force: false,
-                parallelism: parallelism(),
+                parallelism: Some(parallelism()),
             },
         )
         .await
@@ -291,7 +291,7 @@ async fn corrupt_head_and_lazy_manifests_do_not_hide_other_items_across_transpor
             VerifyInput {
                 path: fixture.path(),
                 selectors,
-                parallelism: parallelism(),
+                parallelism: Some(parallelism()),
             },
         )
         .await

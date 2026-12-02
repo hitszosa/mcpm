@@ -11,7 +11,7 @@ use std::{
 use thiserror::Error;
 
 use super::{
-    engine::{ExecutionRecord, ExitRecord, within_window},
+    engine::{ExecutionRecord, ExitRecord, ObservedCrashReport, within_window},
     model::{ExitKind, ExitMatcher, parse_duration},
 };
 
@@ -57,12 +57,8 @@ pub(super) struct CelContextInput<'a> {
     pub exit_code: i64,
     pub exit_signal: i64,
     pub stop_requested: bool,
-    pub crash_detected: bool,
-    pub crash_parsed: bool,
-    pub crash_type: Option<CrashReportType>,
-    pub crash_desc: &'a str,
-    pub crash_path: &'a str,
-    pub crash_error: &'a str,
+    pub primary_crash_report: Option<&'a ObservedCrashReport>,
+    pub crash_reports: &'a [ObservedCrashReport],
     pub uptime: Duration,
     pub attempt: u32,
     pub total_restarts: u32,
@@ -87,19 +83,37 @@ pub(super) fn build_context(input: &CelContextInput<'_>) -> Result<Context<'stat
     ]);
     context.add_variable_from_value("exit", exit_map);
 
-    let crash_type_str = match input.crash_type {
-        Some(CrashReportType::Watchdog) => "watchdog",
-        Some(CrashReportType::Others) => "others",
-        Some(CrashReportType::Unknown) => "unknown",
-        None => "none",
-    };
+    let reports_value: Vec<Value> = input
+        .crash_reports
+        .iter()
+        .map(|report| Value::from(crash_report_map(report)))
+        .collect();
+    let (crash_parsed, crash_type, crash_desc, crash_path, crash_error) =
+        match input.primary_crash_report {
+            None => (false, None, "", "", ""),
+            Some(report) => match &report.analysis {
+                Ok(analysis) => (
+                    true,
+                    Some(analysis.report_type),
+                    analysis.desc.as_deref().unwrap_or(""),
+                    report.path.as_str(),
+                    "",
+                ),
+                Err(error) => (false, None, "", report.path.as_str(), error.as_str()),
+            },
+        };
     let crash_map: HashMap<&'static str, Value> = HashMap::from([
-        ("detected", Value::from(input.crash_detected)),
-        ("parsed", Value::from(input.crash_parsed)),
-        ("type", Value::from(crash_type_str)),
-        ("desc", Value::from(input.crash_desc)),
-        ("path", Value::from(input.crash_path)),
-        ("error", Value::from(input.crash_error)),
+        ("detected", Value::from(!input.crash_reports.is_empty())),
+        (
+            "count",
+            Value::from(i64::try_from(input.crash_reports.len()).unwrap_or(i64::MAX)),
+        ),
+        ("reports", Value::from(reports_value)),
+        ("parsed", Value::from(crash_parsed)),
+        ("type", Value::from(crash_type_str(crash_type))),
+        ("desc", Value::from(crash_desc)),
+        ("path", Value::from(crash_path)),
+        ("error", Value::from(crash_error)),
     ]);
     context.add_variable_from_value("crash", crash_map);
 
@@ -242,6 +256,37 @@ fn shared_env() -> Arc<Env> {
         env.set_options(RuntimeOptions::default().with_max_iterations(MAX_CEL_ITERATIONS));
         Arc::new(env)
     }))
+}
+
+fn crash_type_str(crash_type: Option<CrashReportType>) -> &'static str {
+    match crash_type {
+        Some(CrashReportType::Watchdog) => "watchdog",
+        Some(CrashReportType::Others) => "others",
+        Some(CrashReportType::Unknown) => "unknown",
+        None => "none",
+    }
+}
+
+fn crash_report_map(report: &ObservedCrashReport) -> HashMap<&'static str, Value> {
+    match &report.analysis {
+        Ok(analysis) => HashMap::from([
+            ("parsed", Value::from(true)),
+            (
+                "type",
+                Value::from(crash_type_str(Some(analysis.report_type))),
+            ),
+            ("desc", Value::from(analysis.desc.as_deref().unwrap_or(""))),
+            ("path", Value::from(report.path.as_str())),
+            ("error", Value::from("")),
+        ]),
+        Err(error) => HashMap::from([
+            ("parsed", Value::from(false)),
+            ("type", Value::from("none")),
+            ("desc", Value::from("")),
+            ("path", Value::from(report.path.as_str())),
+            ("error", Value::from(error.as_str())),
+        ]),
+    }
 }
 
 fn parse_optional_window(

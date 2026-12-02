@@ -1,19 +1,38 @@
 //! Bounded live command results; subscriber cursors report loss without blocking execution.
 
-use crate::operations::server::shim::CommandEvent;
+use crate::{
+    config::{DEFAULT_EVENTS_MAX_BYTES as MAX_BYTES, DEFAULT_EVENTS_MAX_ITEMS as MAX_ITEMS},
+    operations::server::shim::CommandEvent,
+};
 use std::{collections::VecDeque, sync::Arc};
 
-const MAX_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
-const MAX_ITEMS: usize = 128;
-
-#[derive(Default)]
 pub(super) struct Events {
     items: VecDeque<(Arc<CommandEvent>, usize)>,
     bytes: usize,
+    max_bytes: usize,
+    max_items: usize,
     pub next: u64,
     pub closed: bool,
 }
+
+impl Default for Events {
+    fn default() -> Self {
+        Self::with_limits(MAX_BYTES, MAX_ITEMS)
+    }
+}
+
 impl Events {
+    pub fn with_limits(max_bytes: usize, max_items: usize) -> Self {
+        Self {
+            items: VecDeque::new(),
+            bytes: 0,
+            max_bytes: max_bytes.max(1024),
+            max_items: max_items.max(1),
+            next: 0,
+            closed: false,
+        }
+    }
+
     pub fn push(&mut self, event: CommandEvent) {
         let bytes = match &event {
             CommandEvent::Completed {
@@ -33,7 +52,9 @@ impl Events {
         self.items.push_back((Arc::new(event), bytes));
         self.next += 1;
         self.bytes += bytes;
-        while self.items.len() > MAX_ITEMS || self.bytes > MAX_BYTES && self.items.len() > 1 {
+        while self.items.len() > self.max_items
+            || self.bytes > self.max_bytes && self.items.len() > 1
+        {
             self.bytes -= self.items.pop_front().expect("nonempty event buffer").1;
         }
     }

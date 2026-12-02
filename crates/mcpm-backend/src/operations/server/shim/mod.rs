@@ -6,7 +6,7 @@ use mcpm_exec::{
     operation::{Operation, StreamingOutput},
 };
 use mcpm_lib::{
-    download::{self, DownloadConfig, sources},
+    download::{self, sources},
     local::mc::server::{
         authlib_injector,
         launch::{self, JavaExecutableNotFound},
@@ -14,7 +14,10 @@ use mcpm_lib::{
 };
 
 mod model;
-use crate::server::shim::{self, Request};
+use crate::{
+    config::DownloadOverrides,
+    server::shim::{self, Request},
+};
 pub use model::*;
 
 pub struct Prepare;
@@ -23,6 +26,7 @@ impl Operation for Prepare {
     type Input = PrepareInput;
     type Output = StreamingOutput<PrepareEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(StreamingOutput::new(move |sender| async move {
             let server = std::fs::canonicalize(&input.server)?;
             crate::workspace::require_current(&server)?;
@@ -86,11 +90,13 @@ impl Operation for Prepare {
                 updates.send_replace(Some((message, bytes)));
                 Ok(())
             };
-            let prepare = launch::prepare_launch_with_progress(
+            let download_config = backend_config.download_config(&DownloadOverrides::default())?;
+            let prepare = launch::prepare_launch_with_defaults(
                 &server,
                 &input.overrides,
                 input.auth_jar_policy,
-                || sources::downloader(&DownloadConfig::default()),
+                &backend_config.server.java,
+                || sources::downloader(&download_config),
                 &observe,
             );
             tokio::pin!(prepare);
@@ -172,8 +178,9 @@ impl Operation for SubscribeStatus {
     type Input = StatusInput;
     type Output = StreamingOutput<Snapshot>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let shim_config = crate::config::current().shim;
         Ok(StreamingOutput::new(move |sender| async move {
-            shim::subscribe_status(input, sender).await
+            shim::subscribe_status(input, shim_config, sender).await
         }))
     }
 }
@@ -190,8 +197,9 @@ impl Operation for SubscribeLogs {
     type Input = LogsInput;
     type Output = StreamingOutput<LogBatch>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let shim_config = crate::config::current().shim;
         Ok(StreamingOutput::new(move |sender| async move {
-            shim::subscribe_logs(input, sender).await
+            shim::subscribe_logs(input, shim_config, sender).await
         }))
     }
 }
@@ -201,8 +209,9 @@ impl Operation for SubscribeCommands {
     type Input = CommandsInput;
     type Output = StreamingOutput<CommandEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let shim_config = crate::config::current().shim;
         Ok(StreamingOutput::new(move |sender| async move {
-            shim::subscribe_commands(input, sender).await
+            shim::subscribe_commands(input, shim_config, sender).await
         }))
     }
 }

@@ -1,5 +1,6 @@
 //! Minecraft installations, mod metadata, dependencies, and remote mod sources.
 
+pub mod config;
 pub mod download;
 pub mod local;
 pub mod secret;

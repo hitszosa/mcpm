@@ -22,8 +22,15 @@ impl Operation for Init {
     type Input = CacheInput;
     type Output = InitOutput;
     async fn run(input: CacheInput) -> Result<InitOutput> {
+        let backend_config = crate::config::current();
         tokio::task::spawn_blocking(move || {
-            let selection = check_protection(input.selection, true, &[], input.no_protect_stash)?;
+            let selection = protection::check_protection_with_config(
+                &backend_config,
+                input.selection,
+                true,
+                &[],
+                input.no_protect_stash,
+            )?;
             let cache = ModsCacheDir::initialize(selection.path()?)?;
             Ok(InitOutput {
                 directory: cache.path().into(),
@@ -41,8 +48,9 @@ impl Operation for List {
     type Input = CacheInput;
     type Output = ListOutput;
     async fn run(input: CacheInput) -> Result<ListOutput> {
+        let backend_config = crate::config::current();
         tokio::task::spawn_blocking(move || {
-            let cache = protection::open(input, false, &[])?;
+            let cache = protection::open_with_config(&backend_config, input, false, &[])?;
             Ok(ListOutput {
                 directory: cache.path().into(),
                 entries: cache
@@ -67,9 +75,10 @@ impl Operation for Info {
     type Input = InfoInput;
     type Output = StreamingOutput<Entry>;
     async fn run(input: InfoInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         // Fail cache opening/selection before the caller publishes query headers.
         let (cache, ids) = tokio::task::spawn_blocking(move || {
-            let cache = protection::open(input.cache, false, &[])?;
+            let cache = protection::open_with_config(&backend_config, input.cache, false, &[])?;
             let ids = input.selection.resolve(&cache)?;
             Ok::<_, anyhow::Error>((cache, ids))
         })
@@ -91,12 +100,17 @@ impl Operation for Import {
     type Input = ImportInput;
     type Output = StreamingOutput<ImportReceipt>;
     async fn run(input: ImportInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(stream::blocking_stream(move |sender| {
-            let cache = protection::open(input.cache, true, &[])?;
+            let cache = protection::open_with_config(&backend_config, input.cache, true, &[])?;
+            let mode = input
+                .mode
+                .map(Into::into)
+                .unwrap_or(backend_config.cache.transfer.cache_import);
             for path in input.paths {
                 sender.checkpoint()?;
                 let outcome = cache
-                    .import_with_outcome(&path, input.mode.into())
+                    .import_with_outcome(&path, mode)
                     .with_context(|| format!("failed to import {path:?}"))?;
                 sender.send(ImportReceipt {
                     id: outcome.key,
@@ -117,12 +131,22 @@ impl Operation for Export {
     type Input = ExportInput;
     type Output = StreamingOutput<ExportReceipt>;
     async fn run(input: ExportInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(stream::blocking_stream(move |sender| {
-            let cache = protection::open(input.cache, false, &input.destinations)?;
+            let cache = protection::open_with_config(
+                &backend_config,
+                input.cache,
+                false,
+                &input.destinations,
+            )?;
+            let mode = input
+                .mode
+                .map(Into::into)
+                .unwrap_or(backend_config.cache.transfer.cache_export);
             for destination in input.destinations {
                 sender.checkpoint()?;
                 let method = cache
-                    .export_file(&input.id, &destination, input.mode.into())
+                    .export_file(&input.id, &destination, mode)
                     .with_context(|| format!("failed to export {} to {destination:?}", input.id))?;
                 sender.send(ExportReceipt {
                     id: input.id,
@@ -142,15 +166,18 @@ impl Operation for Remove {
     type Input = RemoveInput;
     type Output = StreamingOutput<RemovalReceipt>;
     async fn run(input: RemoveInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(stream::blocking_stream(move |sender| {
-            let selection = check_protection(
+            let selection = protection::check_protection_with_config(
+                &backend_config,
                 input.cache.selection,
                 true,
                 &[],
                 input.cache.no_protect_stash,
             )?;
             let cache = match input.directory {
-                Some(path) => protection::open(
+                Some(path) => protection::open_with_config(
+                    &backend_config,
                     CacheInput {
                         selection: mcpm_lib::local::cache::mods::ModsCacheSelection::Directory {
                             path,
@@ -181,7 +208,10 @@ impl Operation for RebuildIndex {
     type Input = CacheInput;
     type Output = usize;
     async fn run(input: CacheInput) -> Result<usize> {
-        tokio::task::spawn_blocking(move || protection::open(input, true, &[])?.rebuild_index())
-            .await?
+        let backend_config = crate::config::current();
+        tokio::task::spawn_blocking(move || {
+            protection::open_with_config(&backend_config, input, true, &[])?.rebuild_index()
+        })
+        .await?
     }
 }

@@ -9,9 +9,7 @@ use mcpm_exec::{error::PortableError, service::Executor};
 use mcpm_lib::source::{FileSummary, SummaryRequirements};
 
 use super::scan_output::ScanOutput;
-use crate::{
-    commands::execution::default_parallelism, display::digest::Presentation, progress::Progress,
-};
+use crate::{display::digest::Presentation, progress::Progress};
 
 #[derive(Debug, Args)]
 pub(in crate::commands) struct Options {
@@ -19,8 +17,8 @@ pub(in crate::commands) struct Options {
     #[arg(long)]
     murmur2: bool,
     /// Maximum concurrent unique files, including selection indexing; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT", default_value_t = default_parallelism())]
-    parallelism: NonZeroUsize,
+    #[arg(long, value_name = "COUNT")]
+    parallelism: Option<NonZeroUsize>,
     /// Print the Raw TSV column names before the first result.
     #[arg(long)]
     headers: bool,
@@ -37,7 +35,7 @@ pub(in crate::commands) async fn run(
             requirements: SummaryRequirements {
                 murmur2: options.murmur2,
             },
-            parallelism: options.parallelism.get(),
+            parallelism: options.parallelism.map(NonZeroUsize::get),
         })
         .await?;
     let mut display = Presentation::new(io::stdout().lock(), options.murmur2, options.headers);

@@ -12,8 +12,9 @@ use url::Url;
 
 use super::{
     Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, SearchPage,
-    SearchQuery, SearchSort, Source, SourceId,
+    SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
 };
+use crate::config::DEFAULT_USER_AGENT;
 
 mod api;
 mod catalog;
@@ -23,7 +24,7 @@ mod metadata;
 
 /// A configured CurseForge API endpoint and its source identity.
 /// # Implementations
-/// - [`Self::new`], [`Self::with_endpoint`]: configured HTTP source construction.
+/// - [`Self::new`], [`Self::from_config`], [`Self::with_endpoint`]: configured HTTP source construction.
 /// - [`Self::fetch_game_versions`]: version catalog in `catalog`.
 /// - [`Self::list_project_files`], [`Self::fetch_project_file`]: file lookup in `files`.
 /// - [`Self::identify_summary_file`]: digest identification in `identify`.
@@ -35,6 +36,7 @@ pub struct CurseForgeSource {
     client: Client,
     base_url: Url,
     api_key: Option<HeaderValue>,
+    user_agent: String,
 }
 
 impl std::fmt::Debug for CurseForgeSource {
@@ -44,6 +46,7 @@ impl std::fmt::Debug for CurseForgeSource {
             .field("client", &self.client)
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("user_agent", &self.user_agent)
             .finish()
     }
 }
@@ -57,13 +60,32 @@ impl CurseForgeSource {
 
     /// Uses the official API with the supplied key.
     pub fn new(id: SourceId, api_key: &str) -> Result<Self> {
-        Self::with_endpoint(
+        Self::from_config(id, &SourcesHttpConfig::default(), Some(api_key))
+    }
+
+    /// Builds a CurseForge source from Host outbound HTTP configuration and optional request key.
+    pub fn from_config(
+        id: SourceId,
+        config: &SourcesHttpConfig,
+        api_key: Option<&str>,
+    ) -> Result<Self> {
+        config.validate()?;
+        let client = Client::builder()
+            .timeout(config.curseforge_timeout())
+            .build()
+            .context("failed to build CurseForge HTTP client")?;
+        let raw_url = if api_key.is_some() {
+            &config.curseforge.endpoint
+        } else {
+            &config.curseforge.proxy_endpoint
+        };
+        Self::build_with_options(
             id,
-            Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .build()?,
-            Url::parse("https://api.curseforge.com/v1/")?,
-            Some(api_key),
+            client,
+            Url::parse(raw_url)?,
+            api_key,
+            config.curseforge.proxy_redirect_workaround,
+            config.effective_user_agent().to_owned(),
         )
     }
 
@@ -73,8 +95,26 @@ impl CurseForgeSource {
     pub fn with_endpoint(
         id: SourceId,
         client: Client,
+        base_url: Url,
+        api_key: Option<&str>,
+    ) -> Result<Self> {
+        Self::build_with_options(
+            id,
+            client,
+            base_url,
+            api_key,
+            true,
+            DEFAULT_USER_AGENT.to_owned(),
+        )
+    }
+
+    fn build_with_options(
+        id: SourceId,
+        client: Client,
         mut base_url: Url,
         api_key: Option<&str>,
+        proxy_redirect_workaround: bool,
+        user_agent: String,
     ) -> Result<Self> {
         ensure!(
             matches!(base_url.scheme(), "http" | "https") && base_url.host_str().is_some(),
@@ -89,7 +129,10 @@ impl CurseForgeSource {
         }
         // Curse.tools redirects the /v1/cf/ alias with HTTP 302, which turns
         // POST fingerprint requests into GET. Use its canonical API root.
-        if base_url.host_str() == Some("api.curse.tools") && base_url.path() == "/v1/cf/" {
+        if proxy_redirect_workaround
+            && base_url.host_str() == Some("api.curse.tools")
+            && base_url.path() == "/v1/cf/"
+        {
             base_url.set_path("/v1/");
         }
         let api_key = api_key
@@ -105,6 +148,7 @@ impl CurseForgeSource {
             client,
             base_url,
             api_key,
+            user_agent,
         })
     }
 
@@ -120,10 +164,7 @@ impl CurseForgeSource {
         let mut request = self
             .client
             .request(method, self.base_url.join(path)?)
-            .header(
-                USER_AGENT,
-                concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION")),
-            );
+            .header(USER_AGENT, self.user_agent.as_str());
         if let Some(key) = &self.api_key {
             request = request.header("x-api-key", key.clone());
         }

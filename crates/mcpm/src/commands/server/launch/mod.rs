@@ -309,9 +309,9 @@ struct AuthArgs {
 #[derive(Debug, Args)]
 #[command(next_help_heading = "Launch Panel options")]
 struct ExecutionArgs {
-    /// Command transport for this immutable Java instance.
-    #[arg(short = 'c', long, value_enum, default_value = "auto")]
-    communication: Communication,
+    /// Command transport for this immutable Java instance (defaults to Host backend/server.toml).
+    #[arg(short = 'c', long, value_enum)]
+    communication: Option<Communication>,
     /// Return once the shim owns Java, without attaching.
     #[arg(short = 'D', long)]
     detach: bool,
@@ -351,8 +351,8 @@ struct AttachmentArgs {
     #[arg(long)]
     no_ui: bool,
     /// Initial inline input height, adjustable while attached.
-    #[arg(long, default_value_t = super::attach::DEFAULT_INPUT_HEIGHT, value_parser = clap::value_parser!(u16).range(3..), help = format!("Initial inline input height; {}+Up/Down adjusts it while attached", crate::display::server::attach::modifier_name()))]
-    input_height: u16,
+    #[arg(long, value_parser = clap::value_parser!(u16).range(3..), help = format!("Initial inline input height; {}+Up/Down adjusts it while attached", crate::display::server::attach::modifier_name()))]
+    input_height: Option<u16>,
 }
 
 /// CLI spellings adapt to the backend policy; parsing never implements file lifecycle rules.
@@ -422,7 +422,7 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             plan: prepared.plan,
             restart: prepared.restart,
             argument_port: prepared.argument_port,
-            communication: args.execution.communication.into(),
+            communication: args.execution.communication.map(Into::into),
             launch_request_id: uuid::Uuid::new_v4().to_string(),
         }).await?;
         if args.execution.detach {
@@ -444,7 +444,11 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             println!("{}", launched.reference.run_id);
             return Ok(CommandOutcome::Completed);
         }
-        super::attach::flow(executor, launched.reference, Some(launched.initial_cursor), None, args.attachment.no_ui, args.attachment.input_height).await
+        let input_height = args
+            .attachment
+            .input_height
+            .unwrap_or(crate::config::get().server.attach.input_height);
+        super::attach::flow(executor, launched.reference, Some(launched.initial_cursor), None, args.attachment.no_ui, input_height).await
     })
 }
 

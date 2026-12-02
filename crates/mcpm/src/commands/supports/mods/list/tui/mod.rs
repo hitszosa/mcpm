@@ -44,7 +44,7 @@ pub(super) fn run(
     columns: &[Column],
     options: RowOptions<'_>,
     source_loaders: &[String],
-    identify_parallelism: usize,
+    identify_parallelism: Option<usize>,
     filter: Filter,
     summary: Summary<'_>,
 ) -> Result<()> {
@@ -56,7 +56,7 @@ pub(super) fn run(
         nodes = browser.nodes.len(),
         visible = browser.matches.len(),
         local_files = summary.location.is_local(),
-        identify_parallelism,
+        ?identify_parallelism,
         "Initialized mod list browser"
     );
     let updates = identify::start(
@@ -129,7 +129,8 @@ pub(super) fn run(
             summary.location.executor,
             &mcpm_backend::operations::mods::source::Configuration::from(
                 reference.project.source.0.clone(),
-            ),
+            )
+            .with_default_curseforge_key(crate::config::get().sources.curseforge_api_key()),
             &reference,
             source_loaders,
         );

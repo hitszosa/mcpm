@@ -172,7 +172,7 @@ pub(super) async fn wait_until(
     let deadline = timeout.map(|limit| tokio::time::Instant::now() + limit);
     let status_input = StatusInput {
         reference: reference.clone(),
-        interval_ms: StatusInput::DEFAULT_INTERVAL_MS,
+        interval_ms: None,
     };
     let heartbeat_timeout = status_input.timeout();
     let ctrl_c = tokio::signal::ctrl_c();

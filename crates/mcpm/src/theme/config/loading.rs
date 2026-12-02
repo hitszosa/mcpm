@@ -142,11 +142,21 @@ pub(super) fn styles(documents: &mut BTreeMap<String, Value>, directory: &Path) 
 
 /// A skipped style must not turn its saved selection into a startup failure.
 pub(super) fn repair_selections(documents: &mut BTreeMap<String, Value>) {
+    let has_theme_table = documents
+        .get("theme.toml")
+        .and_then(|doc| doc.get("theme"))
+        .is_some_and(Value::is_table);
+    if !has_theme_table {
+        return;
+    }
     for (field, fallback, kind) in super::default_selections() {
-        let id = documents["settings.toml"]["settings"][field]
-            .as_str()
-            .unwrap_or("")
-            .to_owned();
+        let Some(id) = documents["theme.toml"]["theme"]
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
         let compatible = documents
             .values()
             .filter_map(|doc| doc.get("style"))
@@ -158,8 +168,13 @@ pub(super) fn repair_selections(documents: &mut BTreeMap<String, Value>) {
             });
         if !compatible {
             tracing::warn!(style = %id, "selected style unavailable; using bundled default");
-            documents.get_mut("settings.toml").unwrap()["settings"][field] =
-                Value::String(fallback);
+            if let Some(theme) = documents
+                .get_mut("theme.toml")
+                .and_then(|doc| doc.get_mut("theme"))
+                .and_then(Value::as_table_mut)
+            {
+                theme.insert(field.into(), Value::String(fallback));
+            }
         }
     }
 }

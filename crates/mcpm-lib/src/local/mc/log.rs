@@ -1,15 +1,16 @@
-//! Minecraft server log header parsing, ANSI/carriage-return normalization, and startup status
-//! recognition shared across frontend and backend.
+//! Minecraft server log header parsing, ANSI/carriage-return normalization, and unified
+//! incremental scanning for lifecycle events and crash report notices.
 
 use std::{borrow::Cow, ops::Range};
 
 const MAX_TIMESTAMP_BYTES: usize = 64;
-const MAX_STATUS_LINE_BYTES: usize = 1024;
+const MAX_SCAN_LINE_BYTES: usize = 4096;
 const GENERATING_CHUNKS_PREFIX: &str = "Preparing spawn area: ";
 const DONE_PREFIX: &str = "Done (";
 const DONE_SUFFIX: &str = r#"s)! For help, type "help""#;
 const DONE_LEGACY_OR_QUESTION: &str = r#" or "?""#;
 const STOPPING_BODY: &str = "Stopping server";
+const CRASH_REPORT_MARKER: &str = "This crash report has been saved to:";
 
 /// Recognized severity level from a Minecraft server log header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,19 +71,31 @@ pub enum ServerStatusEvent {
     Stopping,
 }
 
-/// Bounded incremental scanner that extracts [`ServerStatusEvent`] from raw console byte chunks.
+/// Lifecycle and crash-report signals recognized from one fed console byte chunk.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ConsoleLogEvents {
+    /// Highest-priority lifecycle event observed in this chunk
+    /// (`Stopping` > `Done` > `GeneratingChunks`).
+    pub status: Option<ServerStatusEvent>,
+    /// Raw crash report paths emitted in this chunk, in arrival order.
+    pub crash_reports: Vec<String>,
+}
+
+/// Bounded single-pass incremental scanner that extracts [`ServerStatusEvent`] and crash report
+/// notices from raw Minecraft server console byte chunks.
 ///
-/// Once [`ServerStatusEvent::Done`] is observed, subsequent chunk-generation lines are ignored
-/// while scanning continues for [`ServerStatusEvent::Stopping`], which permanently latches scanning.
+/// Once [`ServerStatusEvent::Done`] is observed, chunk-generation lines are ignored; once
+/// [`ServerStatusEvent::Stopping`] is observed (or marked from a sibling stream), status scanning
+/// stops while crash-report notice scanning continues until EOF.
 #[derive(Debug, Default)]
-pub struct ServerStatusScanner {
+pub struct ConsoleLogScanner {
     line: Vec<u8>,
     overflow: bool,
     done: bool,
     stopping: bool,
 }
 
-impl ServerStatusScanner {
+impl ConsoleLogScanner {
     pub fn is_done(&self) -> bool {
         self.done
     }
@@ -91,45 +104,27 @@ impl ServerStatusScanner {
         self.stopping
     }
 
-    /// Feeds raw bytes from stdout or stderr and returns the highest-priority status event
-    /// observed in this chunk (`Stopping` > `Done` > `GeneratingChunks`).
-    pub fn feed(&mut self, chunk: &[u8]) -> Option<ServerStatusEvent> {
-        if self.stopping || chunk.is_empty() {
-            return None;
-        }
-        let mut latest = None;
+    /// Marks `Stopping` as already observed (e.g. on a sibling stream) so status scanning stops
+    /// while crash-report notice scanning continues.
+    pub fn mark_stopping(&mut self) {
+        self.stopping = true;
+    }
+
+    /// Feeds raw bytes from stdout or stderr and returns recognized status and crash-report events.
+    pub fn feed(&mut self, chunk: &[u8]) -> ConsoleLogEvents {
+        let mut events = ConsoleLogEvents::default();
         for segment in chunk.split_inclusive(|&byte| byte == b'\n') {
             if let Some(body) = segment.strip_suffix(b"\n") {
-                if !self.overflow && self.line.len() + body.len() <= MAX_STATUS_LINE_BYTES {
+                if !self.overflow && self.line.len() + body.len() <= MAX_SCAN_LINE_BYTES {
                     self.line.extend_from_slice(body);
-                    let text = String::from_utf8_lossy(&self.line);
-                    if let Some(event) = parse_server_status(&text) {
-                        match event {
-                            ServerStatusEvent::Stopping => {
-                                self.stopping = true;
-                                latest = Some(ServerStatusEvent::Stopping);
-                                self.line.clear();
-                                self.overflow = false;
-                                break;
-                            }
-                            ServerStatusEvent::Done => {
-                                if !self.done {
-                                    self.done = true;
-                                    latest = Some(ServerStatusEvent::Done);
-                                }
-                            }
-                            ServerStatusEvent::GeneratingChunks(_) => {
-                                if !self.done && latest != Some(ServerStatusEvent::Done) {
-                                    latest = Some(event);
-                                }
-                            }
-                        }
-                    }
+                    let raw = std::mem::take(&mut self.line);
+                    self.scan_line(&raw, &mut events);
+                    self.line = raw;
                 }
                 self.line.clear();
                 self.overflow = false;
             } else if !self.overflow {
-                if self.line.len() + segment.len() <= MAX_STATUS_LINE_BYTES {
+                if self.line.len() + segment.len() <= MAX_SCAN_LINE_BYTES {
                     self.line.extend_from_slice(segment);
                 } else {
                     self.line.clear();
@@ -137,7 +132,63 @@ impl ServerStatusScanner {
                 }
             }
         }
-        latest
+        events
+    }
+
+    /// Flushes any trailing unterminated line buffered at EOF.
+    pub fn finish(&mut self) -> ConsoleLogEvents {
+        let mut events = ConsoleLogEvents::default();
+        if !self.overflow && !self.line.is_empty() {
+            let raw = std::mem::take(&mut self.line);
+            self.scan_line(&raw, &mut events);
+            self.line = raw;
+        }
+        self.line.clear();
+        self.overflow = false;
+        events
+    }
+
+    fn scan_line(&mut self, raw: &[u8], events: &mut ConsoleLogEvents) {
+        if self.stopping {
+            if !contains_bytes(raw, CRASH_REPORT_MARKER.as_bytes()) {
+                return;
+            }
+        } else if self.done
+            && !contains_bytes(raw, STOPPING_BODY.as_bytes())
+            && !contains_bytes(raw, CRASH_REPORT_MARKER.as_bytes())
+        {
+            return;
+        }
+        let text = String::from_utf8_lossy(raw);
+        let clean = clean_console_line(&text);
+        let Some(header) = parse_header(&clean) else {
+            return;
+        };
+        if let Some(path) = parse_crash_report_header(&header) {
+            events.crash_reports.push(path.to_owned());
+            return;
+        }
+        if !self.stopping
+            && let Some(event) = parse_server_status_header(&header)
+        {
+            match event {
+                ServerStatusEvent::Stopping => {
+                    self.stopping = true;
+                    events.status = Some(ServerStatusEvent::Stopping);
+                }
+                ServerStatusEvent::Done => {
+                    if !self.done {
+                        self.done = true;
+                        events.status = Some(ServerStatusEvent::Done);
+                    }
+                }
+                ServerStatusEvent::GeneratingChunks(_) => {
+                    if !self.done {
+                        events.status = Some(event);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -172,6 +223,10 @@ pub fn clean_console_line(line: &str) -> Cow<'_, str> {
 pub fn parse_server_status(line: &str) -> Option<ServerStatusEvent> {
     let clean = clean_console_line(line);
     let header = parse_header(&clean)?;
+    parse_server_status_header(&header)
+}
+
+fn parse_server_status_header(header: &LogHeader<'_>) -> Option<ServerStatusEvent> {
     if header.level != LogLevel::Info {
         return None;
     }
@@ -186,6 +241,18 @@ pub fn parse_server_status(line: &str) -> Option<ServerStatusEvent> {
         return Some(ServerStatusEvent::Done);
     }
     None
+}
+
+fn parse_crash_report_header<'a>(header: &LogHeader<'a>) -> Option<&'a str> {
+    if !header.level.is_error_or_fatal() {
+        return None;
+    }
+    let path = header.body.strip_prefix(CRASH_REPORT_MARKER)?.trim();
+    (!path.is_empty()).then_some(path)
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 /// Strips ANSI CSI, OSC, and ESC terminal escape sequences, avoiding allocation when none exist.
@@ -784,47 +851,65 @@ mod tests {
     }
 
     #[test]
-    fn status_scanner_handles_split_chunks_multidim_reset_and_latches_on_stopping() {
-        let mut scanner = ServerStatusScanner::default();
-        assert_eq!(scanner.feed(b"[23:29:44 INFO]: Preparing "), None);
+    fn console_scanner_tracks_status_and_crash_reports_across_chunks_and_stopping() {
+        let mut scanner = ConsoleLogScanner::default();
+        assert_eq!(scanner.feed(b"[23:29:44 INFO]: Preparing ").status, None);
         assert_eq!(
-            scanner.feed(b"spawn area: 53%\n"),
+            scanner.feed(b"spawn area: 53%\n").status,
             Some(ServerStatusEvent::GeneratingChunks(53))
         );
         // Multi-dimension Paper servers reset progress for Nether/End.
         assert_eq!(
-            scanner.feed(b"> \r  \r[23:29:44 INFO]: Preparing spawn area: 2%\n"),
+            scanner
+                .feed(b"> \r  \r[23:29:44 INFO]: Preparing spawn area: 2%\n")
+                .status,
             Some(ServerStatusEvent::GeneratingChunks(2))
         );
         // Overlong line is discarded cleanly without breaking the following status line.
-        let mut noisy = vec![b'x'; MAX_STATUS_LINE_BYTES + 128];
+        let mut noisy = vec![b'x'; MAX_SCAN_LINE_BYTES + 128];
         noisy.push(b'\n');
-        assert_eq!(scanner.feed(&noisy), None);
+        assert_eq!(scanner.feed(&noisy), ConsoleLogEvents::default());
 
         // Done wins over an earlier progress line in the same chunk; later progress lines are ignored.
-        assert_eq!(
-            scanner.feed(
-                b"[23:30:00 INFO]: Preparing spawn area: 100%\n\
-                  > \r  \r[23:30:01 INFO]: Done (6.366s)! For help, type \"help\"\n"
-            ),
-            Some(ServerStatusEvent::Done)
+        let done_events = scanner.feed(
+            b"[23:30:00 INFO]: Preparing spawn area: 100%\n\
+              > \r  \r[23:30:01 INFO]: Done (6.366s)! For help, type \"help\"\n",
         );
+        assert_eq!(done_events.status, Some(ServerStatusEvent::Done));
+        assert!(done_events.crash_reports.is_empty());
         assert!(scanner.is_done());
         assert!(!scanner.is_stopping());
         assert_eq!(
             scanner.feed(b"[23:31:00 INFO]: Preparing spawn area: 10%\n"),
-            None
+            ConsoleLogEvents::default()
         );
 
-        // Scanner continues after Done to recognize Stopping server, then latches permanently.
+        // Split crash-report line with JLine + ANSI + trailing Stopping server + forged chat lines,
+        // plus a second crash report emitted AFTER Stopping server (and flushed at EOF without LF).
+        let part1 = scanner.feed(
+            b"\x1b[m> \r  \r\x1b[31m[14:20:48] [Server Watchdog/ERROR] [minecraft/ServerWatchdog]: This crash report has been ",
+        );
+        assert_eq!(part1, ConsoleLogEvents::default());
+        let part2 = scanner.feed(
+            b"saved to: /srv/mc/./crash-reports/crash-1.txt\x1b[m\n\
+              [14:20:48] [Server thread/INFO]: <Steve> This crash report has been saved to: fake.txt\n\
+              [14:20:48] [Server thread/ERROR]: Failed for Steve: This crash report has been saved to: fake2.txt\n\
+              > \r  \r[14:20:49 INFO]: Stopping server\n\
+              [14:20:50] [Server thread/INFO]: Stopping server\n\
+              2013-10-15 16:20:00 [SEVERE] This crash report has been saved to: crash-reports/crash-2.txt",
+        );
+        assert_eq!(part2.status, Some(ServerStatusEvent::Stopping));
         assert_eq!(
-            scanner.feed(b"> \r  \r[23:31:18 INFO]: Stopping server\n"),
-            Some(ServerStatusEvent::Stopping)
+            part2.crash_reports,
+            vec!["/srv/mc/./crash-reports/crash-1.txt"]
         );
         assert!(scanner.is_stopping());
         assert_eq!(
-            scanner.feed(b"[23:31:19 INFO]: Stopping server\n"),
-            None
+            scanner.finish(),
+            ConsoleLogEvents {
+                status: None,
+                crash_reports: vec!["crash-reports/crash-2.txt".into()],
+            }
         );
     }
 }

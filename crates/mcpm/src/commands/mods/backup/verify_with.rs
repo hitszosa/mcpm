@@ -9,10 +9,7 @@ use mcpm_backend::operations::mods::backup::{
 };
 
 use super::DisplayArgs;
-use crate::{
-    commands::{execution::default_parallelism, stdin},
-    display::backup::Presentation,
-};
+use crate::{commands::stdin, display::backup::Presentation};
 
 #[derive(Debug, Args)]
 #[command(
@@ -38,8 +35,8 @@ pub(super) struct VerifyWithArgs {
     #[arg(long, value_name = "TYPE")]
     input: Option<InputType>,
     /// Maximum concurrent files in the directory; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT", default_value_t = default_parallelism())]
-    parallelism: NonZeroUsize,
+    #[arg(long, value_name = "COUNT")]
+    parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,
 }

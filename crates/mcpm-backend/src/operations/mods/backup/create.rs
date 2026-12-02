@@ -4,7 +4,7 @@ use super::{PublicationEvent, cache_selection};
 use crate::operations::{cache::TransferPreference, stream::blocking_stream};
 use anyhow::{Context, Result};
 use mcpm_exec::operation::{Operation, StreamingOutput};
-use mcpm_lib::local::{mcmod::backup, runtime::RuntimeEnvironment};
+use mcpm_lib::local::mcmod::backup;
 use serde::{Deserialize, Serialize};
 use std::{num::NonZeroUsize, path::PathBuf};
 
@@ -14,9 +14,15 @@ impl Operation for Create {
     type Input = CreateInput;
     type Output = StreamingOutput<PublicationEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism());
+        let default_mode = backend_config.cache.transfer.backup_create;
         Ok(blocking_stream(move |sender| {
-            let environment =
-                RuntimeEnvironment::new().with_backup_cache(cache_selection(input.cache_dir));
+            let environment = backend_config
+                .runtime_environment()?
+                .with_backup_cache(cache_selection(input.cache_dir));
             let cache_only = matches!(input.storage, CreateStorage::CacheOnly);
             let outcome = backup::create(
                 &input.source,
@@ -24,10 +30,12 @@ impl Operation for Create {
                 &environment,
                 backup::CreateOptions {
                     storage: match input.storage {
-                        CreateStorage::Full(mode) => backup::CreateStorage::Full(mode.into()),
+                        CreateStorage::Full(mode) => {
+                            backup::CreateStorage::Full(mode.map(Into::into).unwrap_or(default_mode))
+                        }
                         CreateStorage::CacheOnly => backup::CreateStorage::CacheOnly,
                     },
-                    parallelism: input.parallelism,
+                    parallelism,
                 },
                 |event| match event {
                     backup::Event::BeforeCommit => sender.checkpoint(),
@@ -54,10 +62,12 @@ pub struct CreateInput {
     pub backup: PathBuf,
     pub storage: CreateStorage,
     pub cache_dir: Option<PathBuf>,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum CreateStorage {
-    Full(TransferPreference),
+    Full(Option<TransferPreference>),
     CacheOnly,
 }

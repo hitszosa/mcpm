@@ -96,11 +96,10 @@ impl SshArgs {
             }),
             Target::Remote(_) => None,
         };
-        let executor = Executor::open_with_idle_timeout(
-            target,
-            crate::theme::get().config.link_idle_timeout(),
-        )
-        .await?;
+        if matches!(target, Target::Local) {
+            crate::config::ensure_local_backend_initialized()?;
+        }
+        let executor = Executor::open_with_config(target, &crate::config::get().link).await?;
         crate::logging::subscribe_executor(&executor).await?;
         Ok((executor, path, remote))
     }

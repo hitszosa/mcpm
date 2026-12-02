@@ -24,10 +24,12 @@ impl Runtime {
             (snapshot, live)
         };
         if let Some(process) = &mut live.process {
-            process.network =
-                tokio::time::timeout(Duration::from_secs(2), observe_network(process))
-                    .await
-                    .unwrap_or(NetworkObservation::Unavailable);
+            process.network = tokio::time::timeout(
+                self.shim_config.timeouts.network_inspect,
+                observe_network(process),
+            )
+            .await
+            .unwrap_or(NetworkObservation::Unavailable);
         }
         FullStatusSnapshot {
             snapshot,

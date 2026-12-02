@@ -1,6 +1,6 @@
 //! RCON configuration selection and bounded exchanges; properties grammar has one shared codec.
 
-use super::super::properties;
+use super::super::{DEFAULT_RCON_TIMEOUT, properties};
 use super::{LaunchPlan, network::TcpListeners};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::BytesMut;
@@ -26,7 +26,7 @@ use tokio_util::{
     io::StreamReader,
 };
 
-const DEADLINE: Duration = Duration::from_secs(5);
+const DEADLINE: Duration = DEFAULT_RCON_TIMEOUT;
 const MAX_PACKET: usize = 4 * 1024 * 1024;
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
@@ -62,11 +62,21 @@ pub struct Connection {
     inner: rcon::Connection<BoundedIo>,
     observer: std::net::TcpStream,
     reset_budget: Arc<AtomicBool>,
+    deadline: Duration,
 }
 impl Connection {
     /// Refuse configured ports belonging to another process, even if credentials happen to match.
     pub async fn connect_owned(settings: &Settings, java_pid: u32) -> Result<Self> {
-        timeout(DEADLINE, async {
+        Self::connect_owned_with_timeout(settings, java_pid, DEADLINE).await
+    }
+
+    /// Connects with an explicit timeout for handshake and subsequent RCON commands.
+    pub async fn connect_owned_with_timeout(
+        settings: &Settings,
+        java_pid: u32,
+        deadline: Duration,
+    ) -> Result<Self> {
+        timeout(deadline, async {
             let addresses = tokio::net::lookup_host((settings.host.as_str(), settings.port))
                 .await
                 .context("failed to resolve RCON address")?;
@@ -93,6 +103,7 @@ impl Connection {
                         inner,
                         observer,
                         reset_budget,
+                        deadline,
                     };
                     tokio::task::spawn_blocking(move || verify_owner(address, java_pid)).await??;
                     Ok::<_, anyhow::Error>(connection)
@@ -138,7 +149,7 @@ impl Connection {
     pub async fn execute(&mut self, text: &str) -> Result<String> {
         ensure!(!text.contains('\0'), "NUL in RCON command");
         self.reset_budget.store(true, Ordering::Relaxed);
-        timeout(DEADLINE, self.inner.cmd(text))
+        timeout(self.deadline, self.inner.cmd(text))
             .await
             .context("RCON command timed out after possible execution")?
             .context("RCON command exchange failed")

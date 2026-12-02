@@ -21,7 +21,7 @@ pub(super) fn run(
     directory: PathBuf,
     loaders: LoaderArgs,
     cache: Option<ModsCacheSelection>,
-    parallelism: usize,
+    parallelism: Option<NonZeroUsize>,
     display: Display<'_>,
     ssh: SshArgs,
 ) -> Result<()> {
@@ -36,7 +36,7 @@ pub(super) fn run(
                 cache,
             },
             selection: SelectionInput::from_selection(selection)?,
-            parallelism: NonZeroUsize::new(parallelism).expect("validated parallelism"),
+            parallelism,
         },
         display,
         ssh,

@@ -3,10 +3,10 @@
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 
+mod config;
 mod link;
 mod logs;
 mod serve;
-
 mod shim;
 #[derive(Parser)]
 #[command(name = "mcpmd", version = env!("MCPM_BUILD_VERSION"), about = "Serve operations or manage reusable SSH links")]
@@ -40,8 +40,10 @@ struct LinkArgs {
     #[arg(long)]
     mcpmd: Option<String>,
     /// Exit after this many seconds without clients or calls; zero disables idle exit.
-    #[arg(long, default_value_t = 600)]
-    idle_timeout: u64,
+    #[arg(long)]
+    idle_timeout: Option<u64>,
+    #[arg(long, hide = true)]
+    link_config: Option<String>,
     #[arg(long, hide = true)]
     connection: Option<String>,
     #[arg(long, hide = true)]

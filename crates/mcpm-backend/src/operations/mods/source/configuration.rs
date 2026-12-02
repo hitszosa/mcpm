@@ -32,6 +32,17 @@ impl Configuration {
         self.0.expose().is_empty()
     }
 
+    /// Attaches a default CurseForge API key when this specification is bare `"curseforge"`.
+    pub fn with_default_curseforge_key(self, key: Option<&str>) -> Self {
+        if let Some(key) = key
+            && !key.is_empty()
+            && matches!(self.kind(), Some(Kind::CurseForge { key: None }))
+        {
+            return Self::from(format!("curseforge@{key}"));
+        }
+        self
+    }
+
     /// Returns stable identity and digest requirements without building a client.
     ///
     /// An empty direct CurseForge API key is valid metadata; it is rejected only

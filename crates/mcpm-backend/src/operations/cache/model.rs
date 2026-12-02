@@ -286,7 +286,9 @@ impl From<TransferMethod> for cache::TransferMethod {
 pub struct ImportInput {
     pub cache: CacheInput,
     pub paths: Vec<PathBuf>,
-    pub mode: TransferPreference,
+    /// `None` resolves to Host `backend/cache.toml` `[transfer].cache_import`.
+    #[serde(default)]
+    pub mode: Option<TransferPreference>,
 }
 /// One completed import, emitted before attempting the next source.
 #[derive(Debug, Serialize, Deserialize)]
@@ -302,7 +304,9 @@ pub struct ExportInput {
     pub cache: CacheInput,
     pub id: Blake3Hash,
     pub destinations: Vec<PathBuf>,
-    pub mode: TransferPreference,
+    /// `None` resolves to Host `backend/cache.toml` `[transfer].cache_export`.
+    #[serde(default)]
+    pub mode: Option<TransferPreference>,
 }
 /// One published export; subsequent failures do not roll it back.
 #[derive(Debug, Serialize, Deserialize)]
@@ -330,7 +334,9 @@ pub struct RemovalReceipt {
 pub struct VerifyInput {
     pub cache: CacheInput,
     pub selection: Selection,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
     pub structure_only: bool,
     pub autoremove: bool,
 }

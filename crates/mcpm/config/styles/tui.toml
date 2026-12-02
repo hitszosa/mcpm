@@ -5,6 +5,13 @@ name = "Default Dark"
 types = ["tui", "console"]
 primary = "Cyan"
 secondary = "Blue"
+important = "Grey"
+normal = "Grey"
+muted = "Grey"
+warning = "Yellow"
+success = "Green"
+danger = "Red"
+selection_bg = "#303030"
 
 [[style]]
 version = 1
@@ -13,7 +20,13 @@ name = "Default Light"
 types = ["tui", "console"]
 primary = "Blue"
 secondary = "Cyan"
-
+important = "Grey"
+normal = "Grey"
+muted = "Grey"
+warning = "Yellow"
+success = "Green"
+danger = "Red"
+selection_bg = "#dcdcdc"
 
 [[style]]
 version = 1
@@ -22,6 +35,13 @@ name = "Red"
 types = ["tui", "console"]
 primary = "Red"
 secondary = "DarkYellow"
+important = "Grey"
+normal = "Grey"
+muted = "Grey"
+warning = "Yellow"
+success = "Green"
+danger = "Red"
+selection_bg = "#303030"
 
 [[style]]
 version = 1
@@ -30,3 +50,10 @@ name = "Magenta"
 types = ["tui", "console"]
 primary = "Magenta"
 secondary = "Cyan"
+important = "Grey"
+normal = "Grey"
+muted = "Grey"
+warning = "Yellow"
+success = "Green"
+danger = "Red"
+selection_bg = "#303030"

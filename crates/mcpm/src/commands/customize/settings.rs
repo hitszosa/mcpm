@@ -74,10 +74,10 @@ pub(super) fn title(value: &str) -> String {
 }
 
 pub(super) const CATEGORY_KEYS: [&str; 4] = [
-    "settings.tui_style_dark",
-    "settings.tui_style_light",
-    "settings.console_style_dark",
-    "settings.console_style_light",
+    "theme.tui_dark",
+    "theme.tui_light",
+    "theme.console_dark",
+    "theme.console_light",
 ];
 pub(super) const CATEGORIES: [&str; 4] = ["TUI Dark", "TUI Light", "Console Dark", "Console Light"];
 

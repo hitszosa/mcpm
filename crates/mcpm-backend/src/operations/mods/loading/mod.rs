@@ -39,6 +39,14 @@ pub enum ScopeInput {
 impl ScopeInput {
     /// Resolve loader, runtime and container rules through their existing owners.
     pub fn resolve(self) -> Result<ResolvedScope> {
+        self.resolve_with_config(&crate::config::current())
+    }
+
+    /// Resolve loader, runtime and container rules using an explicit Host [`BackendConfig`].
+    pub fn resolve_with_config(
+        self,
+        config: &crate::config::BackendConfig,
+    ) -> Result<ResolvedScope> {
         match self {
             Self::Directory {
                 directory,
@@ -63,7 +71,7 @@ impl ScopeInput {
                     scope: selection::Scope::directory(directory.clone()),
                     directory,
                     loaders: selected,
-                    environment: RuntimeEnvironment::new().with_mods_cache(cache),
+                    environment: config.runtime_environment()?.with_mods_cache(cache),
                     hide_unrecognized,
                     external: Vec::new(),
                 })
@@ -106,7 +114,9 @@ impl ScopeInput {
                 let environment = if no_cache {
                     server.runtime().clone().with_mods_cache(None)
                 } else {
-                    server.runtime().clone()
+                    let mut environment = config.runtime_environment()?;
+                    environment.cache.stash = server.runtime().cache.stash.clone();
+                    environment
                 };
                 Ok(ResolvedScope {
                     scope: selection::Scope::container(directory.clone()),

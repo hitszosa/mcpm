@@ -44,7 +44,7 @@ fn invalid_palette_entries_follow_the_same_rules_in_loading_and_configuration_bu
 fn invalid_name_edits_are_atomic_and_partial_file_overrides_use_the_effective_palette() {
     let mut config = Config::defaults();
     config
-        .create_palette("settings.tui_style_dark", "ocean")
+        .create_palette("theme.tui_dark", "ocean")
         .unwrap();
     let original = config.clone();
     for name in ["", " ", "line\nbreak"] {

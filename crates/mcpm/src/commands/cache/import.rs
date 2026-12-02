@@ -14,8 +14,8 @@ pub(super) struct ImportArgs {
     #[arg(required = true, num_args = 1.., value_name = "PATH")]
     paths: Vec<PathBuf>,
     /// Copy, require a hard link, or copy when hard links are unsupported.
-    #[arg(long, value_enum, default_value = "copy")]
-    mode: FileStrategy,
+    #[arg(long, value_enum)]
+    mode: Option<FileStrategy>,
 }
 
 pub(super) async fn run(
@@ -29,7 +29,7 @@ pub(super) async fn run(
         .call::<Import>(ImportInput {
             cache: context.cache.clone(),
             paths: args.paths,
-            mode: args.mode.into(),
+            mode: args.mode.map(Into::into),
         })
         .await?;
     let mut first = true;

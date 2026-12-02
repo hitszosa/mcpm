@@ -31,14 +31,14 @@ pub(in crate::commands) struct SearchArgs {
     #[arg(long)]
     loader: Option<String>,
     /// Sort order; "default" uses the selected source's own default ordering.
-    #[arg(long, value_enum, default_value = "downloads")]
-    sort: Sort,
+    #[arg(long, value_enum)]
+    sort: Option<Sort>,
     /// Number of projects to skip.
     #[arg(long, default_value_t = 0)]
     offset: u64,
     /// Results per page (CurseForge: 1..=50, Modrinth: 1..=100).
-    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
-    limit: u32,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100))]
+    limit: Option<u32>,
     /// Disable the interactive TUI and print a project list.
     #[arg(short = 'N', long)]
     no_ui: bool,
@@ -65,6 +65,19 @@ pub(in crate::commands) fn run_at(
     executor: &mcpm_exec::service::Executor,
     server: Option<ServerContext>,
 ) -> Result<()> {
+    let sources_config = &crate::config::get().sources;
+    let default_sort = match sources_config
+        .query
+        .search_sort
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "default" => Sort::Default,
+        "updated" => Sort::Updated,
+        "newest" => Sort::Newest,
+        _ => Sort::Downloads,
+    };
     let expression = args.query.unwrap_or_default();
     let defaults = SearchQuery {
         game_versions: args.game_version.into_iter().collect(),
@@ -73,8 +86,8 @@ pub(in crate::commands) fn run_at(
             .into_iter()
             .map(|loader| loader.to_ascii_lowercase())
             .collect(),
-        sort: args.sort.into(),
-        limit: args.limit,
+        sort: args.sort.unwrap_or(default_sort).into(),
+        limit: args.limit.unwrap_or(sources_config.query.page_limit),
         ..Default::default()
     };
     let parsed = expression::Expression::parse(&expression)?;
@@ -85,7 +98,9 @@ pub(in crate::commands) fn run_at(
         .enable_all()
         .build()
         .context("failed to create source search runtime")?;
-    let source = args.source;
+    let source = args
+        .source
+        .with_default_curseforge_key(sources_config.curseforge_api_key());
     let progress = super::progress::Progress::new("Searching projects...");
     let page = runtime
         .block_on(super::config::search(

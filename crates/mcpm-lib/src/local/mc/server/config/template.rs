@@ -11,26 +11,42 @@ use std::collections::BTreeMap;
 use toml_edit::{DocumentMut, Item, Key, Table, Value};
 
 use super::{ConfigurationOverrides, ServerConfig, decode_conf_with_overrides};
+use crate::local::mc::server::{RestartDefaultsConfig, restart::RestartRule};
 
 /// Valid uncommented example template; every schema field and comment lives here once.
 pub(super) const CONF_TEMPLATE: &str = include_str!("conf.template.toml");
 
-/// Default `[[restart_on]]` rule enabled in newly generated `conf.toml` files.
+/// Default `[[restart_on]]` rule name kept active when rendering the built-in default rules.
 const DEFAULT_ENABLED_RESTART_RULE: &str = "watchdog";
 
-/// Renders the default configuration with the required `[java]` table and the default
-/// `watchdog` `[[restart_on]]` rule active, while keeping all other optional settings and
-/// restart examples commented out in place.
+/// Optional Host-provided customization for newly rendered `<server>/conf.toml` files.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TemplateOptions<'a> {
+    /// Custom `conf.toml` template contents overriding the embedded default template.
+    pub custom_template: Option<&'a str>,
+    /// Explicit default `[[restart_on]]` rules to write active; `None` uses the built-in watchdog rule.
+    pub restart_on: Option<&'a [RestartRule]>,
+}
+
+/// Renders the default configuration with the required `[java]` table and default restart rules active.
+#[cfg(test)]
 pub(super) fn default_template() -> String {
-    render_template::<&toml::Value>(BTreeMap::new())
+    default_template_with_options(&TemplateOptions::default())
         .expect("embedded conf.template.toml must render cleanly")
 }
 
-/// Renders explicit launch/init overrides into the default template while preserving all comments.
+/// Renders the default configuration using optional Host template and restart-rule overrides.
+pub(super) fn default_template_with_options(options: &TemplateOptions<'_>) -> Result<String> {
+    render_template::<&toml::Value>(BTreeMap::new(), options)
+}
+
+/// Renders explicit launch/init overrides into the template while preserving all comments.
 pub(super) fn manual_template(
     overrides: &ConfigurationOverrides,
+    options: &TemplateOptions<'_>,
 ) -> Result<(String, ServerConfig)> {
-    let conf = decode_conf_with_overrides(&default_template(), overrides)?;
+    let base = default_template_with_options(options)?;
+    let conf = decode_conf_with_overrides(&base, overrides)?;
     let schema = toml::Value::try_from(&conf)?;
     // A list may be modified more than once; only its final value is emitted.
     let mut settings = BTreeMap::new();
@@ -43,13 +59,14 @@ pub(super) fn manual_template(
             entry.insert(value);
         }
     }
-    Ok((render_template(settings)?, conf))
+    Ok((render_template(settings, options)?, conf))
 }
 
 /// Renders imported settings (or generated defaults such as `server.nogui = true`) into the
-/// template, failing if any setting is duplicated or has no matching field in `conf.template.toml`.
+/// template, failing if any setting is duplicated or has no matching field in the template.
 pub(super) fn render_suggestions<'a, T: Serialize>(
     suggestions: impl IntoIterator<Item = (&'a str, T)>,
+    options: &TemplateOptions<'_>,
 ) -> Result<String> {
     let mut settings = BTreeMap::new();
     for (key, value) in suggestions {
@@ -58,7 +75,7 @@ pub(super) fn render_suggestions<'a, T: Serialize>(
             "repeated imported setting {key} cannot be represented as one setting"
         );
     }
-    render_template(settings)
+    render_template(settings, options)
 }
 
 /// Encodes one TOML value via the canonical `toml` serializer.
@@ -75,18 +92,30 @@ pub(super) fn encode_setting(value: &impl Serialize) -> Result<String> {
         .to_owned())
 }
 
-fn render_template<T: Serialize>(mut remaining: BTreeMap<&str, T>) -> Result<String> {
+fn render_template<T: Serialize>(
+    mut remaining: BTreeMap<&str, T>,
+    options: &TemplateOptions<'_>,
+) -> Result<String> {
+    let raw_template = options.custom_template.unwrap_or(CONF_TEMPLATE);
     // Normalize CRLF on Windows checkouts so rendered conf.toml never mixes \r\n and \n.
     let normalized;
-    let source = if CONF_TEMPLATE.contains('\r') {
-        normalized = CONF_TEMPLATE.replace("\r\n", "\n");
+    let source = if raw_template.contains('\r') {
+        normalized = raw_template.replace("\r\n", "\n");
         normalized.as_str()
     } else {
-        CONF_TEMPLATE
+        raw_template
     };
     let doc: DocumentMut = source
         .parse()
-        .context("embedded conf.template.toml is not valid TOML")?;
+        .context("server conf template is not valid TOML")?;
+
+    let default_watchdog = [RestartDefaultsConfig::default_watchdog_rule()];
+    let (keep_builtin_watchdog, custom_restart_rules): (bool, Option<&[RestartRule]>) =
+        match options.restart_on {
+            None => (true, None),
+            Some(rules) if rules == default_watchdog => (true, None),
+            Some(rules) => (false, Some(rules)),
+        };
 
     let mut sections = Vec::new();
     let mut path = Vec::new();
@@ -94,13 +123,13 @@ fn render_template<T: Serialize>(mut remaining: BTreeMap<&str, T>) -> Result<Str
     collect_sections(doc.as_table(), &mut path, false, &mut last_position, &mut sections);
     sections.sort_by_key(|section| (!section.path.is_empty(), section.position));
 
-    let mut output = String::with_capacity(CONF_TEMPLATE.len() + 256);
+    let mut output = String::with_capacity(source.len() + 256);
     if let Some(prefix) = doc.decor().prefix().and_then(|raw| raw.as_str()) {
         output.push_str(prefix);
     }
 
     for section in sections {
-        render_section(&section, &mut remaining, &mut output)?;
+        render_section(&section, &mut remaining, keep_builtin_watchdog, &mut output)?;
     }
 
     if let Some(suffix) = doc.decor().suffix().and_then(|raw| raw.as_str()) {
@@ -108,6 +137,22 @@ fn render_template<T: Serialize>(mut remaining: BTreeMap<&str, T>) -> Result<Str
     }
     if let Some(trailing) = doc.trailing().as_str() {
         output.push_str(trailing);
+    }
+
+    if let Some(rules) = custom_restart_rules
+        && !rules.is_empty()
+    {
+        #[derive(Serialize)]
+        struct RestartBlock<'a> {
+            restart_on: &'a [RestartRule],
+        }
+        let encoded = toml::to_string_pretty(&RestartBlock { restart_on: rules })
+            .context("failed to serialize configured default restart_on rules")?;
+        if !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push('\n');
+        output.push_str(&encoded);
     }
 
     ensure!(
@@ -169,6 +214,7 @@ fn collect_sections<'a>(
 fn render_section<T: Serialize>(
     section: &Section<'_>,
     remaining: &mut BTreeMap<&str, T>,
+    keep_builtin_watchdog: bool,
     output: &mut String,
 ) -> Result<()> {
     let entries = section.table.get_values();
@@ -176,7 +222,8 @@ fn render_section<T: Serialize>(
 
     let dotted_path = join_key_names(&section.path);
     let header_display = join_key_reprs(&section.path);
-    let active_array_table = section.is_array_of_tables
+    let active_array_table = keep_builtin_watchdog
+        && section.is_array_of_tables
         && dotted_path == "restart_on"
         && section
             .table

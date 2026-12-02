@@ -27,6 +27,11 @@ impl Operation for Digest {
     type Output = StreamingOutput<DigestEvent>;
 
     async fn run(input: DigestInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism().get())
+            .max(1);
         Ok(blocking_stream(move |sender| {
             let server_selection = matches!(&input.target, DigestTarget::Server { .. });
             let (selected, selection_failed) = match input.target {
@@ -42,13 +47,13 @@ impl Operation for Digest {
                         path,
                         no_cache: true,
                     }
-                    .resolve()?;
+                    .resolve_with_config(&backend_config)?;
                     resolve_paths(
                         selection,
                         resolved.scope,
                         resolved.loaders,
                         &resolved.environment,
-                        input.parallelism,
+                        parallelism,
                         || sender.checkpoint(),
                         |event| sender.send(DigestEvent::Selection(event)),
                     )?
@@ -76,7 +81,7 @@ impl Operation for Digest {
             let failed = AtomicUsize::new(0);
             std::thread::scope(|scope| -> Result<()> {
                 let mut workers = Vec::new();
-                for _ in 0..input.parallelism.max(1).min(jobs.len()) {
+                for _ in 0..parallelism.min(jobs.len()) {
                     let (sender, jobs, next, failed) = (&sender, &jobs, &next, &failed);
                     workers.push(scope.spawn(move || -> Result<()> {
                         loop {
@@ -122,7 +127,9 @@ impl Operation for Digest {
 pub struct DigestInput {
     pub target: DigestTarget,
     pub requirements: SummaryRequirements,
-    pub parallelism: usize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<usize>,
 }
 
 /// Literal paths retain input positions; server selections resolve to unique outer files.
@@ -211,7 +218,7 @@ mod tests {
                 selection,
             },
             requirements: SummaryRequirements::default(),
-            parallelism: 2,
+            parallelism: Some(2),
         })
         .await
         .unwrap();
@@ -258,7 +265,7 @@ mod tests {
                 paths: paths.clone(),
             },
             requirements: SummaryRequirements { murmur2: true },
-            parallelism: 2,
+            parallelism: Some(2),
         })
         .await
         .unwrap();
@@ -312,7 +319,7 @@ mod tests {
                 paths: vec![plain, spaced, empty, root.path().to_owned()],
             },
             requirements: SummaryRequirements { murmur2: true },
-            parallelism: 1,
+            parallelism: Some(1),
         })
         .await
         .unwrap();
@@ -343,7 +350,7 @@ mod tests {
                 paths: vec![path, root.path().join(".").join("file")],
             },
             requirements: SummaryRequirements::default(),
-            parallelism: 2,
+            parallelism: Some(2),
         })
         .await
         .unwrap();

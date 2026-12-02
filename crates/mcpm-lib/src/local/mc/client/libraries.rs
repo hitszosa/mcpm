@@ -14,11 +14,20 @@ use super::{
 #[derive(Debug, Clone)]
 pub struct LibrariesDirectory {
     path: PathBuf,
+    default_url: String,
 }
 
 impl LibrariesDirectory {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            default_url: super::DEFAULT_CLIENT_LIBRARIES_URL.to_owned(),
+        }
+    }
+
+    pub fn with_default_url(mut self, url: impl Into<String>) -> Self {
+        self.default_url = url.into();
+        self
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -103,7 +112,7 @@ impl LibrariesDirectory {
                 library
                     .url
                     .as_deref()
-                    .unwrap_or("https://libraries.minecraft.net")
+                    .unwrap_or(self.default_url.as_str())
                     .trim_end_matches('/'),
                 relative
             ));

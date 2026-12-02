@@ -71,6 +71,13 @@ impl Endpoint {
         Ok(stream.into_split())
     }
 
+    pub async fn connect_with_timeout(
+        &self,
+        _pipe_busy_timeout: std::time::Duration,
+    ) -> Result<(OwnedReadHalf, OwnedWriteHalf)> {
+        self.connect().await
+    }
+
     pub fn listen(&self) -> Result<Listener> {
         let lock = OpenOptions::new()
             .read(true)

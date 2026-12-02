@@ -23,17 +23,21 @@ impl Operation for Identify {
     type Input = Input;
     type Output = StreamingOutput<Event>;
     async fn run(input: Input) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         let sources = Arc::new(Sources::new(input.sources)?);
-        let parallelism = input.parallelism.max(1);
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism().get())
+            .max(1);
         let target = tokio::task::spawn_blocking(move || -> Result<_> {
             match input.target {
                 Target::Paths { paths, cache } => {
-                    let environment = RuntimeEnvironment::new().with_mods_cache(cache);
+                    let environment = backend_config.runtime_environment()?.with_mods_cache(cache);
                     environment.mods_cache()?;
                     Ok(ReadyTarget::Paths { paths, environment })
                 }
                 Target::Selection { scope, selection } => {
-                    let resolved = scope.resolve()?;
+                    let resolved = scope.resolve_with_config(&backend_config)?;
                     resolved.environment.mods_cache()?;
                     Ok(ReadyTarget::Selection {
                         resolved,
@@ -177,7 +181,9 @@ pub struct Input {
     pub target: Target,
     pub sources: Vec<Configuration>,
     pub force: bool,
-    pub parallelism: usize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<usize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {

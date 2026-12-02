@@ -1,6 +1,6 @@
 //! Shared explicit cache-write CLI policy and its transportable file-host options.
 
-use crate::commands::{cache_support::FileStrategy, execution::default_parallelism};
+use crate::commands::cache_support::FileStrategy;
 use anyhow::{Result, ensure};
 use clap::{Args, ValueEnum};
 use mcpm_backend::operations::{cache::TransferPreference, mods::cache::StoreOptions};
@@ -11,9 +11,9 @@ use std::num::NonZeroUsize;
 #[serde(deny_unknown_fields)]
 pub(in crate::commands) struct WriteArgs {
     /// Copy, require a hard link, or copy only when hard links are unsupported.
-    #[arg(long, value_enum, default_value = "copy")]
+    #[arg(long, value_enum)]
     #[serde(default)]
-    mode: FileStrategy,
+    mode: Option<FileStrategy>,
     /// Select meta and/or ident, comma-separated; ',' selects neither.
     #[arg(long, value_name = "METAS", value_parser = parse_meta_list)]
     #[serde(default)]
@@ -31,9 +31,9 @@ pub(in crate::commands) struct WriteArgs {
     #[serde(default)]
     force: bool,
     /// Maximum concurrent files during name/ID scanning and cache import/identification.
-    #[arg(long, value_name = "COUNT", default_value_t = default_parallelism())]
-    #[serde(default = "default_parallelism")]
-    parallelism: NonZeroUsize,
+    #[arg(long, value_name = "COUNT")]
+    #[serde(default)]
+    parallelism: Option<NonZeroUsize>,
 }
 impl WriteArgs {
     pub fn selected_metas(&self) -> Result<Vec<Meta>> {
@@ -65,15 +65,15 @@ impl WriteArgs {
     }
     pub fn options(self) -> Result<StoreOptions> {
         let metadata = self.selected_metas()?.contains(&Meta::Meta);
-        let mode = match self.mode {
+        let mode = self.mode.map(|mode| match mode {
             FileStrategy::Copy => TransferPreference::Copy,
             FileStrategy::HardLink => TransferPreference::HardLink,
             FileStrategy::PreferHardLink => TransferPreference::PreferHardLink,
-        };
+        });
         Ok(StoreOptions {
             mode,
             force: self.force,
-            parallelism: self.parallelism.get(),
+            parallelism: self.parallelism.map(NonZeroUsize::get),
             metadata,
         })
     }

@@ -25,7 +25,9 @@ pub struct MetaInput {
     pub selection: Selection,
     pub loaders: Vec<String>,
     pub force: bool,
-    pub parallelism: usize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<usize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum MetaEvent {
@@ -48,8 +50,13 @@ impl Operation for Meta {
     type Input = MetaInput;
     type Output = StreamingOutput<MetaEvent>;
     async fn run(input: MetaInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism().get());
         let (cache, ids, loaders) = tokio::task::spawn_blocking(move || {
-            let cache = super::protection::open(input.cache, true, &[])?;
+            let cache =
+                super::protection::open_with_config(&backend_config, input.cache, true, &[])?;
             let ids = input.selection.resolve(&cache)?;
             let loaders = loaders(input.loaders)?;
             Ok::<_, anyhow::Error>((cache, ids, loaders))
@@ -59,7 +66,7 @@ impl Operation for Meta {
             sender.send(MetaEvent::Selected(ids.len()))?;
             batch::run(
                 &ids,
-                input.parallelism,
+                parallelism,
                 || sender.checkpoint(),
                 |id| {
                     let entry = cache

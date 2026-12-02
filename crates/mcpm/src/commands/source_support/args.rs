@@ -16,9 +16,15 @@ pub(in crate::commands) struct SourcesArgs {
 
 impl SourcesArgs {
     pub fn selected(&self) -> Result<Vec<Configuration>> {
+        let sources_config = &crate::config::get().sources;
         let mut selected = self.sources.clone().unwrap_or_else(|| {
             if self.source.is_empty() {
-                vec!["modrinth".into(), "curseforge".into()]
+                sources_config
+                    .query
+                    .default_sources
+                    .iter()
+                    .map(|name| Configuration::from(name.as_str()))
+                    .collect()
             } else {
                 Vec::new()
             }
@@ -29,7 +35,11 @@ impl SourcesArgs {
             selected.iter().all(|source| !source.is_empty()),
             "source names cannot be empty"
         );
-        Ok(selected)
+        let key = sources_config.curseforge_api_key();
+        Ok(selected
+            .into_iter()
+            .map(|source| source.with_default_curseforge_key(key))
+            .collect())
     }
 }
 

@@ -7,8 +7,8 @@ use mcpm_lib::{local::mc::client::launch::Identity, secret::Secret};
 #[command(next_help_heading = "Identity")]
 pub(super) struct IdentityArgs {
     /// Player name; uses offline identity unless an access token is supplied.
-    #[arg(long, default_value = "Player")]
-    username: String,
+    #[arg(long)]
+    username: Option<String>,
     /// Override the offline UUID, or supply the online account UUID.
     #[arg(long)]
     uuid: Option<String>,
@@ -49,7 +49,11 @@ impl std::fmt::Debug for IdentityArgs {
 
 impl IdentityArgs {
     pub(super) fn build(&self) -> Identity {
-        let mut identity = Identity::offline(&self.username);
+        let username = self
+            .username
+            .as_deref()
+            .unwrap_or(&crate::config::get().client.launch.username);
+        let mut identity = Identity::offline(username);
         if let Some(uuid) = &self.uuid {
             identity.uuid = uuid.clone();
         }

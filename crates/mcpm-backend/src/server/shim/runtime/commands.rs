@@ -85,7 +85,9 @@ impl Runtime {
                     }
                 } else if !active.ever_connected
                     && let Some(settings) = &active.rcon_settings
-                    && let Ok(connection) = rcon::Connection::connect_owned(settings, pid).await
+                    && let Ok(connection) =
+                        rcon::Connection::connect_owned_with_timeout(settings, pid, self.rcon_timeout)
+                            .await
                 {
                     let mut shared = self.shared.lock().unwrap();
                     if shared.machine.probe(generation).is_some() {
@@ -95,7 +97,7 @@ impl Runtime {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(self.shim_config.runtime.rcon_probe_interval).await;
         }
     }
 
@@ -230,7 +232,10 @@ impl Runtime {
         {
             Some(connection) => Some(Ok(connection)),
             None => match &active.rcon_settings {
-                Some(settings) => Some(rcon::Connection::connect_owned(settings, pid).await),
+                Some(settings) => Some(
+                    rcon::Connection::connect_owned_with_timeout(settings, pid, self.rcon_timeout)
+                        .await,
+                ),
                 None => None,
             },
         };

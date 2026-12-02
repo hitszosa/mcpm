@@ -357,9 +357,9 @@ impl Status {
 
     fn saved(directory: &Path) -> Self {
         let files = if directory.join("styles/custom.toml").exists() {
-            "styles/custom.toml, settings.toml, loader_colors.toml"
+            "styles/custom.toml, theme.toml, loader_colors.toml"
         } else {
-            "settings.toml, loader_colors.toml"
+            "theme.toml, loader_colors.toml"
         };
         Self(
             (

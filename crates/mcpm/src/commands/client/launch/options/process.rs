@@ -3,10 +3,7 @@
 use std::ffi::OsString;
 
 use clap::{Args, ValueEnum};
-use mcpm_lib::local::mc::client::{
-    CheckOptionValue, CheckOptions,
-    launch::{LaunchOptions, ProcessStream},
-};
+use mcpm_lib::local::mc::client::launch::{LaunchOptions, ProcessStream};
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum GameOutput {
@@ -37,8 +34,8 @@ pub(super) struct ProcessArgs {
     #[arg(long, value_name = "KEY")]
     unset_env: Vec<OsString>,
     /// Optional resource checks before launch; strict hashes all, shallow checks sizes.
-    #[arg(long, value_enum, default_value = "none")]
-    verify: Verify,
+    #[arg(long, value_enum)]
+    verify: Option<Verify>,
 }
 
 impl std::fmt::Debug for ProcessArgs {
@@ -83,23 +80,14 @@ impl ProcessArgs {
         for key in &self.unset_env {
             options.process.environment.insert(key.clone().into(), None);
         }
-        options.verification = match self.verify {
-            Verify::None => None,
-            Verify::Default => Some(CheckOptions::default()),
-            Verify::Strict | Verify::Shallow => {
-                let mode = if matches!(self.verify, Verify::Strict) {
-                    CheckOptionValue::Hash
-                } else {
-                    CheckOptionValue::Size
-                };
-                Some(CheckOptions {
-                    libraries: mode,
-                    assets: mode,
-                    asset_index: mode,
-                    version_jar: mode,
-                    logging: mode,
-                })
-            }
+        let client_config = &crate::config::get().client;
+        let policy = match self.verify {
+            Some(Verify::None) => mcpm_lib::local::mc::client::ClientVerifyPolicy::None,
+            Some(Verify::Default) => mcpm_lib::local::mc::client::ClientVerifyPolicy::Default,
+            Some(Verify::Strict) => mcpm_lib::local::mc::client::ClientVerifyPolicy::Hash,
+            Some(Verify::Shallow) => mcpm_lib::local::mc::client::ClientVerifyPolicy::Size,
+            None => client_config.launch.verify,
         };
+        options.verification = policy.into_check_options(client_config.check);
     }
 }

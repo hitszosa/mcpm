@@ -17,11 +17,14 @@ impl Operation for Checksum {
     type Input = ChecksumInput;
     type Output = StreamingOutput<ChecksumEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| crate::config::current().runtime.default_parallelism());
         Ok(blocking_stream(move |sender| {
             let mut failed = 0;
             for path in input.directories {
                 sender.checkpoint()?;
-                let result = backup::checksum(&path, input.parallelism, |event| {
+                let result = backup::checksum(&path, parallelism, |event| {
                     sender.send(ChecksumEvent::Progress(event.into()))
                 })
                 .with_context(|| format!("failed to compute directory checksum for {path:?}"));
@@ -41,7 +44,9 @@ impl Operation for Checksum {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ChecksumInput {
     pub directories: Vec<PathBuf>,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ChecksumEvent {

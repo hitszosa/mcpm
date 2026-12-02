@@ -13,7 +13,8 @@ use crate::{
 };
 
 pub(in crate::commands) fn reading(count: usize, noun: &str) -> Result<bool> {
-    if count <= 80 || !terminal::stdout_is_tty() {
+    let threshold = crate::config::get().cli.output.confirm_threshold;
+    if count <= threshold || !terminal::stdout_is_tty() {
         return Ok(true);
     }
     // Read from the console rather than consuming a command's redirected stdin.

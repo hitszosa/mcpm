@@ -62,7 +62,7 @@ pub(super) fn run(args: ListArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
                 cache: args.cache.selection(),
             },
             selection: mcpm_backend::operations::mods::list::Selection::Paths(paths),
-            parallelism: std::num::NonZeroUsize::new(args.loading.parallelism()).unwrap(),
+            parallelism: args.loading.parallelism(),
         },
         args.display,
         ssh,

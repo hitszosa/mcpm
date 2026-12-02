@@ -34,6 +34,7 @@ use crate::workspace::{
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
 pub(super) fn recognize(
     args: Recognize,
+    backend_config: &crate::config::BackendConfig,
     checkpoint: impl Fn() -> Result<()>,
     emit: impl Fn(RecognizeEvent) -> Result<()>,
 ) -> Result<Vec<Candidate>> {
@@ -43,28 +44,15 @@ pub(super) fn recognize(
     emit(RecognizeEvent::Stage(Phase::Recognizing))?;
     checkpoint()?;
     let started = Instant::now();
-    let probe = |script| recognize_script(&args, script, &emit);
+    let probe = |script: &Path| recognize_script(&args, script, &emit);
     let candidates = if let Some(script) = args.start_script.as_deref() {
         probe(script)?
     } else {
-        let [run, start] = if cfg!(windows) {
-            ["run.bat", "start.bat"]
-        } else {
-            ["run.sh", "start.sh"]
-        }
-        .map(Path::new);
-        match probe(run)? {
-            Ok(candidates) => Ok(candidates),
-            Err(first) => {
-                checkpoint()?;
-                match probe(start)? {
-                    Err(second) if first.is::<UncertainScriptState>() && !second.is::<UncertainScriptState>() => {
-                        Err(first).with_context(|| format!("{start:?} also failed: {second:#}"))
-                    }
-                    result => result.with_context(|| format!("{run:?} failed: {first:#}; {start:?} also failed")),
-                }
-            }
-        }
+        let scripts = backend_config
+            .server
+            .defaults
+            .recognize_scripts_for_current_os();
+        probe_default_scripts(scripts, &checkpoint, &probe)?
     }
     .context("automatic server identification failed; server remains unrecognized; initialize manually with --minecraft-version VERSION --loader forge|neoforge|fabric --loader-version VERSION, or explicitly use --loader vanilla for a known vanilla server")
     .map_err(|error| {
@@ -87,6 +75,56 @@ pub(super) fn recognize(
         .into_iter()
         .map(|candidate| Candidate::from_server(candidate, &root))
         .collect()
+}
+
+fn probe_default_scripts<C, P>(
+    scripts: &[String],
+    checkpoint: &C,
+    probe: &P,
+) -> Result<Result<Vec<ServerCandidate>>>
+where
+    C: Fn() -> Result<()>,
+    P: Fn(&Path) -> Result<Result<Vec<ServerCandidate>>>,
+{
+    if scripts.is_empty() {
+        return Ok(Err(anyhow::anyhow!(
+            "no default launch scripts configured in server.defaults.recognize_scripts"
+        )));
+    }
+    let mut uncertain: Option<(String, anyhow::Error)> = None;
+    let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
+    for (index, name) in scripts.iter().enumerate() {
+        if index > 0 {
+            checkpoint()?;
+        }
+        match probe(Path::new(name))? {
+            Ok(candidates) => return Ok(Ok(candidates)),
+            Err(error) => {
+                if uncertain.is_none() && error.is::<UncertainScriptState>() {
+                    uncertain = Some((name.clone(), error));
+                } else {
+                    failures.push((name.clone(), error));
+                }
+            }
+        }
+    }
+    if let Some((_, first_uncertain)) = uncertain {
+        let mut error = first_uncertain;
+        for (name, other) in failures {
+            error = error.context(format!("{name:?} also failed: {other:#}"));
+        }
+        return Ok(Err(error));
+    }
+    let summary = failures
+        .iter()
+        .map(|(name, err)| format!("{name:?} failed: {err:#}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let last = failures
+        .pop()
+        .map(|(_, err)| err)
+        .unwrap_or_else(|| anyhow::anyhow!("no launch script matched"));
+    Ok(Err(last.context(summary)))
 }
 
 fn recognize_script(
@@ -119,6 +157,7 @@ pub(super) fn probe_rcon(args: ProbeRcon) -> Result<InitRconProbe> {
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
 pub(super) fn initialize(
     args: Initialize,
+    backend_config: &crate::config::BackendConfig,
     checkpoint: impl Fn() -> Result<()>,
     phase: impl Fn(Phase) -> Result<()>,
 ) -> Result<Initialized> {
@@ -153,6 +192,7 @@ pub(super) fn initialize(
             metadata: args.metadata,
             force: args.force,
             local: local_config.as_ref(),
+            config: backend_config,
         },
         checkpoint,
         |stage| {
@@ -323,14 +363,15 @@ mod tests {
             })
         };
         assert!(matches!(probe()?, InitRconProbe::NeedsPrompt { .. }));
-        let error = initialize(request(false, None), || Ok(()), |_| Ok(())).unwrap_err();
+        let config = crate::config::BackendConfig::default();
+        let error = initialize(request(false, None), &config, || Ok(()), |_| Ok(())).unwrap_err();
         assert!(error.to_string().contains("--rcon-port"), "{error:#}");
         assert!(!root.join(".mcpm").exists());
         assert!(!root.join(".git").exists());
         assert!(!root.join("launch.toml").exists());
         assert!(!root.join("conf.toml").exists());
 
-        let result = initialize(request(false, Some(25580)), || Ok(()), |_| Ok(()))?;
+        let result = initialize(request(false, Some(25580)), &config, || Ok(()), |_| Ok(()))?;
         assert!(matches!(
             result.server.rcon,
             Some(RconInfo::Enabled { port: 25580, .. })
@@ -366,7 +407,7 @@ mod tests {
             .collect::<io::Result<Vec<_>>>()?;
         let mut replacement = request(true, None);
         replacement.metadata.minecraft_version = "1.20.1".into();
-        let error = initialize(replacement, || Ok(()), |_| Ok(())).unwrap_err();
+        let error = initialize(replacement, &config, || Ok(()), |_| Ok(())).unwrap_err();
         assert!(format!("{error:#}").contains("rcon.port"), "{error:#}");
         for (path, bytes) in published.iter().zip(previous) {
             assert_eq!(fs::read(path)?, bytes, "{path:?}");
@@ -395,10 +436,11 @@ mod tests {
                     preserve_conf: false,
                     rcon,
                 };
+                let config = crate::config::BackendConfig::default();
                 let mut initial = args(root, false);
                 initial.no_git = true;
                 initial.local = Some(local(Some(configuration.clone()), None));
-                initialize(initial, || Ok(()), |_| Ok(()))?;
+                initialize(initial, &config, || Ok(()), |_| Ok(()))?;
                 fs::create_dir_all(root.join("run"))?;
                 let root_properties = "enable-rcon=false\nrcon.port=25590\nrcon.password=root\n";
                 let run_properties = "enable-rcon=false\nrcon.port=25580\nrcon.password=run\n";
@@ -428,7 +470,7 @@ mod tests {
                 let mut replacement = args(root, true);
                 replacement.no_git = true;
                 replacement.local = Some(local(draft, Some(request)));
-                let result = initialize(replacement, || Ok(()), |_| Ok(()))?;
+                let result = initialize(replacement, &config, || Ok(()), |_| Ok(()))?;
                 assert!(matches!(
                     result.server.rcon,
                     Some(RconInfo::Enabled { port, .. }) if port == expected_port
@@ -457,9 +499,11 @@ mod tests {
                     fs::create_dir(root.path().join(".mcpm")).unwrap();
                     fs::write(&manifest, old).unwrap();
                 }
+                let config = crate::config::BackendConfig::default();
                 let cancelled = Cell::new(false);
                 let error = initialize(
                     args(root.path(), force),
+                    &config,
                     || {
                         if cancelled.get() {
                             return Err(Cancelled.into());
@@ -477,6 +521,7 @@ mod tests {
                 assert!(error.is::<Cancelled>(), "{error:#}");
                 let error = initialize(
                     args(root.path(), force),
+                    &config,
                     || Ok(()),
                     |phase| {
                         if phase == stop {
@@ -501,8 +546,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let manifest = root.path().join(".mcpm/server.json");
         let winner = b"a concurrent initialization won\n";
+        let config = crate::config::BackendConfig::default();
         let error = initialize(
             args(root.path(), false),
+            &config,
             || Ok(()),
             |phase| {
                 if phase == Phase::Writing {

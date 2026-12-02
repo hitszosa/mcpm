@@ -7,10 +7,7 @@ use clap::Args;
 use mcpm_backend::operations::mods::backup::{Apply, ApplyInput, PublicationEvent};
 
 use super::DisplayArgs;
-use crate::{
-    commands::{cache_support::FileStrategy, execution::default_parallelism},
-    display::backup::Presentation,
-};
+use crate::{commands::cache_support::FileStrategy, display::backup::Presentation};
 
 #[derive(Debug, Args)]
 #[command(
@@ -25,14 +22,14 @@ pub(super) struct ApplyArgs {
     #[arg(long, value_name = "PATH")]
     cache_dir: Option<PathBuf>,
     /// Copy, require a hard link, or copy when hard links are unsupported.
-    #[arg(long, value_enum, default_value = "copy")]
-    mode: FileStrategy,
+    #[arg(long, value_enum)]
+    mode: Option<FileStrategy>,
     /// Replace the entire nonempty target directory after verification succeeds.
     #[arg(long)]
     force: bool,
     /// Maximum concurrent files in each stage; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT", default_value_t = default_parallelism())]
-    parallelism: NonZeroUsize,
+    #[arg(long, value_name = "COUNT")]
+    parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,
 }
@@ -45,7 +42,7 @@ pub(super) async fn run(args: ApplyArgs, context: &super::Context) -> Result<()>
             backup: args.backup,
             target: args.target,
             cache_dir: args.cache_dir,
-            mode: args.mode.into(),
+            mode: args.mode.map(Into::into),
             force: args.force,
             parallelism: args.parallelism,
         })

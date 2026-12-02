@@ -320,7 +320,7 @@ mod tests {
         struct ObserverAborted;
 
         let downloader = Downloader::new(
-            vec![Arc::new(OfficialSource) as Arc<dyn DownloadSource>],
+            vec![Arc::new(OfficialSource::default()) as Arc<dyn DownloadSource>],
             DownloadOptions::default(),
         )
         .unwrap();

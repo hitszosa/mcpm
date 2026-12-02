@@ -49,7 +49,10 @@ pub(super) async fn run(
     out: &mut impl Write,
 ) -> Result<()> {
     let inputs = args.inputs.read()?;
-    let parallelism = args.parallelism.selected(inputs.is_all());
+    let parallelism = args
+        .parallelism
+        .selected(inputs.is_all())
+        .map(std::num::NonZeroUsize::get);
     let mut output = Presentation::new(out, args.short, args.details);
     match args.command {
         RefreshCommand::Meta(command) => {

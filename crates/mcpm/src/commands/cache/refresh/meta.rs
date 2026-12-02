@@ -18,7 +18,7 @@ pub(super) async fn run(
     args: MetaArgs,
     selection: mcpm_backend::operations::cache::Selection,
     force: bool,
-    parallelism: usize,
+    parallelism: Option<usize>,
     context: &super::super::Context,
     output: &mut Presentation<'_>,
 ) -> Result<()> {

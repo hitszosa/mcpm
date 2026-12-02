@@ -23,7 +23,6 @@ use tokio::{
 mod builtin;
 mod command_history;
 mod input;
-pub(super) const DEFAULT_INPUT_HEIGHT: u16 = 4;
 const MAX_HELP_PAGES: usize = 99;
 use input::Input;
 
@@ -141,8 +140,8 @@ pub(super) struct AttachArgs {
     #[arg(short = 'n', long, value_name = "LINES")]
     history_lines: Option<usize>,
     /// Initial inline input height, adjustable while attached.
-    #[arg(long, default_value_t = DEFAULT_INPUT_HEIGHT, value_parser = clap::value_parser!(u16).range(3..), help = format!("Initial inline input height; {}+Up/Down adjusts it while attached", crate::display::server::attach::modifier_name()))]
-    input_height: u16,
+    #[arg(long, value_parser = clap::value_parser!(u16).range(3..), help = format!("Initial inline input height; {}+Up/Down adjusts it while attached", crate::display::server::attach::modifier_name()))]
+    input_height: Option<u16>,
     /// Disable the inline interface and use Console/Raw output.
     #[arg(long)]
     no_ui: bool,
@@ -171,7 +170,8 @@ pub(super) fn run(args: AttachArgs, ssh: SshArgs) -> Result<Exit> {
                 crossterm::terminal::size().map_or(24, |(_, height)| height as usize)
             })),
             args.no_ui,
-            args.input_height,
+            args.input_height
+                .unwrap_or(crate::config::get().server.attach.input_height),
         )
         .await
     })
@@ -207,7 +207,7 @@ pub(super) async fn flow(
 ) -> Result<Exit> {
     let status_input = StatusInput {
         reference: reference.clone(),
-        interval_ms: StatusInput::DEFAULT_INTERVAL_MS,
+        interval_ms: None,
     };
     let status_timeout = status_input.timeout();
     let mut status_channel = tokio::time::timeout(

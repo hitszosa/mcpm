@@ -21,6 +21,11 @@ pub struct CommandDescription {
 
 /// Missing configuration has no startup command; existing invalid configuration remains an error.
 pub fn describe(root: &Path) -> Result<Option<CommandDescription>> {
+    describe_with_java(root, crate::local::mc::server::DEFAULT_JAVA_EXECUTABLE)
+}
+
+/// Like [`describe`], using a Host-configured fallback Java executable when omitted in `conf.toml`.
+pub fn describe_with_java(root: &Path, default_java: &str) -> Result<Option<CommandDescription>> {
     let root = std::fs::canonicalize(root).context("failed to resolve server directory")?;
     let _lock = config::ServerLock::acquire_read(&root)?;
     let files = config::configuration_files(&root)?;
@@ -28,7 +33,11 @@ pub fn describe(root: &Path) -> Result<Option<CommandDescription>> {
         return Ok(None);
     }
     let (launch, mut conf) = config::read(&root, &config::ConfigurationOverrides::default())?;
-    let executable = conf.java.executable.take().unwrap_or_else(|| "java".into());
+    let executable = conf
+        .java
+        .executable
+        .take()
+        .unwrap_or_else(|| default_java.to_owned());
     let directory = root.join(launch.process.working_directory.as_deref().unwrap_or("."));
     let windows = launch.platform.unwrap_or_else(Platform::current) == Platform::Windows;
     let command = compose_command(&root, launch, conf)?;

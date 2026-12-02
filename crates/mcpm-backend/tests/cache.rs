@@ -53,7 +53,7 @@ async fn frozen_inventory_and_partial_receipts_survive_local_and_session_executi
             ImportInput {
                 cache: config.clone(),
                 paths: vec![first, root.path().join("missing.jar")],
-                mode: TransferPreference::Copy,
+                mode: Some(TransferPreference::Copy),
             },
         )
         .await?;
@@ -85,7 +85,7 @@ async fn frozen_inventory_and_partial_receipts_survive_local_and_session_executi
                 cache: config.clone(),
                 id: receipt.id,
                 destinations: vec![retained.clone(), retained.clone(), skipped.clone()],
-                mode: TransferPreference::Copy,
+                mode: Some(TransferPreference::Copy),
             },
         )
         .await?;
@@ -173,7 +173,7 @@ async fn inventory_observation_and_verification_keep_metadata_and_content_indepe
             VerifyInput {
                 cache: config,
                 selection: Selection::Ids(vec![missing, directory, valid]),
-                parallelism: NonZeroUsize::new(3).unwrap(),
+                parallelism: Some(NonZeroUsize::new(3).unwrap()),
                 structure_only: false,
                 autoremove: true,
             },
@@ -251,7 +251,7 @@ async fn host_preflight_checks_every_export_target_and_original_stash_alias() ->
                 cache: input(cache.path()),
                 id,
                 destinations: vec![first.clone(), protected.clone()],
-                mode: TransferPreference::Copy,
+                mode: Some(TransferPreference::Copy),
             },
         )
         .await?;
