@@ -59,7 +59,9 @@ pub struct LaunchInput {
     pub restart: RestartPolicy,
     #[serde(default)]
     pub argument_port: ArgumentPort,
-    pub communication: Communication,
+    /// `None` resolves to Host `backend/server.toml` `[defaults].communication`.
+    #[serde(default)]
+    pub communication: Option<Communication>,
     pub launch_request_id: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,21 +303,26 @@ impl ExitReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusInput {
     pub reference: ShimRef,
-    #[serde(default = "status_interval_ms")]
-    pub interval_ms: u64,
+    /// `None` resolves to Host `backend/shim.toml` `[runtime].status_interval`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_ms: Option<u64>,
 }
 impl StatusInput {
     pub const DEFAULT_INTERVAL_MS: u64 = 1000;
     pub fn interval(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(self.interval_ms.clamp(100, 60_000))
+        self.interval_with_default(Self::DEFAULT_INTERVAL_MS)
+    }
+    pub fn interval_with_default(&self, default_ms: u64) -> std::time::Duration {
+        let ms = self.interval_ms.unwrap_or(default_ms);
+        std::time::Duration::from_millis(ms.clamp(100, 60_000))
     }
     /// Allow scheduling/transport slack, but do not leave a silent half-open Channel unbounded.
     pub fn timeout(&self) -> std::time::Duration {
-        self.interval() * 3 + std::time::Duration::from_secs(2)
+        self.timeout_with_default(Self::DEFAULT_INTERVAL_MS)
     }
-}
-fn status_interval_ms() -> u64 {
-    StatusInput::DEFAULT_INTERVAL_MS
+    pub fn timeout_with_default(&self, default_ms: u64) -> std::time::Duration {
+        self.interval_with_default(default_ms) * 3 + std::time::Duration::from_secs(2)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandInput {

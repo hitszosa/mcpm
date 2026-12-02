@@ -17,12 +17,14 @@ impl Operation for RecognizeServer {
     type Input = Recognize;
     type Output = StreamingOutput<RecognizeEvent>;
     async fn run(input: Recognize) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(StreamingOutput::new(move |sender| async move {
             let progress = sender.clone();
             let runtime = tokio::runtime::Handle::current();
             let candidates = tokio::task::spawn_blocking(move || {
                 implementation::recognize(
                     input,
+                    &backend_config,
                     || Ok(()),
                     |event| {
                         runtime.block_on(progress.send(event))?;
@@ -60,12 +62,14 @@ impl Operation for Init {
     type Input = Initialize;
     type Output = StreamingOutput<InitEvent>;
     async fn run(input: Initialize) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(StreamingOutput::new(move |sender| async move {
             let progress = sender.clone();
             let runtime = tokio::runtime::Handle::current();
             let result = tokio::task::spawn_blocking(move || {
                 implementation::initialize(
                     input,
+                    &backend_config,
                     || Ok(()),
                     |phase| {
                         runtime.block_on(progress.send(InitEvent::Stage(phase)))?;

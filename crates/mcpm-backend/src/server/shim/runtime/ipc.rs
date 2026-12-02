@@ -15,13 +15,11 @@ pub(super) fn accept_connection<R, W>(
         return;
     };
     let runtime = runtime.clone();
+    let ipc_io_timeout = runtime.shim_config.timeouts.ipc_io;
     requests.spawn(async move {
         let _permit = permit;
-        let request = tokio::time::timeout(
-            Duration::from_secs(3),
-            read_frame::<_, Request>(&mut reader),
-        )
-        .await;
+        let request =
+            tokio::time::timeout(ipc_io_timeout, read_frame::<_, Request>(&mut reader)).await;
         let response = match request {
             Ok(Ok(Request::Logs(input))) => {
                 if let Err(error) = runtime.subscribe(input, &mut reader, &mut writer).await {
@@ -58,8 +56,7 @@ pub(super) fn accept_connection<R, W>(
             Err(error) => Err(error.into()),
         }
         .map_err(|error| ErrorReport::capture(&error));
-        let _ =
-            tokio::time::timeout(Duration::from_secs(3), write_frame(&mut writer, &response)).await;
+        let _ = tokio::time::timeout(ipc_io_timeout, write_frame(&mut writer, &response)).await;
     });
 }
 
@@ -118,10 +115,10 @@ impl Runtime {
         // Register before taking the initial snapshot, so no transition can fall between them.
         let mut changed = self.status.subscribe();
         changed.borrow_and_update();
-        let mut heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + input.interval(),
-            input.interval(),
-        );
+        let default_interval_ms = self.shim_config.runtime.default_status_interval_ms();
+        let interval = input.interval_with_default(default_interval_ms);
+        let timeout = input.timeout_with_default(default_interval_ms);
+        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let snapshot = self.snapshot_from(&self.shared.lock().unwrap());
@@ -129,7 +126,7 @@ impl Runtime {
             let reply: std::result::Result<Snapshot, ErrorReport> = Ok(snapshot);
             tokio::select! {
                 _ = reader.read_u8() => return Ok(()),
-                sent = tokio::time::timeout(input.timeout(), write_frame(writer, &reply)) => {
+                sent = tokio::time::timeout(timeout, write_frame(writer, &reply)) => {
                     sent.context("state Channel write timed out")??;
                 }
             }

@@ -82,7 +82,7 @@ async fn selected_archive_subtrees_and_cached_failure_identity_survive_transport
                     {"kind":"file","value":"missing.jar"},
                     {"kind":"file","value":"quoted ' mod.jar.disabled"}
                 ]})),
-                parallelism: NonZeroUsize::new(3).unwrap(),
+                parallelism: Some(NonZeroUsize::new(3).unwrap()),
             },
         )
         .await?;
@@ -169,7 +169,7 @@ async fn list_cache_counts_are_per_file_not_query_or_nested_row_and_do_not_publi
                     }),
                 },
                 selection: ListSelection::Paths(vec![mods.clone(), mods.join("full.jar.disabled")]),
-                parallelism: NonZeroUsize::new(3).unwrap(),
+                parallelism: Some(NonZeroUsize::new(3).unwrap()),
             },
         )
         .await?;
@@ -225,7 +225,7 @@ async fn host_server_scope_rejects_a_remote_registration_without_touching_its_mo
                 no_cache: true,
             },
             selection: ListSelection::Queries(selection(json!({"all":true}))),
-            parallelism: NonZeroUsize::new(1).unwrap(),
+            parallelism: Some(NonZeroUsize::new(1).unwrap()),
         },
     )
     .await;

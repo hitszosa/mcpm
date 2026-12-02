@@ -49,6 +49,8 @@ struct Runtime {
     reference: ShimRef,
     communication: Communication,
     launch_request_id: String,
+    shim_config: crate::config::ShimConfig,
+    rcon_timeout: Duration,
     shared: Mutex<Shared>,
     listeners: AtomicUsize,
     commands: AsyncMutex<CommandLane>,
@@ -68,7 +70,18 @@ struct Shared {
 }
 
 pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
-    let Bootstrap { input, record } = bootstrap;
+    let Bootstrap {
+        input,
+        record,
+        shim_config,
+        rcon_timeout_ms,
+        restart_defaults,
+    } = bootstrap;
+    let communication = input.communication.unwrap_or_default();
+    let rcon_timeout = rcon_timeout_ms
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(mcpm_lib::local::mc::server::DEFAULT_RCON_TIMEOUT);
     let directory = run_directory(&input.server)?;
     // This shim owns one server. Relative paths stay valid if its folder is renamed.
     std::env::set_current_dir(&directory).context("failed to enter shim run directory")?;
@@ -89,7 +102,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
     let configuration = GenerationConfiguration::read(
         plan.directory(),
         input.argument_port,
-        input.communication,
+        communication,
         Startup::Initial,
     )?;
     remove_obsolete_command_databases(&directory)?;
@@ -101,9 +114,14 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             .map(|receipt| receipt.snapshot.reference.run_id.as_str()),
     )?;
     let _hint = RunHint::create(&record)?;
-    let policy =
-        CompiledRestartPolicy::compile(&input.restart).context("invalid restart_on policy")?;
-    let history = history::History::create(&directory, &record.reference.run_id)?;
+    let policy = CompiledRestartPolicy::compile_with_defaults(&input.restart, &restart_defaults)
+        .context("invalid restart_on policy")?;
+    let history = history::History::create_with_limits(
+        &directory,
+        &record.reference.run_id,
+        shim_config.limits.history_bytes(),
+        shim_config.limits.history_max_responses,
+    )?;
     let (generation, command_io, spawned, rcon_ready) = spawn(&plan, configuration, 0)?;
     let (log_updates, output) = watch::channel(());
     let (status, _) = watch::channel(());
@@ -113,13 +131,22 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             server: PathBuf::new(),
             run_id: record.reference.run_id.clone(),
         },
-        communication: input.communication,
+        communication,
         launch_request_id: record.launch_request_id.clone(),
+        shim_config,
+        rcon_timeout,
         shared: Mutex::new(Shared {
-            machine: StateMachine::new(generation, rcon_ready),
-            logs: logs::Buffer::default(),
+            machine: StateMachine::with_pipe_drain_timeout(
+                generation,
+                rcon_ready,
+                shim_config.timeouts.pipe_drain,
+            ),
+            logs: logs::Buffer::with_capacity(shim_config.limits.log_capacity_per_source()),
             io_error: None,
-            events: events::Events::default(),
+            events: events::Events::with_limits(
+                shim_config.limits.events_bytes(),
+                shim_config.limits.events_max_items,
+            ),
             output: Some(log_updates),
         }),
         listeners: AtomicUsize::new(0),
@@ -138,8 +165,8 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
         eprintln!("shim readiness acknowledgement lost; Java remains managed: {error:#}");
     }
 
-    let capacity = Arc::new(Semaphore::new(64));
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let capacity = Arc::new(Semaphore::new(shim_config.runtime.max_concurrent_ipc.max(1)));
+    let mut tick = tokio::time::interval(shim_config.runtime.process_poll_interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut requests = JoinSet::new();
     let mut probes = JoinSet::new();
@@ -243,7 +270,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
     }
     // Final tail lives in a bounded receipt, not an empty resident shim.
     drop(listener);
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+    let _ = tokio::time::timeout(shim_config.timeouts.drain_on_exit, async {
         while requests.join_next().await.is_some() {}
     })
     .await;

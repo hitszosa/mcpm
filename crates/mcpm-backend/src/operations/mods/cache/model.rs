@@ -15,9 +15,13 @@ pub struct Input {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StoreOptions {
-    pub mode: crate::operations::cache::TransferPreference,
+    /// `None` resolves to Host `backend/cache.toml` `[transfer].mods_cache`.
+    #[serde(default)]
+    pub mode: Option<crate::operations::cache::TransferPreference>,
     pub force: bool,
-    pub parallelism: usize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<usize>,
     pub metadata: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

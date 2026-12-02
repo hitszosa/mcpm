@@ -5,6 +5,7 @@
 //! workspace codecs and Host-side shim lifecycle/IPC services.
 //! Execution-location selection and SSH transport remain outside this crate.
 
+pub mod config;
 pub mod operations;
 pub mod server;
 pub mod workspace;

@@ -24,8 +24,13 @@ impl Operation for List {
     type Input = Input;
     type Output = StreamingOutput<Event>;
     async fn run(input: Input) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism())
+            .get();
         let resolved = tokio::task::spawn_blocking(move || {
-            let resolved = input.scope.resolve()?;
+            let resolved = input.scope.resolve_with_config(&backend_config)?;
             resolved.environment.mods_cache()?;
             Ok::<_, anyhow::Error>(resolved)
         })
@@ -54,7 +59,7 @@ impl Operation for List {
                     resolved.scope,
                     resolved.loaders,
                     &resolved.environment,
-                    input.parallelism.get(),
+                    parallelism,
                     || sender.checkpoint(),
                     observe,
                     |file| sender.send(Event::File { file }),
@@ -77,7 +82,7 @@ impl Operation for List {
                         }
                     }
                     let mut session = ScanSession::new(resolved.loaders, &resolved.environment)
-                        .with_options(input.parallelism.get().into())?;
+                        .with_options(parallelism.into())?;
                     let paths = entries
                         .into_iter()
                         .map(|entry| entry.path().to_owned())
@@ -147,7 +152,9 @@ impl Operation for List {
 pub struct Input {
     pub scope: ScopeInput,
     pub selection: Selection,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "input", rename_all = "snake_case")]

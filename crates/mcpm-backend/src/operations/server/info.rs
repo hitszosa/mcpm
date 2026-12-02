@@ -15,6 +15,7 @@ impl Operation for Info {
     type Input = InfoInput;
     type Output = ServerInfo;
     async fn run(input: InfoInput) -> Result<ServerInfo> {
+        let backend_config = crate::config::current();
         tokio::task::spawn_blocking(move || {
             crate::workspace::require_local(&input.path)?;
             let registration = inspect_metadata(input.path)?;
@@ -32,7 +33,11 @@ impl Operation for Info {
                 return Ok(info);
             }
             if input.full_command {
-                info.start = launch::describe(&registration.path)?.map(StartCommand::from);
+                info.start = launch::describe_with_java(
+                    &registration.path,
+                    &backend_config.server.java.executable,
+                )?
+                .map(StartCommand::from);
             }
             Ok(info)
         })

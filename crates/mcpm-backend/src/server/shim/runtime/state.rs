@@ -7,16 +7,27 @@ use mcpm_lib::local::mc::{
 };
 use std::time::{Duration, Instant};
 
-const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+use crate::config::DEFAULT_PIPE_DRAIN_TIMEOUT as PIPE_DRAIN_TIMEOUT;
 
 pub(super) struct StateMachine {
     phase: Phase,
+    pipe_drain_timeout: Duration,
 }
 
 impl StateMachine {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn new(generation: Generation, rcon_ready: bool) -> Self {
+        Self::with_pipe_drain_timeout(generation, rcon_ready, PIPE_DRAIN_TIMEOUT)
+    }
+
+    pub(super) fn with_pipe_drain_timeout(
+        generation: Generation,
+        rcon_ready: bool,
+        pipe_drain_timeout: Duration,
+    ) -> Self {
         Self {
             phase: Phase::Alive(AliveState::new(generation, rcon_ready)),
+            pipe_drain_timeout,
         }
     }
 
@@ -62,7 +73,7 @@ impl StateMachine {
                 ),
             },
             Phase::Draining(draining) => Work::Draining {
-                until: draining.reaped.exited_at + PIPE_DRAIN_TIMEOUT,
+                until: draining.reaped.exited_at + self.pipe_drain_timeout,
             },
             Phase::Restarting(restarting) => Work::Restarting {
                 deadline: restarting.deadline,

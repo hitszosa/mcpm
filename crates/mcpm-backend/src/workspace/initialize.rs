@@ -23,6 +23,7 @@ pub(crate) struct LocalInitialization<'a> {
     pub metadata: MinecraftServerMetadata,
     pub force: bool,
     pub local: Option<&'a LocalConfiguration>,
+    pub config: &'a crate::config::BackendConfig,
 }
 
 /// None is an explicit registration-only request, not an instruction to infer an entry.
@@ -83,10 +84,15 @@ pub(crate) fn initialize_local<G>(
     }
     append_gitignore(&input.path)?;
     let git = prepare_git(&input.path)?;
+    let custom_template = input.config.load_custom_conf_template()?;
+    let template_options = config::TemplateOptions {
+        custom_template: custom_template.as_deref(),
+        restart_on: Some(&input.config.server.restart.default_on),
+    };
     let publication = input
         .local
         .map(|local| {
-            config::commit_import(
+            config::commit_import_with_template(
                 &input.path,
                 writer.lock(),
                 &input.metadata,
@@ -97,6 +103,7 @@ pub(crate) fn initialize_local<G>(
                     replace_conf: local.replace_conf,
                     preserve_conf_with_overrides: local.preserve_conf,
                 },
+                &template_options,
             )
         })
         .transpose()?;

@@ -1,10 +1,10 @@
 //! Operation-local lazy providers; all verified hits are collected before any miss is requested.
 
 use super::{PreparedIdentification, QueryResult, SourceResolution, SourceResult};
-use crate::operations::mods::source::{Configuration, Description, build_source};
+use crate::operations::mods::source::{Configuration, Description, build_source_with_config};
 use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::PortableError;
-use mcpm_lib::source::{Source, SourceId, SummaryRequirements};
+use mcpm_lib::source::{Source, SourceId, SourcesHttpConfig, SummaryRequirements};
 use std::{collections::HashSet, sync::Arc};
 use tokio::sync::OnceCell;
 
@@ -14,6 +14,7 @@ pub(crate) struct Sources {
     sources: Vec<PlannedSource>,
     cache_ids: Vec<String>,
     requirements: SummaryRequirements,
+    http_config: SourcesHttpConfig,
 }
 impl Sources {
     pub(crate) fn new(configurations: Vec<Configuration>) -> Result<Self> {
@@ -21,6 +22,7 @@ impl Sources {
             !configurations.is_empty(),
             "select at least one identification source"
         );
+        let http_config = crate::config::current().sources.clone();
         let mut known = HashSet::new();
         let mut sources = Vec::with_capacity(configurations.len());
         for configuration in configurations {
@@ -54,6 +56,7 @@ impl Sources {
             sources,
             cache_ids,
             requirements,
+            http_config,
         })
     }
     pub(crate) fn requirements(&self) -> SummaryRequirements {
@@ -106,7 +109,7 @@ impl Sources {
                     let client = source
                         .client
                         .get_or_init(|| async {
-                            build_source(&source.configuration)
+                            build_source_with_config(&source.configuration, &self.http_config)
                                 .map_err(|error| Arc::new(PortableError::from(error)))
                         })
                         .await;

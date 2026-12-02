@@ -21,12 +21,19 @@ pub use validation::Validator;
 pub struct Input {
     pub scope: ScopeInput,
     pub selection: SelectionInput,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 
 pub async fn start(input: Input) -> Result<StreamingOutput<Event>> {
+    let backend_config = crate::config::current();
+    let parallelism = input
+        .parallelism
+        .unwrap_or_else(|| backend_config.runtime.default_parallelism())
+        .get();
     let (resolved, selection) = tokio::task::spawn_blocking(move || {
-        let resolved = input.scope.resolve()?;
+        let resolved = input.scope.resolve_with_config(&backend_config)?;
         resolved.environment.mods_cache()?;
         Ok::<_, anyhow::Error>((resolved, input.selection.into_selection()?))
     })
@@ -38,7 +45,7 @@ pub async fn start(input: Input) -> Result<StreamingOutput<Event>> {
             resolved.loaders,
             resolved.hide_unrecognized,
             &resolved.environment,
-            input.parallelism.get(),
+            parallelism,
             || sender.checkpoint(),
             |event| sender.send(event),
         )

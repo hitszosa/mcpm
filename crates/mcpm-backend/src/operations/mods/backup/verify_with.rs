@@ -17,8 +17,11 @@ impl Operation for VerifyWith {
     type Input = VerifyWithInput;
     type Output = StreamingOutput<VerifyWithEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| crate::config::current().runtime.default_parallelism());
         Ok(blocking_stream(move |sender| {
-            let computed = backup::checksum(&input.directory, input.parallelism, |event| {
+            let computed = backup::checksum(&input.directory, parallelism, |event| {
                 sender.send(VerifyWithEvent::Progress(event.into()))
             })
             .with_context(|| {
@@ -61,7 +64,9 @@ impl Operation for VerifyWith {
 pub struct VerifyWithInput {
     pub directory: PathBuf,
     pub targets: Vec<Target>,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum VerifyWithEvent {

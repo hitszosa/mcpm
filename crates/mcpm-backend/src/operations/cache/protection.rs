@@ -11,6 +11,23 @@ pub fn check_protection(
     destinations: &[PathBuf],
     bypass: bool,
 ) -> Result<ModsCacheSelection> {
+    check_protection_with_config(
+        &crate::config::current(),
+        selection,
+        writes,
+        destinations,
+        bypass,
+    )
+}
+
+pub(super) fn check_protection_with_config(
+    config: &crate::config::BackendConfig,
+    selection: ModsCacheSelection,
+    writes: bool,
+    destinations: &[PathBuf],
+    bypass: bool,
+) -> Result<ModsCacheSelection> {
+    let selection = config.resolve_cache_selection(selection)?;
     if bypass {
         return Ok(selection);
     }
@@ -49,12 +66,14 @@ struct ProtectedStashCache {
     server: PathBuf,
 }
 
-pub(super) fn open(
+pub(super) fn open_with_config(
+    config: &crate::config::BackendConfig,
     input: super::CacheInput,
     writes: bool,
     destinations: &[PathBuf],
 ) -> Result<mcpm_lib::local::cache::mods::ModsCacheDir> {
-    check_protection(
+    check_protection_with_config(
+        config,
         input.selection,
         writes,
         destinations,

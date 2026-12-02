@@ -13,6 +13,7 @@ reqwest = { workspace = true, features = ["rustls-tls"] }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+toml = { workspace = true }
 tokio = { workspace = true, features = ["rt", "fs", "io-util", "io-std", "net", "time", "sync", "process"] }
 tempfile = { workspace = true }
 tracing = { workspace = true }

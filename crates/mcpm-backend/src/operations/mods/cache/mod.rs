@@ -298,15 +298,25 @@ impl Operation for Cache {
     async fn run(input: Input) -> Result<Self::Output> {
         use super::identification::Sources;
         use std::sync::Arc;
+        let backend_config = crate::config::current();
         let identification = input.identification;
         let sources = identification
             .as_ref()
             .map(|options| Sources::new(options.sources.clone()))
             .transpose()?
             .map(Arc::new);
-        let parallelism = input.options.parallelism.max(1);
+        let parallelism = input
+            .options
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism().get())
+            .max(1);
+        let mode = input
+            .options
+            .mode
+            .map(Into::into)
+            .unwrap_or(backend_config.cache.transfer.mods_cache);
         let (resolved, selection) = tokio::task::spawn_blocking(move || {
-            let resolved = input.scope.resolve()?;
+            let resolved = input.scope.resolve_with_config(&backend_config)?;
             resolved.environment.require_mods_cache()?;
             Ok::<_, anyhow::Error>((resolved, input.selection.into_selection()?))
         })
@@ -325,7 +335,7 @@ impl Operation for Cache {
                     &stored_environment,
                     Options {
                         loaders: resolved.loaders,
-                        mode: input.options.mode.into(),
+                        mode,
                         refresh: if input.options.force {
                             MetadataRefresh::Force
                         } else {

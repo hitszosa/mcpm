@@ -24,7 +24,9 @@ pub struct IdentInput {
     pub selection: Selection,
     pub sources: Vec<Configuration>,
     pub force: bool,
-    pub parallelism: usize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<usize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum IdentEvent {
@@ -73,21 +75,27 @@ impl Operation for Ident {
     type Input = IdentInput;
     type Output = StreamingOutput<IdentEvent>;
     async fn run(input: IdentInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         let sources = Arc::new(Sources::new(input.sources)?);
         let original = input.cache.clone();
+        let open_config = backend_config.clone();
         let (cache, ids) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let cache = super::super::protection::open(input.cache, true, &[])?;
+            let cache =
+                super::super::protection::open_with_config(&open_config, input.cache, true, &[])?;
             let ids = input.selection.resolve(&cache)?;
             Ok((Arc::new(cache), ids))
         })
         .await??;
+        let parallelism = input
+            .parallelism
+            .unwrap_or_else(|| backend_config.runtime.default_parallelism().get())
+            .max(1);
         Ok(StreamingOutput::new(move |sender| async move {
             sender.send(IdentEvent::Selected(ids.len())).await?;
             let mut summary = QuerySummary {
                 total: ids.len(),
                 ..Default::default()
             };
-            let parallelism = input.parallelism.max(1);
             for window in ids.chunks(parallelism) {
                 sender.checkpoint()?;
                 let mut active = tokio::task::JoinSet::new();
@@ -96,10 +104,11 @@ impl Operation for Ident {
                     let sources = sources.clone();
                     let cache = cache.clone();
                     let original = original.clone();
+                    let config = backend_config.clone();
                     active.spawn(async move {
                         (
                             index,
-                            refresh_one(cache, original, sources, id, input.force).await,
+                            refresh_one(config, cache, original, sources, id, input.force).await,
                         )
                     });
                 }
@@ -143,6 +152,7 @@ impl Operation for Ident {
 }
 
 async fn refresh_one(
+    config: Arc<crate::config::BackendConfig>,
     cache: Arc<ModsCacheDir>,
     original: CacheInput,
     sources: Arc<Sources>,
@@ -171,7 +181,7 @@ async fn refresh_one(
     let matches = identification.new_matches();
     let directory = cache.path().to_owned();
     let finished = tokio::task::spawn_blocking(move || -> Result<_> {
-        let current = reopen(original, directory)?;
+        let current = reopen(&config, original, directory)?;
         let mut failures = Vec::new();
         for (source, matched) in matches {
             if let Err(error) = matched.and_then(|matched| {
@@ -203,9 +213,20 @@ async fn refresh_one(
     })
 }
 
-fn reopen(original: CacheInput, directory: PathBuf) -> Result<ModsCacheDir> {
-    super::super::check_protection(original.selection, true, &[], original.no_protect_stash)?;
-    super::super::protection::open(
+fn reopen(
+    config: &crate::config::BackendConfig,
+    original: CacheInput,
+    directory: PathBuf,
+) -> Result<ModsCacheDir> {
+    super::super::protection::check_protection_with_config(
+        config,
+        original.selection,
+        true,
+        &[],
+        original.no_protect_stash,
+    )?;
+    super::super::protection::open_with_config(
+        config,
         CacheInput {
             selection: ModsCacheSelection::Directory { path: directory },
             no_protect_stash: original.no_protect_stash,

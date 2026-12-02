@@ -1,7 +1,12 @@
 //! Run-owned command outcomes: relative-path storage, lifetime deduplication and bounded responses.
 
 use super::{publish, read_optional};
-use crate::operations::server::shim::{Channel, CommandOutcome, CommandResult, CommandStatus};
+use crate::{
+    config::{
+        DEFAULT_HISTORY_MAX_BYTES as MAX_BYTES, DEFAULT_HISTORY_MAX_RESPONSES as MAX_RESPONSES,
+    },
+    operations::server::shim::{Channel, CommandOutcome, CommandResult, CommandStatus},
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,22 +15,33 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-
-const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_RESPONSES: usize = 256;
 pub(super) struct History {
     directory: PathBuf,
     responses: VecDeque<(PathBuf, usize)>,
     bytes: usize,
+    max_bytes: usize,
+    max_responses: usize,
 }
 impl History {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn create(directory: &Path, run_id: &str) -> Result<Self> {
+        Self::create_with_limits(directory, run_id, MAX_BYTES, MAX_RESPONSES)
+    }
+
+    pub fn create_with_limits(
+        directory: &Path,
+        run_id: &str,
+        max_bytes: usize,
+        max_responses: usize,
+    ) -> Result<Self> {
         let directory = directory.join(format!("commands-{run_id}"));
         std::fs::create_dir(&directory).context("failed to create command history")?;
         Ok(Self {
             directory,
             responses: VecDeque::new(),
             bytes: 0,
+            max_bytes: max_bytes.max(1024),
+            max_responses: max_responses.max(1),
         })
     }
     /// Returns an existing retained outcome without claiming a new ID on disk.
@@ -83,7 +99,7 @@ impl History {
             self.bytes += bytes;
             self.responses.push_back((ticket.path, bytes));
         }
-        while self.bytes > MAX_BYTES || self.responses.len() > MAX_RESPONSES {
+        while self.bytes > self.max_bytes || self.responses.len() > self.max_responses {
             let (path, bytes) = self
                 .responses
                 .pop_front()

@@ -48,8 +48,12 @@ impl Operation for AddLoader {
     type Output = StreamingOutput<AddLoaderEvent>;
 
     async fn run(input: AddLoaderInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(StreamingOutput::new(move |sender| async move {
-            let download_config = DownloadConfig::decode(&input.download_config)?;
+            let download_config = match input.download_config {
+                Some(bytes) => DownloadConfig::decode(&bytes)?,
+                None => backend_config.download_config(&input.download_overrides)?,
+            };
             let downloader = sources::downloader(&download_config)?;
             let server_info = install_on_existing_server(
                 input.path,
@@ -58,6 +62,7 @@ impl Operation for AddLoader {
                 input.force,
                 &downloader,
                 None,
+                backend_config,
                 &sender,
                 Some,
             )
@@ -78,7 +83,10 @@ pub struct AddLoaderInput {
     pub family: LoaderFamily,
     #[serde(default)]
     pub loader_version: Option<String>,
-    pub download_config: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_config: Option<Vec<u8>>,
+    #[serde(default)]
+    pub download_overrides: crate::config::DownloadOverrides,
     #[serde(default)]
     pub force: bool,
 }
@@ -257,6 +265,7 @@ pub(super) async fn install_on_existing_server<E, F>(
     force: bool,
     downloader: &Downloader,
     prepared_plan: Option<PreparedInstallerPlan>,
+    backend_config: Arc<crate::config::BackendConfig>,
     sender: &StreamSender<E>,
     map_event: F,
 ) -> Result<ServerInfo>
@@ -463,10 +472,11 @@ where
 
     let family = release.family();
     let loader_version = release.loader_version().to_owned();
+    let default_java = backend_config.server.java.executable.clone();
     let stage_span = tracing::Span::current();
     let stage_result = tokio::task::spawn_blocking(move || {
         let _entered = stage_span.enter();
-        let result = loader_install::stage_and_verify_with_hook(
+        let result = loader_install::stage_and_verify_with_java(
             &snapshot,
             &staging,
             &InstallRequest {
@@ -477,6 +487,7 @@ where
                 round: 1,
                 cancel: Some(cancel.as_ref()),
             },
+            &default_java,
             || {
                 let _ = verify_tx.send(());
             },
@@ -518,6 +529,7 @@ where
 
     // Stage 5 & 6: exclusive lock commit window + staging cleanup + ServerInfo snapshot.
     // Once entered, stream disconnects are ignored so publication always completes consistently.
+    let default_java_executable = backend_config.server.java.executable.clone();
     let server_info = tokio::task::spawn_blocking(move || -> Result<ServerInfo> {
         let lock = config::ServerLock::acquire_write(&snapshot.root)
             .context("server is busy or another operation holds the server lock")?;
@@ -543,7 +555,8 @@ where
         let server = MinecraftServer::inspect(&snapshot.root)
             .map_err(MinecraftServerError::into_diagnostic)?;
         let mut info = ServerInfo::from_server(&server)?;
-        info.start = launch::describe(&snapshot.root)?.map(StartCommand::from);
+        info.start = launch::describe_with_java(&snapshot.root, &default_java_executable)?
+            .map(StartCommand::from);
         Ok(info)
     })
     .await??;
@@ -772,7 +785,8 @@ mod tests {
             path: modded.path().to_path_buf(),
             family: LoaderFamily::Fabric,
             loader_version: None,
-            download_config: DownloadConfig::default().encode().unwrap(),
+            download_config: Some(DownloadConfig::default().encode().unwrap()),
+            download_overrides: Default::default(),
             force: false,
         })
         .await

@@ -13,10 +13,15 @@ impl Operation for Verify {
     type Input = VerifyInput;
     type Output = StreamingOutput<VerifyEvent>;
     async fn run(input: VerifyInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(stream::blocking_stream(move |sender| {
-            let cache = protection::open(input.cache, input.autoremove, &[])?;
+            let cache =
+                protection::open_with_config(&backend_config, input.cache, input.autoremove, &[])?;
             let parallelism = if matches!(&input.selection, Selection::All) {
-                input.parallelism.get()
+                input
+                    .parallelism
+                    .unwrap_or_else(|| backend_config.runtime.default_parallelism())
+                    .get()
             } else {
                 1
             };

@@ -17,23 +17,39 @@ const CAPACITY_PER_SOURCE: usize = MAX_LOG_BLOCK_BYTES;
 const MERGE_CHUNK_BYTES: usize = 8 * 1024;
 const FRAMED_LOG_MAGIC: &[u8; 8] = b"MCPMLOG\x01";
 
-#[derive(Default)]
 pub(super) struct Buffer {
     chunks: VecDeque<LogChunk>,
     latest: u64,
     source_bytes: [usize; 2],
+    capacity_per_source: usize,
     pub closed: bool,
 }
 
+impl Default for Buffer {
+    fn default() -> Self {
+        Self::with_capacity(CAPACITY_PER_SOURCE)
+    }
+}
+
 impl Buffer {
+    pub fn with_capacity(capacity_per_source: usize) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            latest: 0,
+            source_bytes: [0; 2],
+            capacity_per_source: capacity_per_source.max(1024),
+            closed: false,
+        }
+    }
+
     pub fn push(&mut self, source: Source, mut bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
         let mut seq = self.latest;
         self.latest += bytes.len() as u64;
-        if bytes.len() > CAPACITY_PER_SOURCE {
-            let skip = bytes.len() - CAPACITY_PER_SOURCE;
+        if bytes.len() > self.capacity_per_source {
+            let skip = bytes.len() - self.capacity_per_source;
             bytes.drain(..skip);
             seq += skip as u64;
         }
@@ -51,8 +67,8 @@ impl Buffer {
             self.chunks.push_back(LogChunk { seq, source, bytes });
         }
 
-        // Enforce an independent 1 MiB cap per source so heavy stdout never evicts stderr.
-        while self.source_bytes[idx] > CAPACITY_PER_SOURCE {
+        // Enforce an independent cap per source so heavy stdout never evicts stderr.
+        while self.source_bytes[idx] > self.capacity_per_source {
             let Some(pos) = self.chunks.iter().position(|chunk| chunk.source == source) else {
                 break;
             };
@@ -163,7 +179,18 @@ impl Buffer {
         file.sync_all().context("failed to sync retained log bytes")
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn restore(directory: &Path, run_id: &str, range: &CursorRange) -> Result<Self> {
+        Self::restore_with_capacity(directory, run_id, range, CAPACITY_PER_SOURCE)
+    }
+
+    pub fn restore_with_capacity(
+        directory: &Path,
+        run_id: &str,
+        range: &CursorRange,
+        capacity_per_source: usize,
+    ) -> Result<Self> {
+        let capacity_per_source = capacity_per_source.max(1024);
         ensure!(
             range.oldest <= range.latest,
             "invalid retained log cursor range"
@@ -191,7 +218,10 @@ impl Buffer {
             let seq = u64::from_le_bytes(header[0..8].try_into().unwrap());
             let source = decode_source(header[8])?;
             let len = u32::from_le_bytes(header[9..13].try_into().unwrap()) as usize;
-            ensure!(len > 0 && len <= CAPACITY_PER_SOURCE, "invalid retained chunk length");
+            ensure!(
+                len > 0 && len <= capacity_per_source,
+                "invalid retained chunk length"
+            );
             ensure!(
                 seq >= prev_end,
                 "retained log chunks are out of order or overlapping"
@@ -208,7 +238,7 @@ impl Buffer {
                 .checked_add(len)
                 .context("retained log byte count overflow")?;
             ensure!(
-                source_bytes[idx] <= CAPACITY_PER_SOURCE,
+                source_bytes[idx] <= capacity_per_source,
                 "retained log exceeds per-source byte limit"
             );
             let mut bytes = vec![0u8; len];
@@ -238,6 +268,7 @@ impl Buffer {
             chunks,
             latest: range.latest,
             source_bytes,
+            capacity_per_source,
             closed: true,
         })
     }

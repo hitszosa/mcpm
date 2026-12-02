@@ -81,7 +81,9 @@ impl From<backup::Stage> for Stage {
 pub struct CreateInput {
     pub path: PathBuf,
     pub name: String,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum CreateEvent {
@@ -95,7 +97,9 @@ pub struct SwitchInput {
     pub path: PathBuf,
     pub selector: Selector,
     pub force: bool,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum SwitchEvent {
@@ -107,7 +111,9 @@ pub enum SwitchEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StatusInput {
     pub path: PathBuf,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum StatusEvent {
@@ -277,7 +283,9 @@ pub struct DeletionResult {
 pub struct VerifyInput {
     pub path: PathBuf,
     pub selectors: Vec<Selector>,
-    pub parallelism: NonZeroUsize,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<NonZeroUsize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum VerifyEvent {

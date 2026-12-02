@@ -17,8 +17,8 @@ use mcpm_lib::{
     local::{
         codec::Codec,
         mc::server::{
-            MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, VANILLA_SERVER_JAR,
-            config, launch, loader_install::InstallCancelled, properties,
+            MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, config, launch,
+            loader_install::InstallCancelled, properties,
         },
     },
 };
@@ -43,27 +43,38 @@ impl Operation for New {
     type Output = StreamingOutput<NewEvent>;
 
     async fn run(input: NewInput) -> Result<Self::Output> {
+        let backend_config = crate::config::current();
         Ok(StreamingOutput::new(move |sender| async move {
-            let (config_bytes, path) = match &input {
+            let (config, encoded_download_config, path) = match &input {
                 NewInput::Prepare {
                     path,
                     download_config,
+                    download_overrides,
                     ..
-                } => (download_config, path),
-                NewInput::Install { prepared, .. } => (&prepared.download_config, &prepared.path),
+                } => {
+                    let resolved = match download_config {
+                        Some(bytes) => DownloadConfig::decode(bytes)?,
+                        None => backend_config.download_config(download_overrides)?,
+                    };
+                    let encoded = resolved.encode()?;
+                    (resolved, encoded, path)
+                }
+                NewInput::Install { prepared, .. } => {
+                    let resolved = DownloadConfig::decode(&prepared.download_config)?;
+                    (resolved, prepared.download_config.clone(), &prepared.path)
+                }
             };
             // Check before constructing any network work; installation checks again after consent.
             target(path)?;
-            let config = DownloadConfig::decode(config_bytes)?;
             let downloader = sources::downloader(&config)?;
 
             match input {
                 NewInput::Prepare {
                     path,
                     version,
-                    download_config,
                     rcon_requested,
                     loader,
+                    ..
                 } => {
                     if loader.is_some() {
                         loader::prepare_installer_plan(&downloader).await?;
@@ -100,7 +111,7 @@ impl Operation for New {
                     let prepared = Prepared {
                         path,
                         release: release.encode()?,
-                        download_config,
+                        download_config: encoded_download_config,
                         loader: prepared_loader,
                     };
                     sender.send(NewEvent::Prepared(Box::new(prepared))).await?;
@@ -138,6 +149,7 @@ impl Operation for New {
                                 git,
                                 rcon,
                                 &downloader,
+                                backend_config.clone(),
                                 observe,
                             ),
                         )
@@ -152,6 +164,7 @@ impl Operation for New {
                             false,
                             &downloader,
                             prepared_plan,
+                            backend_config.clone(),
                             &sender,
                             map_loader_event(prepared_loader.family),
                         )
@@ -190,7 +203,10 @@ pub enum NewInput {
     Prepare {
         path: PathBuf,
         version: String,
-        download_config: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        download_config: Option<Vec<u8>>,
+        #[serde(default)]
+        download_overrides: crate::config::DownloadOverrides,
         #[serde(default)]
         rcon_requested: bool,
         #[serde(default)]
@@ -355,6 +371,7 @@ async fn prepare_vanilla(
     Ok((path, release))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn install_vanilla(
     prepared: Prepared,
     accept_eula: bool,
@@ -362,6 +379,7 @@ async fn install_vanilla(
     git: bool,
     rcon: Option<RconOptions>,
     downloader: &Downloader,
+    backend_config: std::sync::Arc<crate::config::BackendConfig>,
     observe: impl Fn(Update) -> Result<()> + Send + Sync + 'static,
 ) -> Result<(Installed, PathBuf)> {
     git::validate_options(git, no_git)?;
@@ -378,8 +396,9 @@ async fn install_vanilla(
     }
     let version = release.id().to_owned();
     let java_major = release.java_major();
+    let vanilla_jar = backend_config.server.defaults.vanilla_jar.clone();
     release
-        .download_to_with_progress(downloader, &path.join(VANILLA_SERVER_JAR), &|event| {
+        .download_to_with_progress(downloader, &path.join(&vanilla_jar), &|event| {
             observe(download_update(event))
         })
         .await
@@ -392,12 +411,17 @@ async fn install_vanilla(
         .create_new(true)
         .open(path.join("eula.txt"))
         .context("server.jar was downloaded, but creating eula.txt failed")?;
-    writeln!(eula, "# {}\neula={}", download::eula::EULA_URL, accept_eula)
-        .context("server.jar was downloaded, but writing eula.txt failed")?;
+    writeln!(
+        eula,
+        "# {}\neula={}",
+        downloader.official().eula_url,
+        accept_eula
+    )
+    .context("server.jar was downloaded, but writing eula.txt failed")?;
     let rcon_status = if release.release_time().timestamp() < RCON_PROPERTIES_SINCE {
         RconStatus::UnsupportedVersion
     } else if let Some(options) = rcon {
-        let port = options.port.unwrap_or(properties::DEFAULT_RCON_PORT);
+        let port = options.port.unwrap_or(backend_config.server.rcon.port);
         let password = options
             .password
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -408,8 +432,18 @@ async fn install_vanilla(
     } else {
         RconStatus::Disabled
     };
-    let draft = config::vanilla_server()?;
+    let custom_template = backend_config.load_custom_conf_template()?;
+    let template_options = config::TemplateOptions {
+        custom_template: custom_template.as_deref(),
+        restart_on: Some(&backend_config.server.restart.default_on),
+    };
+    let draft = config::vanilla_server_with_defaults(
+        &vanilla_jar,
+        backend_config.server.defaults.nogui,
+        &template_options,
+    )?;
     let final_path = path.clone();
+    let init_config = backend_config.clone();
     let initialized = tokio::task::spawn_blocking(move || initialize::initialize_local(
         LocalInitialization {
             path,
@@ -421,6 +455,7 @@ async fn install_vanilla(
                 conf_overrides: Default::default(),
                 preserve_conf: false,
             }),
+            config: &init_config,
         },
         || observe(("Initializing Local workspace...".into(), None)),
         |_| observe(("Initializing Local workspace...".into(), None)),
@@ -429,7 +464,9 @@ async fn install_vanilla(
     )).await?
         .with_context(|| format!("server.jar and eula.txt were written to {final_path:?}, but workspace initialization failed; inspect completed files before retrying"))?;
     let mut server = ServerInfo::from_server(&initialized.server)?;
-    server.start = launch::describe(&final_path)?.map(StartCommand::from);
+    server.start =
+        launch::describe_with_java(&final_path, &backend_config.server.java.executable)?
+            .map(StartCommand::from);
     Ok((
         Installed {
             server,
