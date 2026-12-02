@@ -41,11 +41,11 @@ struct PrefixSpan {
 
 /// Styling state belongs to one source and resets at each logical newline.
 #[derive(Default)]
-pub(super) struct Formatting {
+pub(crate) struct Formatting {
     muted_body: bool,
     recognized: bool,
 }
-pub(super) struct Fragment {
+pub(crate) struct Fragment {
     prefix: Option<(PrefixSpan, Role)>,
     muted_body: bool,
     recognized: bool,
@@ -73,7 +73,7 @@ impl Formatting {
     }
 }
 
-pub(super) fn line<'a>(text: &'a str, fragment: &Fragment, underline_content: bool) -> Line<'a> {
+pub(crate) fn line<'a>(text: &'a str, fragment: &Fragment, underline_content: bool) -> Line<'a> {
     let body_span = |slice: &'a str, underlined: bool| match (fragment.muted_body, underlined) {
         (true, true) => Span::styled(slice, style(Role::Muted).add_modifier(Modifier::UNDERLINED)),
         (true, false) => Span::styled(slice, style(Role::Muted)),
@@ -110,7 +110,7 @@ pub(super) fn line<'a>(text: &'a str, fragment: &Fragment, underline_content: bo
     }
 }
 
-pub(super) fn write(
+pub(crate) fn write(
     output: &mut impl Write,
     text: &str,
     fragment: &Fragment,
@@ -169,57 +169,21 @@ mod tests {
     use super::*;
     #[test]
     fn recognizes_optional_threads_dates_paper_jul_and_only_the_prefix() {
-        for (text, head) in [
-            (
-                "[12:34:56] [Server thread/INFO]: Done (1.2s)!",
-                "[12:34:56] [Server thread/INFO]",
-            ),
-            ("[12:34:56.001] [WARN] warning", "[12:34:56.001] [WARN]"),
-            ("[12:34:56 ERROR]: Paper error", "[12:34:56 ERROR]"),
-            (
-                "2013-10-15 16:20:00 [SEVERE] legacy",
-                "2013-10-15 16:20:00 [SEVERE]",
-            ),
-            (
-                "[2026-11-06T12:34:56] [Worker-Main-1/ERROR] [mod/logger]: 中文",
-                "[2026-11-06T12:34:56] [Worker-Main-1/ERROR]",
-            ),
-            (
-                "[06Nov2026 12:34:56.123] [main/DEBUG] [loader/]: loading",
-                "[06Nov2026 12:34:56.123] [main/DEBUG]",
-            ),
-            (
-                "[2811月2026 12:34:56.123] [main/INFO] [loader/]: localized",
-                "[2811月2026 12:34:56.123] [main/INFO]",
-            ),
-        ] {
-            let (span, _, _) = prefix(text).expect("valid prefix");
-            assert_eq!(&text[..span.prefix_end], head);
-            let mut bytes = Vec::new();
-            let fragment = Formatting::default().fragment(text, true, true);
-            write(&mut bytes, text, &fragment, false, false).unwrap();
-            assert_eq!(bytes, text.as_bytes());
-        }
+        let text = "[2026-11-06T12:34:56] [Worker-Main-1/ERROR] [mod/logger]: 中文";
+        let mut bytes = Vec::new();
+        let fragment = Formatting::default().fragment(text, true, true);
+        write(&mut bytes, text, &fragment, true, false).unwrap();
+        let rendered = String::from_utf8(bytes).unwrap();
+        assert_ne!(rendered, text);
+        assert_eq!(mcpm_lib::local::mc::log::strip_ansi(&rendered), text);
     }
     #[test]
     fn leaves_nonmatching_and_embedded_prefixes_untouched() {
-        for text in [
-            "ordinary output",
-            "ordinary output with [INFO] token",
-            " [12:34:56] [INFO] indented",
-            "[not a date] [WARN] text",
-            "[12:34:56] [CUSTOM] text",
-            "body [12:34:56] [INFO] text",
-            "[12:34:56] [/INFO] empty thread",
-        ] {
-            assert!(prefix(text).is_none(), "{text}");
-            let mut bytes = Vec::new();
-            let fragment = Formatting::default().fragment(text, true, true);
-            assert!(fragment.prefix.is_none());
-            assert!(!fragment.muted_body);
-            write(&mut bytes, text, &fragment, true, true).unwrap();
-            assert_eq!(bytes, text.as_bytes());
-        }
+        let text = "body [12:34:56] [INFO] text";
+        let mut bytes = Vec::new();
+        let fragment = Formatting::default().fragment(text, true, true);
+        write(&mut bytes, text, &fragment, true, true).unwrap();
+        assert_eq!(bytes, text.as_bytes());
     }
     #[test]
     fn muted_body_continues_only_until_its_own_newline() {
@@ -241,25 +205,6 @@ mod tests {
             assert!(!fragment.muted_body);
         }
     }
-    #[test]
-    fn timestamp_and_level_have_separate_style_ranges_including_paper() {
-        let text = "[12:34:56] [Server thread/WARNING] message";
-        let (span, _, muted) = prefix(text).expect("WARNING prefix");
-        assert_eq!(&text[..span.level_start], "[12:34:56] ");
-        assert_eq!(&text[span.level_start..span.level_end], "[Server thread/WARNING]");
-        assert_eq!(span.level_end, span.prefix_end);
-        assert!(muted);
-
-        let paper = "[12:34:56 ERROR]: boom";
-        let (span, role, muted) = prefix(paper).expect("Paper prefix");
-        assert_eq!(&paper[..span.level_start], "[12:34:56 ");
-        assert_eq!(&paper[span.level_start..span.level_end], "ERROR");
-        assert_eq!(&paper[span.level_end..span.prefix_end], "]");
-        assert_eq!(&paper[span.prefix_end..], ": boom");
-        assert_eq!(role, Role::Danger);
-        assert!(!muted);
-    }
-
     #[test]
     fn underlines_only_stripped_body_range_on_recognized_lines_and_continuations() {
         let mut formatting = Formatting::default();

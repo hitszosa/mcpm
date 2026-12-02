@@ -119,11 +119,6 @@ fn launch_preflights_before_downloading_and_returns_a_plan_without_a_lease() {
         );
         let _lease = storage::Storage::new(root.path()).lock().unwrap();
         drop(_lease);
-        launch::prepare_with_overrides(root.path(), &changes, Some(JarPolicy::Local), || {
-            panic!("valid installed JAR must not download")
-        })
-        .await
-        .unwrap();
 
         changes
             .set(

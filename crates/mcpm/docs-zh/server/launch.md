@@ -15,7 +15,7 @@ mcpm launch --server ./server
 mcpm launch --server ./server --detach
 ```
 
-命令输出运行 ID 后返回；之后可使用 `mcpm attach --server ./server` 重新连接。
+命令输出运行 ID 后返回；之后可使用 `mcpm attach --server ./server` 重新连接，或使用 [`mcpm status`](status.md) 只读查看运行状态。
 
 ## `mcpm launch`
 
@@ -33,7 +33,7 @@ mcpm launch [OPTIONS]
 
 | 选项 | 说明 |
 | --- | --- |
-| `--server <PATH>` | 已登记的服务端目录，默认当前目录。 |
+| `-s`, `--server <PATH>` | 已登记的服务端目录，默认当前目录。 |
 
 #### 启动覆盖
 
@@ -64,6 +64,7 @@ mcpm launch [OPTIONS]
 | --- | --- |
 | `-c`, `--communication <MODE>` | 命令通道：`auto`（默认）、`rcon` 或 `stdin`。 |
 | `-D`, `--detach` | 启动后输出运行 ID 并返回，不进入交互界面。 |
+| `-w`, `--wait [STATE]` | 配合 `-D` 使用，等待服务端到达 `done`（默认）或 `rcon` 后再输出运行 ID 并返回。 |
 | `--no-ui` | 使用 Console/Raw 输出，不显示 TUI 输入区。 |
 | `--input-height <LINES>` | TUI 输入区初始高度，最小 3 行，默认 4。 |
 
@@ -146,7 +147,7 @@ nogui = true
 
 ### 路径与参数
 
-- `process.workingDirectory` 指定 Java 的工作目录；省略时使用服务端根目录。
+- `process.workingDirectory` 指定 Java 的工作目录，默认使用服务端根目录；`server.properties` 也从该工作目录读取。
 - `java.executable` 写裸名称时从 `PATH` 查找；写相对路径时从服务端根目录解析。
 - 参数数组中的每个字符串对应一个 argv，不经过 Shell 展开。
 - 入口支持 `class`、`jar` 和 `module`。
@@ -201,8 +202,8 @@ mcpm attach [OPTIONS]
 
 | 选项 | 说明 |
 | --- | --- |
-| `--server <PATH>` | 已登记的服务端目录，默认当前目录。 |
-| `--history-lines <LINES>` | 回放的历史行数；默认使用终端高度，无法取得时为 24。 |
+| `-s`, `--server <PATH>` | 已登记的服务端目录，默认当前目录。 |
+| `-n`, `--history-lines <LINES>` | 回放的历史行数；默认使用终端高度，无法取得时为 24。 |
 | `--input-height <LINES>` | TUI 输入区初始高度，最小 3 行，默认 4。 |
 | `--no-ui` | 使用 Console/Raw 输出，不显示 TUI 输入区。 |
 

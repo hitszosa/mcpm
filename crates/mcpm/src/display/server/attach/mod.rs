@@ -16,12 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{format_exit, log, text};
+use text::sanitize_field;
+
 mod debug;
 mod inline;
-mod log;
 mod speed;
 mod suggestions;
-mod text;
 pub(crate) use inline::modifier_name;
 pub(crate) use suggestions::help_page_count;
 
@@ -752,40 +753,7 @@ impl Drop for Display {
         });
     }
 }
-/// Formats a classified Java termination reason for attach diagnostics and raw exit notices.
-pub(crate) fn format_exit(exit: &ExitReason) -> String {
-    match exit {
-        ExitReason::KilledByUser => "KilledByUser".into(),
-        ExitReason::KilledByMcpm {
-            exit: LaunchExit::Signal(ExitReason::SIGKILL),
-        } => "KilledByMcpm(SIGKILL)".into(),
-        ExitReason::KilledByMcpm { .. } => "KilledByMcpm".into(),
-        ExitReason::Exited => "EXITED(0)".into(),
-        ExitReason::Crashed {
-            code,
-            crash_report: Some(report),
-        } => {
-            let path = sanitize_field(&report.path);
-            match &report.analysis {
-                Ok(analysis) if analysis.report_type == CrashReportType::Watchdog => {
-                    format!("CRASHED({code}, watchdog, {path})")
-                }
-                Ok(_) | Err(_) => format!("CRASHED({code}, {path})"),
-            }
-        }
-        ExitReason::Crashed {
-            code,
-            crash_report: None,
-        } => format!("CRASHED({code})"),
-    }
-}
-
-fn sanitize_field(value: &str) -> String {
-    text::clean(value)
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .collect()
-}
+/// Formats a restarting banner block for inline TUI and Console output.
 
 fn restart_info_lines(rule: &str, delay_ms: u64, waiting: bool) -> Vec<Line<'static>> {
     let field = |label: &'static str, value: String| {

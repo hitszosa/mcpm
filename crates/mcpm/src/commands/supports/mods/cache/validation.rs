@@ -273,18 +273,56 @@ mod tests {
                 file("one.jar", true),
                 file("one.jar", false),
             ],
-            vec![progress(0), progress(1), progress(2), done()],
             vec![
                 progress(0),
                 progress(1),
                 progress(2),
-                file("one.jar", false),
+                file("one.jar", true),
                 file("two.jar", false),
                 done(),
             ],
         ] {
             let mut validator = Validator::default();
-            assert!(events.iter().any(|event| validator.accept(event).is_err()));
+            let (invalid, prior) = events.split_last().unwrap();
+            for event in prior {
+                validator.accept(event).unwrap();
+            }
+            assert!(validator.accept(invalid).is_err());
+        }
+        for (summary, expected_error) in [
+            (
+                Summary {
+                    files: 1,
+                    objects_reused: 1,
+                    ..Default::default()
+                },
+                "file count mismatch",
+            ),
+            (
+                Summary {
+                    files: 2,
+                    objects_added: 1,
+                    ..Default::default()
+                },
+                "object totals mismatch",
+            ),
+        ] {
+            let mut validator = Validator::default();
+            for event in [
+                progress(0),
+                progress(1),
+                progress(2),
+                Event::StageDone {
+                    stage: Stage::Import,
+                    success: true,
+                },
+                file("one.jar", false),
+                file("two.jar", false),
+            ] {
+                validator.accept(&event).unwrap();
+            }
+            let error = validator.accept(&Event::Done(summary)).unwrap_err();
+            assert!(error.to_string().contains(expected_error), "{error}");
         }
         let mut invalid = file("one.jar", true);
         if let Event::File(record) = &mut invalid {

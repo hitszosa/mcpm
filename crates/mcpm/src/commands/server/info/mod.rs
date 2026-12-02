@@ -27,7 +27,7 @@ pub(super) struct InfoArgs {
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
     /// Upgrade legacy registration; confirm a detected Vanilla identity in the local console.
-    #[arg(long)]
+    #[arg(short = 'u', long)]
     upgrade: bool,
     /// Show the complete startup command generated from launch.toml and conf.toml.
     #[arg(long)]

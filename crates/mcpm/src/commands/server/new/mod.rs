@@ -75,21 +75,21 @@ pub(super) struct NewArgs {
     #[arg(value_name = "DIR_PATH", default_value = ".")]
     path: PathBuf,
     /// Exact Minecraft version, latest release, or latest-snapshot.
-    #[arg(long, value_name = "VERSION", default_value = "latest")]
+    #[arg(short = 'v', long, value_name = "VERSION", default_value = "latest")]
     version: String,
     /// Optional mod loader to install after vanilla creation: <forge|fabric|neoforge>[:<version>].
-    #[arg(long, value_name = "LOADER[:VERSION]")]
+    #[arg(short = 'l', long, value_name = "LOADER[:VERSION]")]
     loader: Option<LoaderSpec>,
     /// Exact loader version; requires --loader and conflicts with inline :<version>.
-    #[arg(long, value_name = "VERSION", requires = "loader")]
+    #[arg(short = 'L', long, value_name = "VERSION", requires = "loader")]
     loader_version: Option<String>,
     #[command(flatten)]
     source: SourceArgs,
     /// Fetch the current EULA and ask whether to accept it; only y/yes accepts (default: no).
-    #[arg(long, conflicts_with = "raw")]
+    #[arg(short = 'e', long, conflicts_with = "raw")]
     eula: bool,
     /// Do not generate server.properties for RCON.
-    #[arg(long, conflicts_with_all = ["rcon_port", "rcon_password"])]
+    #[arg(short = 'R', long, conflicts_with_all = ["rcon_port", "rcon_password"])]
     no_rcon: bool,
     /// RCON port for versions released since 1.9-pre4 (default: 25575).
     #[arg(long, value_name = "PORT")]
@@ -98,10 +98,10 @@ pub(super) struct NewArgs {
     #[arg(long, value_name = "PASSWORD")]
     rcon_password: Option<String>,
     /// Skip Git discovery and initialization on the actual server Host.
-    #[arg(long)]
+    #[arg(short = 'G', long)]
     no_git: bool,
     /// Ensure the actual server directory itself has a Git repository.
-    #[arg(long, conflicts_with = "no_git")]
+    #[arg(short = 'g', long, conflicts_with = "no_git")]
     git: bool,
     /// Show the complete generated startup command.
     #[arg(long)]

@@ -82,10 +82,10 @@ pub(super) struct InitArgs {
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
     /// Register a local workspace pointing to this existing remote Local Server; requires --ssh.
-    #[arg(long, value_name = "REMOTE_PATH", help_heading = "Remote workspace", conflicts_with_all = ["start_script", "minecraft_version", "loader", "loader_version"])]
+    #[arg(short = 'r', long, value_name = "REMOTE_PATH", help_heading = "Remote workspace", conflicts_with_all = ["start_script", "minecraft_version", "loader", "loader_version"])]
     remote: Option<String>,
     /// Scan this server-relative script. Default: run.sh then start.sh (run.bat then start.bat on Windows).
-    #[arg(long, value_name = "FILE", help_heading = "Script recognition", conflicts_with_all = ["minecraft_version", "loader", "loader_version"])]
+    #[arg(short = 'S', long, value_name = "FILE", help_heading = "Script recognition", conflicts_with_all = ["minecraft_version", "loader", "loader_version"])]
     start_script: Option<PathBuf>,
     /// Warn and skip unsupported statements without changing the known working directory or variables.
     #[arg(
@@ -97,6 +97,7 @@ pub(super) struct InitArgs {
     ignore_unknown_vars: bool,
     /// Minecraft version for manual initialization.
     #[arg(
+        short = 'v',
         long,
         alias = "mc-version",
         value_name = "VERSION",
@@ -104,10 +105,10 @@ pub(super) struct InitArgs {
     )]
     minecraft_version: Option<String>,
     /// Loader type for manual initialization.
-    #[arg(long, value_parser = loader_parser(), help_heading = "Manual identity")]
+    #[arg(short = 'l', long, value_parser = loader_parser(), help_heading = "Manual identity")]
     loader: Option<String>,
     /// Required for a modded server; omit for vanilla.
-    #[arg(long, value_name = "VERSION", help_heading = "Manual identity")]
+    #[arg(short = 'L', long, value_name = "VERSION", help_heading = "Manual identity")]
     loader_version: Option<String>,
     #[command(flatten)]
     manual: manual::ManualArgs,
@@ -301,9 +302,6 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
             .call::<ProbeInitRcon>(ProbeRcon {
                 path: path.clone(),
                 launch: configuration.as_ref().map(|draft| draft.launch.clone()),
-                replace_conf,
-                conf_overrides: conf_overrides.clone(),
-                preserve_conf: args.preserve_conf,
             })
             .await
         {

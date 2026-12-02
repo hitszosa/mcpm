@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::Instant,
 };
 
@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::TippedError;
 use mcpm_lib::local::{
     mc::server::{
-        config::{self, ConfigurationOverrides, LaunchConfig},
+        config::LaunchConfig,
         identify::{self, ScriptPolicy, ServerCandidate, UncertainScriptState},
         properties,
     },
@@ -111,13 +111,7 @@ fn recognize_script(
 /// Probes RCON readiness in `server.properties` on the file-owning host without mutating disk.
 pub(super) fn probe_rcon(args: ProbeRcon) -> Result<InitRconProbe> {
     workspace::require_local(&args.path)?;
-    let path = init_properties_path(
-        &args.path,
-        args.launch.as_ref(),
-        args.replace_conf,
-        args.preserve_conf,
-        &args.conf_overrides,
-    )?;
+    let path = properties::properties_path_from_launch(&args.path, args.launch.as_ref())?;
     Ok(properties::inspect_rcon_for_init(&path).into())
 }
 
@@ -174,12 +168,9 @@ pub(super) fn initialize(
                 let local = local_config
                     .as_ref()
                     .expect("RCON requires local configuration");
-                let path = init_properties_path(
+                let path = properties::properties_path_from_launch(
                     path,
                     local.configuration.as_ref().map(|draft| &draft.launch),
-                    local.replace_conf,
-                    local.preserve_conf,
-                    &local.conf_overrides,
                 )?;
                 let plan = properties::prepare_explicit_rcon(&path, port, password)?;
                 let port = properties::apply_prepared_rcon(&path, plan)?;
@@ -204,7 +195,11 @@ pub(super) fn initialize(
         publication,
     } = result;
     if let Some(request) = pending_rcon {
-        rcon_outcome = Some(apply_interactive_rcon(server.path(), request));
+        let launch = local_config
+            .as_ref()
+            .and_then(|local| local.configuration.as_ref())
+            .map(|draft| &draft.launch);
+        rcon_outcome = Some(apply_interactive_rcon(server.path(), launch, request));
     }
     tracing::debug!(
         elapsed_ms = started.elapsed().as_millis(),
@@ -219,22 +214,13 @@ pub(super) fn initialize(
     })
 }
 
-fn init_properties_path(
+fn apply_interactive_rcon(
     root: &Path,
     launch: Option<&LaunchConfig>,
-    replace_conf: bool,
-    preserve_conf: bool,
-    overrides: &ConfigurationOverrides,
-) -> Result<PathBuf> {
-    let args =
-        config::effective_conf_application_args(root, replace_conf, preserve_conf, overrides)?;
-    properties::properties_path_from_launch(root, launch, &args)
-}
-
-fn apply_interactive_rcon(root: &Path, request: InitRconRequest) -> InitRconOutcome {
+    request: InitRconRequest,
+) -> InitRconOutcome {
     let apply = || {
-        let (launch, args) = config::read_properties_context(root)?;
-        let path = properties::properties_path_from_launch(root, launch.as_ref(), &args)?;
+        let path = properties::properties_path_from_launch(root, launch)?;
         match request {
             InitRconRequest::InteractiveEnable {
                 port,
@@ -264,6 +250,7 @@ fn apply_interactive_rcon(root: &Path, request: InitRconRequest) -> InitRconOutc
 mod tests {
     use std::{cell::Cell, fs, io};
 
+    use mcpm_lib::local::mc::server::config::{self, ConfigurationOverrides};
     use thiserror::Error;
 
     use super::*;
@@ -296,6 +283,18 @@ mod tests {
 
         let root = tempfile::tempdir()?;
         let root = root.path();
+        fs::create_dir(root.join("run"))?;
+        let alternate_contents =
+            "enable-rcon=true\nrcon.port=25590\nrcon.password=alternate-secret\n";
+        let alternates = [
+            "server.properties",
+            "run/unused.properties",
+            "run/custom.properties",
+        ]
+        .map(|name| root.join(name));
+        for path in &alternates {
+            fs::write(path, alternate_contents)?;
+        }
         let mut configuration = config::vanilla_server()?;
         configuration.launch.process.working_directory = Some("run".into());
         configuration.launch.application.extra_arguments =
@@ -321,9 +320,6 @@ mod tests {
             probe_rcon(ProbeRcon {
                 path: root.into(),
                 launch: Some(configuration.launch.clone()),
-                replace_conf: true,
-                conf_overrides: overrides.clone(),
-                preserve_conf: false,
             })
         };
         assert!(matches!(probe()?, InitRconProbe::NeedsPrompt { .. }));
@@ -340,9 +336,18 @@ mod tests {
             Some(RconInfo::Enabled { port: 25580, .. })
         ));
         assert_eq!(probe()?, InitRconProbe::AlreadyComplete);
-        let properties = root.join("run/custom.properties");
+        let properties = root.join("run/server.properties");
         assert!(properties.is_file());
-        assert!(!root.join("server.properties").exists());
+        for path in &alternates {
+            assert_eq!(fs::read_to_string(path)?, alternate_contents);
+        }
+        fs::remove_file(&properties)?;
+        assert!(matches!(probe()?, InitRconProbe::NeedsPrompt { .. }));
+        let server = workspace::inspect_local(root.into())?;
+        assert!(matches!(
+            ServerInfo::from_server(&server)?.rcon,
+            Some(RconInfo::Disabled)
+        ));
         fs::write(
             &properties,
             "enable-rcon=true\nrcon.port=0\nrcon.password=existing\n",
@@ -365,6 +370,77 @@ mod tests {
         assert!(format!("{error:#}").contains("rcon.port"), "{error:#}");
         for (path, bytes) in published.iter().zip(previous) {
             assert_eq!(fs::read(path)?, bytes, "{path:?}");
+        }
+        for path in &alternates {
+            assert_eq!(fs::read_to_string(path)?, alternate_contents);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rcon_uses_the_launch_that_will_be_published() -> Result<()> {
+        use super::super::model::LocalImport;
+        use crate::operations::server::info::RconInfo;
+
+        for with_draft in [false, true] {
+            for interactive in [false, true] {
+                let root = tempfile::tempdir()?;
+                let root = root.path();
+                let mut configuration = config::vanilla_server()?;
+                configuration.launch.process.working_directory = Some("run".into());
+                let local = |configuration, rcon| LocalImport {
+                    configuration,
+                    replace_conf: false,
+                    conf_overrides: ConfigurationOverrides::default(),
+                    preserve_conf: false,
+                    rcon,
+                };
+                let mut initial = args(root, false);
+                initial.no_git = true;
+                initial.local = Some(local(Some(configuration.clone()), None));
+                initialize(initial, || Ok(()), |_| Ok(()))?;
+                fs::create_dir_all(root.join("run"))?;
+                let root_properties = "enable-rcon=false\nrcon.port=25590\nrcon.password=root\n";
+                let run_properties = "enable-rcon=false\nrcon.port=25580\nrcon.password=run\n";
+                fs::write(root.join("server.properties"), root_properties)?;
+                fs::write(root.join("run/server.properties"), run_properties)?;
+                let draft = with_draft.then_some(configuration);
+                let expected_port = if with_draft { 25580 } else { 25590 };
+                assert!(matches!(
+                    probe_rcon(ProbeRcon {
+                        path: root.into(),
+                        launch: draft.as_ref().map(|draft| draft.launch.clone()),
+                    })?,
+                    InitRconProbe::NeedsPrompt { existing_port: Some(port), .. }
+                        if port == expected_port
+                ));
+                let request = if interactive {
+                    InitRconRequest::InteractiveEnable {
+                        port: None,
+                        generate_password: false,
+                    }
+                } else {
+                    InitRconRequest::Explicit {
+                        port: None,
+                        password: Some("replacement".into()),
+                    }
+                };
+                let mut replacement = args(root, true);
+                replacement.no_git = true;
+                replacement.local = Some(local(draft, Some(request)));
+                let result = initialize(replacement, || Ok(()), |_| Ok(()))?;
+                assert!(matches!(
+                    result.server.rcon,
+                    Some(RconInfo::Enabled { port, .. }) if port == expected_port
+                ));
+                assert_eq!(root.join("launch.toml").is_file(), with_draft);
+                let (untouched, original) = if with_draft {
+                    ("server.properties", root_properties)
+                } else {
+                    ("run/server.properties", run_properties)
+                };
+                assert_eq!(fs::read_to_string(root.join(untouched))?, original);
+            }
         }
         Ok(())
     }

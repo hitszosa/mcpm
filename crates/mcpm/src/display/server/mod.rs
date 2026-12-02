@@ -1,7 +1,13 @@
 //! Console and Raw presentation for server output.
 
 pub(crate) mod attach;
+pub(crate) mod control;
+pub(crate) mod exec;
 pub(crate) mod launch;
+pub(crate) mod log;
+pub(crate) mod logs;
+pub(crate) mod status;
+pub(crate) mod text;
 
 use mcpm_rich::rich;
 use std::io::{self, Write};
@@ -15,9 +21,38 @@ use crate::{
     server::RemoteInfo,
     terminal,
 };
-use mcpm_backend::operations::server::info::{
-    RconInfo, ServerInfo, ServerLoaderInfo, StartCommand,
+use mcpm_backend::operations::server::{
+    info::{RconInfo, ServerInfo, ServerLoaderInfo, StartCommand},
+    shim::{CrashReportType, ExitReason, LaunchExit},
 };
+
+/// Formats a classified Java termination reason for diagnostics and raw exit notices.
+pub(crate) fn format_exit(exit: &ExitReason) -> String {
+    match exit {
+        ExitReason::KilledByUser => "KilledByUser".into(),
+        ExitReason::KilledByMcpm {
+            exit: LaunchExit::Signal(ExitReason::SIGKILL),
+        } => "KilledByMcpm(SIGKILL)".into(),
+        ExitReason::KilledByMcpm { .. } => "KilledByMcpm".into(),
+        ExitReason::Exited => "EXITED(0)".into(),
+        ExitReason::Crashed {
+            code,
+            crash_report: Some(report),
+        } => {
+            let path = text::sanitize_field(&report.path);
+            match &report.analysis {
+                Ok(analysis) if analysis.report_type == CrashReportType::Watchdog => {
+                    format!("CRASHED({code}, watchdog, {path})")
+                }
+                Ok(_) | Err(_) => format!("CRASHED({code}, {path})"),
+            }
+        }
+        ExitReason::Crashed {
+            code,
+            crash_report: None,
+        } => format!("CRASHED({code})"),
+    }
+}
 
 pub(crate) fn write_snapshot(
     output: &mut impl Write,

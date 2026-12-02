@@ -7,8 +7,10 @@ use mcpm_exec::{
 };
 use mcpm_lib::{
     download::{self, DownloadConfig, sources},
-    error::JavaExecutableNotFound,
-    local::mc::server::{authlib_injector, launch},
+    local::mc::server::{
+        authlib_injector,
+        launch::{self, JavaExecutableNotFound},
+    },
 };
 
 mod model;
@@ -107,6 +109,7 @@ impl Operation for Prepare {
                     server: server.clone(),
                     plan: EncodedPlan::encode(&prepared.plan)?,
                     restart: prepared.restart,
+                    argument_port: prepared.argument_port,
                 }))
                 .await?;
             Ok(())
@@ -150,6 +153,16 @@ impl Operation for Inspect {
             snapshot.reference.server = server;
         }
         Ok(snapshot)
+    }
+}
+
+pub struct FullStatus;
+impl Operation for FullStatus {
+    const ID: &'static str = "server.shim.full_status";
+    type Input = FullStatusInput;
+    type Output = FullStatusOutput;
+    async fn run(input: Self::Input) -> Result<Self::Output> {
+        shim::full_status(input).await
     }
 }
 

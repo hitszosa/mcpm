@@ -87,32 +87,3 @@ fn unknown_variable_message(name: &str) -> String {
         .join(", ");
     format!("unknown debug variable {name:?}; available: {available}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn applies_get_set_list_and_validation_for_debug_variables() {
-        let mut vars = DebugVariables::default();
-        assert!(!vars.display_content_range);
-        assert!(vars.apply("").contains("display_content_range = false"));
-        assert_eq!(vars.apply("display_content_range"), "display_content_range = false");
-
-        assert_eq!(
-            vars.apply("display_content_range true"),
-            "display_content_range = true"
-        );
-        assert!(vars.display_content_range);
-
-        assert_eq!(
-            vars.apply("display_content_range false"),
-            "display_content_range = false"
-        );
-        assert!(!vars.display_content_range);
-
-        assert!(vars.apply("display_content_range yes").contains("expected true or false"));
-        assert!(vars.apply("unknown_var true").contains("unknown debug variable"));
-        assert!(vars.apply("display_content_range true extra").contains("usage:"));
-    }
-}

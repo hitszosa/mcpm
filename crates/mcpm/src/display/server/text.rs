@@ -15,7 +15,7 @@ impl vte::Perform for Text {
     }
 }
 #[derive(Default)]
-pub(super) struct Stream {
+pub(crate) struct Stream {
     parser: vte::Parser,
     partial: String,
     first: bool,
@@ -75,11 +75,19 @@ impl Stream {
         &self.partial
     }
 }
-pub(super) fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let mut result = Text::default();
     let mut parser = vte::Parser::new();
     parser.advance(&mut result, text.as_bytes());
     result.0
+}
+
+/// Strips ANSI escapes and control characters from a single-line status or diagnostic field.
+pub(crate) fn sanitize_field(value: &str) -> String {
+    clean(value)
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect()
 }
 
 #[cfg(test)]

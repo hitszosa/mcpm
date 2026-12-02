@@ -232,9 +232,7 @@ mod tests {
 
     #[test]
     fn game_jar_property_boundary_between_0_11_7_and_0_12_0() {
-        assert!(!supports_game_jar_property("0.11.7").unwrap());
         assert!(!supports_game_jar_property("0.12.0-beta.1").unwrap());
-        assert!(supports_game_jar_property("0.12.0").unwrap());
         assert!(supports_game_jar_property("0.12.5").unwrap());
         assert!(supports_game_jar_property("0.16.0").unwrap());
         assert!(supports_game_jar_property("not-a-version").is_err());

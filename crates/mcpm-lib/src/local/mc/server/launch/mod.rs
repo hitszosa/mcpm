@@ -3,6 +3,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 pub use crate::local::java::command::{JavaCommand, JavaEntry};
+pub use crate::local::java::executable::JavaExecutableNotFound;
 use crate::local::java::jar;
 use thiserror::Error;
 
@@ -18,6 +19,7 @@ mod progress;
 pub use progress::{Event, Stage};
 mod process;
 pub use process::{JavaProcess, LaunchExit};
+pub mod network;
 pub mod rcon;
 
 /// A Java launch parsed without executing the script. Paths are absolute and resolved

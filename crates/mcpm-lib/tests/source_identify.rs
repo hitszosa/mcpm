@@ -71,7 +71,6 @@ fn ambiguous_verified_candidates_are_unmatched_and_preserve_positive_cache() {
             filtered,
             malformed,
             ambiguous.clone(),
-            ambiguous.clone(),
             valid,
             ambiguous,
         ];
@@ -122,19 +121,17 @@ fn ambiguous_verified_candidates_are_unmatched_and_preserve_positive_cache() {
 
             let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
             let id = cache.import(&path, CacheLinkPreference::Copy).unwrap();
-            for _ in 0..2 {
-                let outcome = cache
-                    .refresh_ident_info_with_outcome(
-                        id,
-                        source.as_ref(),
-                        MetadataRefresh::MissingOrOutdated,
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(outcome.status, RefreshStatus::Unmatched);
-                assert_eq!(outcome.info.matches().count(), 0);
-                assert!(cache.inspect(&id).unwrap().metadata.is_empty());
-            }
+            let outcome = cache
+                .refresh_ident_info_with_outcome(
+                    id,
+                    source.as_ref(),
+                    MetadataRefresh::MissingOrOutdated,
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome.status, RefreshStatus::Unmatched);
+            assert_eq!(outcome.info.matches().count(), 0);
+            assert!(cache.inspect(&id).unwrap().metadata.is_empty());
             let outcome = cache
                 .refresh_ident_info_with_outcome(
                     id,

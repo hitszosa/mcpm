@@ -41,7 +41,11 @@ fn after_help() -> clap::builder::StyledStr {
     help.line("  SSH/Remote host.");
     help.line(&format!(
         "  {}: return as soon as Java starts and print its run id;",
-        bold("--detach")
+        bold("-D / --detach")
+    ));
+    help.line(&format!(
+        "  combine with {} to wait until done (default) or rcon before returning.",
+        bold("-w / --wait [done|rcon]")
     ));
     help.line("  Java keeps running.");
     help.line(&format!(
@@ -254,7 +258,7 @@ fn register_shortcuts(
 #[derive(Debug, Args)]
 struct TargetArgs {
     /// Registered server directory on the selected Host.
-    #[arg(long, value_name = "PATH", default_value = ".")]
+    #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
 }
 
@@ -311,6 +315,32 @@ struct ExecutionArgs {
     /// Return once the shim owns Java, without attaching.
     #[arg(short = 'D', long)]
     detach: bool,
+    /// Wait after detached launch until the server reaches the target state (default: done).
+    #[arg(
+        short = 'w',
+        long,
+        requires = "detach",
+        value_enum,
+        value_name = "STATE",
+        num_args = 0..=1,
+        default_missing_value = "done"
+    )]
+    wait: Option<LaunchWaitTarget>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum LaunchWaitTarget {
+    Done,
+    Rcon,
+}
+
+impl From<LaunchWaitTarget> for super::shim_support::WaitTarget {
+    fn from(value: LaunchWaitTarget) -> Self {
+        match value {
+            LaunchWaitTarget::Done => Self::Done,
+            LaunchWaitTarget::Rcon => Self::Rcon,
+        }
+    }
 }
 
 /// Inline attachment presentation; ignored when --detach is used.
@@ -391,10 +421,26 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             server: prepared.server,
             plan: prepared.plan,
             restart: prepared.restart,
+            argument_port: prepared.argument_port,
             communication: args.execution.communication.into(),
             launch_request_id: uuid::Uuid::new_v4().to_string(),
         }).await?;
         if args.execution.detach {
+            if let Some(wait_target) = args.execution.wait {
+                match super::shim_support::wait_until(
+                    &executor,
+                    &launched.reference,
+                    wait_target.into(),
+                    None,
+                )
+                .await?
+                {
+                    super::shim_support::WaitOutcome::Reached(_) => {}
+                    super::shim_support::WaitOutcome::Interrupted => {
+                        return Ok(CommandOutcome::Exited(130));
+                    }
+                }
+            }
             println!("{}", launched.reference.run_id);
             return Ok(CommandOutcome::Completed);
         }

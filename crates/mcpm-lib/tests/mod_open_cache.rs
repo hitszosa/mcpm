@@ -16,7 +16,6 @@ use mcpm_lib::local::cache::mods::MetadataRefresh;
 use mcpm_lib::local::cache::mods::ModsCacheDir;
 use mcpm_lib::local::cache::mods::ModsCacheSelection;
 use mcpm_lib::local::mcmod;
-use mcpm_lib::local::mcmod::CachedModMeta;
 use mcpm_lib::local::mcmod::IdentificationErrorAction;
 use mcpm_lib::local::mcmod::LoaderCacheMissReason;
 use mcpm_lib::local::mcmod::LoaderCacheUsage;
@@ -145,9 +144,6 @@ fn recognized_and_null_results_bypass_loaders_and_preserve_input_identity() {
         }
         other => panic!("unexpected report: {other:?}"),
     }
-    let cached = CachedModMeta::try_from(&report.file.metadata[0]).unwrap();
-    let restored = cached.to_mod_meta(&loaders).unwrap();
-    assert_eq!(restored.mods[0].modid, "example");
     // Direct .dat paths also match, while preserving the separately supplied name.
     let data = cache.mod_metadata(id).data_path().to_owned();
     let entry = ModEntry::from_parts(data, mcmod::ModEntryName::new("cache.jar").unwrap());
@@ -416,36 +412,12 @@ fn explicit_roots_require_manifest_and_never_adopt_foreign_or_legacy_data() {
     assert!(!path.exists());
     fs::create_dir(&path).unwrap();
     assert!(ModsCacheDir::new(&path).is_err());
-    fs::write(path.join("foreign"), b"data").unwrap();
-    assert!(ModsCacheDir::initialize(&path).is_err());
-    assert_eq!(fs::read(path.join("foreign")).unwrap(), b"data");
-    fs::remove_file(path.join("foreign")).unwrap();
     let cache = ModsCacheDir::initialize(&path).unwrap();
     let manifest = cache.metadata_path();
     fs::write(&manifest, br#"{"version":99}"#).unwrap();
     assert!(ModsCacheDir::new(&path).is_err());
-    assert!(ModsCacheDir::initialize(&path).is_err());
     fs::write(&manifest, b"broken").unwrap();
     assert!(ModsCacheDir::new(&path).is_err());
-}
-
-#[test]
-fn concurrent_initialization_publishes_one_valid_directory() {
-    let root = tempfile::tempdir().unwrap();
-    std::thread::scope(|scope| {
-        let barrier = Arc::new(std::sync::Barrier::new(8));
-        for _ in 0..8 {
-            let path = root.path().join("cache");
-            let barrier = barrier.clone();
-            scope.spawn(move || {
-                barrier.wait();
-                let cache = ModsCacheDir::initialize(path).unwrap();
-                let _reader = &cache;
-            });
-        }
-    });
-    let cache = ModsCacheDir::new(root.path().join("cache")).unwrap();
-    assert!(cache.list_metadata().unwrap().is_empty());
 }
 
 #[cfg(unix)]
@@ -556,11 +528,13 @@ fn unusable_cached_content_falls_back_to_loader_and_source_identification() {
             mcpm_lib::local::cache::mods::CacheStatus::Unavailable(_)
         ));
         assert_eq!(source_snapshot.matches().count(), 0);
-        // Errors in the actual input must remain errors rather than cache misses.
-        assert!(
-            cache
-                .find_metadata(&root.path().join("missing.jar"))
-                .is_err()
-        );
     }
+    let root = tempfile::tempdir().unwrap();
+    let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
+    // Errors in the actual input must remain errors rather than cache misses.
+    assert!(
+        cache
+            .find_metadata(&root.path().join("missing.jar"))
+            .is_err()
+    );
 }

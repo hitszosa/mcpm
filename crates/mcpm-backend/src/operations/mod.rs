@@ -22,6 +22,7 @@ pub fn registry() -> Result<Registry> {
     registry.register::<server::shim::Prepare>()?;
     registry.register::<server::shim::Launch>()?;
     registry.register::<server::shim::Inspect>()?;
+    registry.register::<server::shim::FullStatus>()?;
     registry.register::<server::shim::SubscribeStatus>()?;
     registry.register::<server::shim::Command>()?;
     registry.register::<server::shim::SubscribeLogs>()?;

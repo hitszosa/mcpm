@@ -74,15 +74,15 @@ pub(super) struct AddLoaderArgs {
     #[arg(value_name = "LOADER[:VERSION]")]
     loader: LoaderSpec,
     /// Registered Vanilla server directory; defaults to the current directory.
-    #[arg(long, value_name = "PATH", default_value = ".")]
+    #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
     /// Exact loader version to install; conflicts with inline <loader>:<version>.
-    #[arg(long, value_name = "VERSION")]
+    #[arg(short = 'L', long, value_name = "VERSION")]
     loader_version: Option<String>,
     #[command(flatten)]
     source: SourceArgs,
     /// Replace conflicting non-vanilla runtime files (never overwrites the original vanilla JAR).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     force: bool,
     /// Show the complete generated startup command.
     #[arg(long)]

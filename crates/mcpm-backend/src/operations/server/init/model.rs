@@ -137,12 +137,6 @@ pub struct ProbeRcon {
     pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<LaunchConfig>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub replace_conf: bool,
-    #[serde(default, skip_serializing_if = "ConfigurationOverrides::is_empty")]
-    pub conf_overrides: ConfigurationOverrides,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub preserve_conf: bool,
 }
 
 /// Host-side RCON readiness status returned by [`super::ProbeInitRcon`].

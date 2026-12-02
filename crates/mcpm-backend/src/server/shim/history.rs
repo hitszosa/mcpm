@@ -28,22 +28,28 @@ impl History {
             bytes: 0,
         })
     }
+    /// Returns an existing retained outcome without claiming a new ID on disk.
+    pub fn find(&self, id: &str, digest: &str) -> Result<Option<CommandResult>> {
+        let path = self.record_path(id);
+        let Some(previous) = read_optional::<Record>(&path)? else {
+            return Ok(None);
+        };
+        ensure!(
+            previous.id == id,
+            "command identifier hash collision; refusing execution"
+        );
+        ensure!(
+            previous.digest == digest,
+            "command id reused for different command text"
+        );
+        Ok(Some(previous.result))
+    }
     /// Claims an ID before any command is sent. A retained ID can never execute again.
     pub fn prepare(&self, id: String, digest: String, initial: &CommandResult) -> Result<Prepared> {
-        let path = self
-            .directory
-            .join(format!("{}.json", blake3::hash(id.as_bytes()).to_hex()));
-        if let Some(previous) = read_optional::<Record>(&path)? {
-            ensure!(
-                previous.id == id,
-                "command identifier hash collision; refusing execution"
-            );
-            ensure!(
-                previous.digest == digest,
-                "command id reused for different command text"
-            );
-            return Ok(Prepared::Existing(previous.result));
+        if let Some(previous) = self.find(&id, &digest)? {
+            return Ok(Prepared::Existing(previous));
         }
+        let path = self.record_path(&id);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -58,6 +64,10 @@ impl History {
         )?;
         file.flush()?;
         Ok(Prepared::Pending(Ticket { path, id, digest }))
+    }
+    fn record_path(&self, id: &str) -> PathBuf {
+        self.directory
+            .join(format!("{}.json", blake3::hash(id.as_bytes()).to_hex()))
     }
     pub fn complete(&mut self, ticket: Ticket, result: &CommandResult) -> Result<()> {
         publish(

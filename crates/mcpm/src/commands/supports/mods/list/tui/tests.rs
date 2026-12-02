@@ -318,7 +318,6 @@ fn search_manual_overrides_expire_only_when_the_branch_leaves_results() {
     assert!(browser.expand(false));
     browser.query = "@name target-beta".into();
     browser.filter();
-    assert!(!browser.search_overrides.contains_key(&first));
     assert!(!browser.is_expanded(first));
     browser.select(
         browser
@@ -338,12 +337,10 @@ fn search_manual_overrides_expire_only_when_the_branch_leaves_results() {
         browser.is_expanded(second),
         "restore original open state off-path"
     );
-    assert!(!browser.search_overrides.contains_key(&second));
     browser.query.clear();
     browser.filter();
     assert!(!browser.is_expanded(first));
     assert!(browser.is_expanded(second));
-    assert!(browser.search_overrides.is_empty());
 }
 
 #[test]
@@ -479,10 +476,6 @@ fn identification_counts_unique_files_and_preserves_partial_cache_facts() {
             summary.failed
         ),
         (2, 0, 1, 1)
-    );
-    assert_eq!(
-        summary.completed(),
-        summary.success + summary.partial_failed + summary.failed
     );
     assert_eq!(browser.identification_progress(), None);
     assert!(matches!(

@@ -12,7 +12,7 @@ use mcpm_lib::local::mc::server::config::{
 #[derive(Debug, Args)]
 struct RawManualArgs {
     /// Java entry: jar@PATH, class@MAIN_CLASS, or module@MODULE[:MAIN_CLASS].
-    #[arg(long, value_parser = entry, requires_all = ["minecraft_version", "loader"], conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"], help_heading = "Manual launch configuration")]
+    #[arg(short = 'e', long, value_parser = entry, requires_all = ["minecraft_version", "loader"], conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"], help_heading = "Manual launch configuration")]
     entry: Option<JavaEntry>,
     /// Source platform of the Java launch: unix or windows.
     #[arg(long, value_name = "PLATFORM", value_parser = launch_platform, requires = "entry", help_heading = "Manual launch configuration")]
@@ -70,7 +70,7 @@ struct RawManualArgs {
     )]
     app_arg: Vec<String>,
     /// Set a conf.toml field by full path or shortcut name. Lists: = or += appends, := replaces.
-    #[arg(long, value_name = "KEY=VALUE", requires_all = ["minecraft_version", "loader"], conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"], help_heading = "Manual settings")]
+    #[arg(short = 'c', long, value_name = "KEY=VALUE", requires_all = ["minecraft_version", "loader"], conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"], help_heading = "Manual settings")]
     conf: Vec<String>,
 }
 

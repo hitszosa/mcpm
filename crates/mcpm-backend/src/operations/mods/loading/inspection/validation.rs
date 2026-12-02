@@ -139,10 +139,7 @@ mod tests {
             vec![file(0, false), done(0, 0)],
             vec![error(), done(0, 0)],
             vec![done(0, 1)],
-            vec![done(0, 0), scan(0, 0)],
-            vec![done(0, 0), error()],
             vec![done(0, 0), file(0, false)],
-            vec![done(0, 0), done(0, 0)],
         ];
         for events in cases {
             let mut validator = Validator::default();

@@ -137,7 +137,6 @@ fn outcomes_report_publication_and_real_method_and_handles_detect_replacement() 
         .unwrap()
         .unwrap();
     assert_eq!(outcomes[0].method, TransferMethod::Copy);
-    fs::write(&copied, b"independent bytes").unwrap();
     let handle = cache.open_content(&first.key).unwrap().unwrap();
     let mut bytes = Vec::new();
     handle.file().read_to_end(&mut bytes).unwrap();

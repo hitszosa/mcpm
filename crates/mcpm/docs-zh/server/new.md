@@ -11,17 +11,17 @@ mcpm new [OPTIONS] [DIR_PATH]
 | 参数或选项 | 说明 |
 | --- | --- |
 | `[DIR_PATH]` | 目标目录，默认 `.`。必须不存在或为空目录，且父目录已存在；不接受文件和符号链接。 |
-| `--version <VERSION>` | Minecraft 版本 ID、`latest`（最新正式版）或 `latest-snapshot`。默认 `latest`。 |
-| `--loader <LOADER[:VERSION]>` | 原版创建完成后立即安装的加载器：`forge`、`fabric` 或 `neoforge`，可附带 `:<version>`。 |
-| `--loader-version <VERSION>` | 精确加载器版本。需配合 `--loader`，与内联 `:<version>` 互斥。 |
+| `-v`, `--version <VERSION>` | Minecraft 版本 ID、`latest`（最新正式版）或 `latest-snapshot`。默认 `latest`。 |
+| `-l`, `--loader <LOADER[:VERSION]>` | 原版创建完成后立即安装的加载器：`forge`、`fabric` 或 `neoforge`，可附带 `:<version>`。 |
+| `-L`, `--loader-version <VERSION>` | 精确加载器版本。需配合 `--loader`，与内联 `:<version>` 互斥。 |
 | `--source <SOURCE1,SOURCE2,...>` | 按顺序尝试的下载源：`bmclapi`、`official`。显式传入时替换默认的 `bmclapi,official`。 |
 | `--source-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。`READ` 针对单次响应读取，而非整个下载时长。 |
-| `--eula` | 拉取当前 Minecraft EULA 并提示确认，默认拒绝。 |
+| `-e`, `--eula` | 拉取当前 Minecraft EULA 并提示确认，默认拒绝。 |
 | `--rcon-port <PORT>` | 生成的 RCON 端口，默认 `25575`。 |
 | `--rcon-password <PASSWORD>` | RCON 密码。省略时在服务端主机生成随机 UUID/GUID，创建完成后显示。 |
-| `--no-rcon` | 不生成 `server.properties`。与 `--rcon-port`、`--rcon-password` 互斥。 |
-| `--no-git` | 跳过服务端主机上的 Git 检查与仓库创建。 |
-| `--git` | 确保服务端目录自身存在 Git 仓库。与 `--no-git` 互斥。 |
+| `-R`, `--no-rcon` | 不生成 `server.properties`。与 `--rcon-port`、`--rcon-password` 互斥。 |
+| `-G`, `--no-git` | 跳过服务端主机上的 Git 检查与仓库创建。 |
+| `-g`, `--git` | 确保服务端目录自身存在 Git 仓库。与 `--no-git` 互斥。 |
 | `--full-command` | 安装后显示完整启动命令。 |
 
 ## 示例

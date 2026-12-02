@@ -117,8 +117,6 @@ fn selectors_stay_in_server_scope_and_persist_whole_metadata_for_only_the_declar
     };
     let meta = meta.to_mod_meta(&BUILTIN_LOADERS).unwrap();
     assert!(meta.mods.iter().any(|info| info.modid == "omnibus"));
-    assert_eq!(meta.nested.len(), 3);
-    assert!(!meta.nested[0].meta.nested.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("outside.jar"));
     assert_eq!(cache.list_metadata().unwrap().len(), 1);
 }

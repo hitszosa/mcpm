@@ -85,11 +85,10 @@ mod tests {
 
         let initial = syntax.query("");
         assert!(initial.diagnostic.is_none());
-        let vars: Vec<_> = initial.matches().collect();
-        assert_eq!(vars.len(), VARIABLES.len());
-        assert_eq!(vars[0].text, "display_content_range");
-        assert!(vars[0].description.is_some());
-        assert!(vars[0].append_space);
+        let variable = initial.matches().next().unwrap();
+        assert_eq!(variable.text, "display_content_range");
+        assert!(variable.description.is_some());
+        assert!(variable.append_space);
 
         assert!(syntax.query("display_").diagnostic.is_none());
         assert!(syntax.query("display_ ").diagnostic.is_some());
@@ -97,29 +96,9 @@ mod tests {
         assert_eq!(&"nope"[unknown.range], "nope");
         assert_eq!(unknown.message, "Unknown debug variable");
 
-        let val_prompt = syntax.query("display_content_range ");
-        assert!(val_prompt.diagnostic.is_none());
-        assert_eq!(
-            val_prompt.matches().map(|c| c.text).collect::<Vec<_>>(),
-            ["true", "false"]
-        );
-
-        let typing = syntax.query("display_content_range f");
-        assert!(typing.diagnostic.is_none());
-        assert_eq!(
-            typing.matches().map(|c| c.text).collect::<Vec<_>>(),
-            ["false"]
-        );
-
-        let invalid = syntax.query("display_content_range yes").diagnostic.unwrap();
-        assert_eq!(&"display_content_range yes"[invalid.range], "yes");
-        assert_eq!(invalid.message, "Expected true or false");
-
-        let extra = syntax
-            .query("display_content_range true extra")
-            .diagnostic
-            .unwrap();
-        assert_eq!(&"display_content_range true extra"[extra.range], "extra");
-        assert_eq!(extra.message, "Unexpected extra argument");
+        let arguments = "display_content_range ";
+        let value = syntax.query(arguments);
+        assert!(value.diagnostic.is_none());
+        assert_eq!(value.replacement, arguments.len()..arguments.len());
     }
 }

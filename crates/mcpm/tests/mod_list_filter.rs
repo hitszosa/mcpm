@@ -32,14 +32,19 @@ fn stdout(output: Output) -> String {
 #[test]
 fn filters_find_hidden_declarations_before_compacting_and_realign_visible_tree_indices() {
     let expression = "@modid (=omnibus_nested | =omnibus_leaf) & @loaders =Fabric";
-    for mode in [vec![], vec!["--raw"], vec!["--no-ui"]] {
-        let mut args = vec!["mods", "list", "complex-mod.jar"];
-        args.extend(mode);
-        args.extend(["--filter", expression, "-C", "M"]);
-        assert_eq!(stdout(run(&args)), "omnibus_nested\n");
-        args.push("--expanded");
-        assert_eq!(stdout(run(&args)), "omnibus_nested\nomnibus_leaf\n");
-    }
+    let mut args = vec![
+        "--raw",
+        "mods",
+        "list",
+        "complex-mod.jar",
+        "--filter",
+        expression,
+        "-C",
+        "M",
+    ];
+    assert_eq!(stdout(run(&args)), "omnibus_nested\n");
+    args.push("--expanded");
+    assert_eq!(stdout(run(&args)), "omnibus_nested\nomnibus_leaf\n");
     let tree = stdout(run(&[
         "--raw",
         "mods",

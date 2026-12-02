@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bytes::Bytes;
+use mcpm_exec::error::CombinedError;
 use reqwest::{Client, Response};
 use tokio::io::AsyncWriteExt;
 use url::Url;
@@ -18,7 +19,6 @@ use super::{
     Catalog, CatalogEndpoint, DownloadRequest, DownloadSource, Event, RequestKind,
     integrity::{Verifier, validate_url},
 };
-use crate::error::CombinedError;
 
 /// HTTP downloader with explicit source order. No source is added implicitly.
 /// Dropping a request future cancels it; unfinished temporary files are discarded.

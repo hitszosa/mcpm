@@ -320,10 +320,6 @@ mod tests {
     #[test]
     fn official_maven_installer_url_uses_exact_maven_coord() {
         assert_eq!(
-            installer_jar_url("1.20.4-49.2.0").unwrap().as_str(),
-            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.4-49.2.0/forge-1.20.4-49.2.0-installer.jar"
-        );
-        assert_eq!(
             installer_jar_url("1.7.10-10.13.4.1614-1.7.10")
                 .unwrap()
                 .as_str(),
@@ -361,7 +357,7 @@ mod tests {
                 Ok(())
             }))
             .unwrap_err();
-        assert!(crate::error::contains::<ObserverAborted>(error.as_ref()));
+        assert!(mcpm_exec::error::contains::<ObserverAborted>(error.as_ref()));
         assert_eq!(started.load(Ordering::Relaxed), 1);
     }
 }

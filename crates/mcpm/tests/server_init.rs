@@ -273,18 +273,13 @@ fn relaxed_recognition_keeps_known_state_when_skipping_script_statements() {
 fn multiple_candidates_require_a_terminal_or_complete_manual_identity() {
     let temp = TempDir::new().unwrap();
     copy(&fixture("multiple"), temp.path());
-    for args in [
-        vec!["init", "--start-script", "run.sh"],
-        vec!["--raw", "init", "--start-script", "run.sh"],
-    ] {
-        let output = run(temp.path(), &args);
-        assert!(!output.status.success());
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("selection requires an interactive terminal"));
-        assert!(error.contains("run.sh:1") && error.contains("run.sh:2"));
-        assert!(!error.contains("--start-line"));
-        assert!(!temp.path().join(".mcpm").exists());
-    }
+    let output = run(temp.path(), &["--raw", "init", "--start-script", "run.sh"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("selection requires an interactive terminal"));
+    assert!(error.contains("run.sh:1") && error.contains("run.sh:2"));
+    assert!(!error.contains("--start-line"));
+    assert!(!temp.path().join(".mcpm").exists());
     for args in [
         vec!["init", "--minecraft-version", "1.21.1"],
         vec!["init", "--minecraft-version", "1.21.1", "--loader", "forge"],

@@ -76,7 +76,7 @@ fn session() -> Session {
     Session::new(client)
 }
 
-fn assert_aggregate(error: &anyhow::Error) {
+fn assert_aggregate(error: &anyhow::Error) -> ErrorReport {
     assert!(error::contains::<RemoteError>(error.as_ref()));
     assert!(error::contains::<CombinedError>(error.as_ref()));
     let report = ErrorReport::capture(error);
@@ -87,16 +87,17 @@ fn assert_aggregate(error: &anyhow::Error) {
     assert_eq!(report.branches[1].message, "recover snapshot");
     assert_eq!(report.branches[1].branches[0].message, "cleanup failed");
     assert_eq!(report.branches[1].branches[1].message, "rollback failed");
-    // Forwarding a received failure must not flatten branches or duplicate remote wrappers.
-    let restored = RemoteError::wrap(report.clone().into_error());
-    assert_eq!(ErrorReport::capture(&restored), report);
+    report
 }
 
 #[tokio::test]
 async fn operation_failures_preserve_nested_branches_and_linear_causes() {
     let client = session();
     let error = operation::call::<Fail>(&client, &true).await.unwrap_err();
-    assert_aggregate(&error);
+    let report = assert_aggregate(&error);
+    // Forwarding a received failure must not flatten branches or duplicate remote wrappers.
+    let restored = RemoteError::wrap(report.clone().into_error());
+    assert_eq!(ErrorReport::capture(&restored), report);
 
     let linear = operation::call::<Fail>(&client, &false).await.unwrap_err();
     assert!(error::contains::<RemoteError>(linear.as_ref()));

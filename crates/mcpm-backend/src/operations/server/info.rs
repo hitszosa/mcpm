@@ -148,19 +148,17 @@ pub enum RconInfo {
 impl RconInfo {
     fn read(root: &Path) -> Self {
         let result = config::read_properties_context(root)
-            .and_then(|(launch, args)| {
-                properties::properties_path_from_launch(root, launch.as_ref(), &args)
-            })
+            .and_then(|launch| properties::properties_path_from_launch(root, launch.as_ref()))
             .and_then(|path| properties::Properties::read(&path));
         let properties = match result {
             Ok(Some(properties)) => properties,
             Ok(None) => return Self::Disabled,
             Err(_) => return Self::PropertiesParseFailed,
         };
-        match launch::rcon::Settings::from_properties(&properties) {
-            Ok(Some(settings)) => Self::Enabled {
-                port: settings.port(),
-                masked_password: mask_password(settings.password()),
+        match properties.rcon().connection() {
+            Ok(Some(connection)) => Self::Enabled {
+                port: connection.port,
+                masked_password: mask_password(&connection.password),
             },
             Ok(None) => Self::Disabled,
             Err(_) => Self::ParseFailed,

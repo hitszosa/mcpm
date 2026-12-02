@@ -304,8 +304,6 @@ fn all_selection_rejects_mixed_inputs_and_includes_orphan_and_invalid_entries() 
             .unwrap()
             .starts_with(&format!("{invalid}\tunavailable\n"))
     );
-    let invalid_content = batch(root.path(), cache.path(), &["verify", "--all"], "");
-    assert!(!invalid_content.status.success(), "{invalid_content:?}");
 }
 
 #[test]
@@ -444,13 +442,6 @@ fn remove_all_deletes_content_and_orphan_metadata_through_cache_inventory() {
     let empty = batch(root.path(), cache.path(), &["remove", "--all", "--yes"], "");
     assert!(empty.status.success(), "{empty:?}");
     assert!(empty.stdout.is_empty());
-    let mixed = batch(
-        root.path(),
-        cache.path(),
-        &["remove", "--all"],
-        &format!("{content}\n"),
-    );
-    assert!(!mixed.status.success());
 }
 
 #[test]

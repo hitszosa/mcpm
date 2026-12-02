@@ -1,12 +1,13 @@
 //! RCON configuration selection and bounded exchanges; properties grammar has one shared codec.
 
 use super::super::properties;
-use super::LaunchPlan;
-use anyhow::{Context, Result, ensure};
+use super::{LaunchPlan, network::TcpListeners};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::BytesMut;
+use mcpm_exec::error::CombinedError;
 use std::{
     io,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     pin::Pin,
     sync::{
         Arc,
@@ -36,15 +37,10 @@ pub struct Settings {
     password: String,
 }
 impl Settings {
-    /// Only application arguments can select properties, never a similarly named JVM argument.
+    /// Loads only the fixed properties file in the plan's Java working directory.
     pub fn from_plan(plan: &LaunchPlan) -> Result<Option<Self>> {
-        let path = plan.directory().join(properties::properties_argument(
-            &plan.command().application,
-        )?);
-        let Some(properties) = properties::Properties::read_selected(
-            &path,
-            &["enable-rcon", "rcon.port", "rcon.password", "server-ip"],
-        )?
+        let path = properties::properties_path_in_working_directory(plan.directory())?;
+        let Some(properties) = properties::Properties::read_selected(&path, properties::RCON_KEYS)?
         else {
             return Ok(None);
         };
@@ -53,41 +49,11 @@ impl Settings {
 
     /// Interprets only RCON settings from the shared Java-properties codec.
     pub fn from_properties(properties: &properties::Properties) -> Result<Option<Self>> {
-        if properties
-            .get("enable-rcon")?
-            .is_none_or(|value| !value.eq_ignore_ascii_case("true"))
-        {
-            return Ok(None);
-        }
-        let password = properties
-            .get("rcon.password")?
-            .filter(|value| !value.is_empty())
-            .context("RCON enabled but rcon.password is empty")?;
-        let port = properties
-            .get("rcon.port")?
-            .map_or(Ok(properties::DEFAULT_RCON_PORT), |value| {
-                properties::parse_rcon_port(&value)
-            })
-            .context("invalid rcon.port")?;
-        let host = match properties.get("server-ip")?.as_deref() {
-            None | Some("") | Some("0.0.0.0") => "localhost".to_owned(),
-            Some("::") => "::1".to_owned(),
-            Some(value) => value.to_owned(),
-        };
-        Ok(Some(Self {
-            host,
-            port,
-            password,
+        Ok(properties.rcon().connection()?.map(|connection| Self {
+            host: connection.host.into_owned(),
+            port: connection.port,
+            password: connection.password.into_owned(),
         }))
-    }
-
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    /// Host-side consumers must mask this value before including it in info output.
-    pub fn password(&self) -> &str {
-        &self.password
     }
 }
 
@@ -104,7 +70,7 @@ impl Connection {
             let addresses = tokio::net::lookup_host((settings.host.as_str(), settings.port))
                 .await
                 .context("failed to resolve RCON address")?;
-            let mut failure = None;
+            let mut failures = Vec::new();
             for address in addresses {
                 let attempt = async {
                     tokio::task::spawn_blocking(move || verify_owner(address, java_pid)).await??;
@@ -135,16 +101,26 @@ impl Connection {
                 match attempt {
                     Ok(connection) => return Ok(connection),
                     Err(error) => {
-                        failure = Some(match failure {
-                            None => error,
-                            Some(previous) => {
-                                crate::error::CombinedError::new(previous, error).into()
-                            }
-                        })
+                        failures.push(
+                            error.context(format!("failed to connect to RCON endpoint {address}")),
+                        );
                     }
                 }
             }
-            Err(failure.unwrap_or_else(|| anyhow::anyhow!("RCON address resolved to no endpoints")))
+            let mut failures = failures.into_iter();
+            let Some(first) = failures.next() else {
+                bail!("RCON address resolved to no endpoints");
+            };
+            let error = if let Some(second) = failures.next() {
+                let mut combined = CombinedError::new(first, second);
+                for error in failures {
+                    combined.push(error);
+                }
+                anyhow::Error::new(combined)
+            } else {
+                first
+            };
+            Err(error)
         })
         .await
         .context("RCON ownership/authentication timed out")?
@@ -169,37 +145,10 @@ impl Connection {
     }
 }
 fn verify_owner(address: SocketAddr, java_pid: u32) -> Result<()> {
-    use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
-    let sockets = netstat2::iterate_sockets_info(
-        AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6,
-        ProtocolFlags::TCP,
-    )
-    .context("cannot establish RCON listener ownership")?;
-    let mut found = false;
-    for socket in sockets {
-        let socket = socket.context("cannot inspect RCON listener ownership")?;
-        if let ProtocolSocketInfo::Tcp(tcp) = &socket.protocol_socket_info
-            && tcp.state == TcpState::Listen
-            && tcp.local_port == address.port()
-            && (tcp.local_addr.to_canonical() == address.ip().to_canonical()
-                || tcp.local_addr.is_unspecified()
-                // Darwin reports IPv4 sockets on a dual-stack Java listener as ::127.0.0.1.
-                || matches!((tcp.local_addr, address.ip()),
-                    (IpAddr::V6(local), IpAddr::V4(target)) if local.to_ipv4() == Some(target)))
-        {
-            ensure!(
-                !socket.associated_pids.is_empty()
-                    && socket.associated_pids.iter().all(|pid| *pid == java_pid),
-                "configured RCON listener is not exclusively owned by this Java process"
-            );
-            found = true;
-        }
-    }
-    ensure!(
-        found,
-        "this Java process does not yet own the configured RCON listener"
-    );
-    Ok(())
+    TcpListeners::read()
+        .context("cannot establish RCON listener ownership")?
+        .verify_owner(address, java_pid)
+        .context("cannot establish RCON listener ownership")
 }
 
 /// Bounds the standard codec before rcon allocates a frame from the peer-provided length.

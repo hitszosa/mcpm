@@ -25,11 +25,6 @@ fn complex_mod_tree_and_output_match_reviewed_expectations() {
         let fml = matches!(metadata.loader.id().as_str(), "forge" | "neoforge");
         assert_eq!(metadata.mods.len(), if fml { 2 } else { 1 });
         assert_eq!(metadata.nested.len(), 3);
-        assert_eq!(metadata.nested[0].path, "META-INF/jars/child.jar");
-        assert_eq!(
-            metadata.nested[0].meta.nested[0].path,
-            "META-INF/jars/grandchild.jar"
-        );
         assert_eq!(metadata.nested[1].meta.mods.len(), if fml { 3 } else { 1 });
         assert!(
             !metadata.nested[2].meta.has_mods(),

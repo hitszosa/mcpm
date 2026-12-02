@@ -12,6 +12,8 @@ use std::{fs, path::Path};
 mod types;
 pub use types::*;
 mod application;
+pub use application::ArgumentPort;
+pub(super) use application::argument_port;
 mod authlib_injector;
 pub use authlib_injector::{AuthlibInjector, FeatureOption};
 pub(crate) mod tuning;
@@ -125,54 +127,9 @@ pub fn read_revision(root: &Path) -> Result<ConfigurationRevision> {
     read_revision_locked(root, &lock)
 }
 
-/// Computes effective `conf.toml` application extra arguments for a server directory
-/// (combining any retained `conf.toml` with pending `overrides`), without mutating disk.
-pub fn effective_conf_application_args(
-    root: &Path,
-    replace_conf: bool,
-    preserve_conf: bool,
-    overrides: &ConfigurationOverrides,
-) -> Result<Vec<String>> {
-    let conf_path = root.join("conf.toml");
-    let existing = if replace_conf {
-        None
-    } else {
-        match fs::read_to_string(&conf_path) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(error).with_context(|| format!("failed to read {conf_path:?}"));
-            }
-        }
-    };
-    let effective = match existing {
-        Some(text) if preserve_conf => decode_conf(&text)?,
-        Some(text) => decode_conf_with_overrides(&text, overrides)?,
-        None => {
-            if overrides.is_empty() {
-                ServerConfig::default()
-            } else {
-                decode_conf_with_overrides(&template::default_template(), overrides)?
-            }
-        }
-    };
-    Ok(effective.application.extra_arguments)
-}
-
-/// Reads `launch.toml` and `conf.toml` when present, returning `(launch, conf_app_args)`
-/// for read-only inspection (such as resolving `server.properties` in `info`).
-pub fn read_properties_context(root: &Path) -> Result<(Option<LaunchConfig>, Vec<String>)> {
-    let launch_path = root.join("launch.toml");
-    let launch = match fs::read_to_string(&launch_path) {
-        Ok(text) => Some(decode_launch(&text)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {launch_path:?}"));
-        }
-    };
-    let conf_args =
-        effective_conf_application_args(root, false, true, &ConfigurationOverrides::default())?;
-    Ok((launch, conf_args))
+/// Reads only the launch configuration for locating `server.properties`.
+pub fn read_properties_context(root: &Path) -> Result<Option<LaunchConfig>> {
+    Ok(read_launch_document(root)?.map(|(_, configuration)| configuration))
 }
 
 /// Reads raw registration and launch hashes while the caller holds [`ServerLock`].
@@ -198,6 +155,13 @@ pub(crate) struct LaunchSnapshot {
 
 /// Reads only launch.toml while the caller holds the configuration lock.
 pub(crate) fn read_launch(root: &Path) -> Result<Option<LaunchSnapshot>> {
+    Ok(read_launch_document(root)?.map(|(bytes, configuration)| LaunchSnapshot {
+        configuration,
+        revision: blake3::hash(&bytes),
+    }))
+}
+
+fn read_launch_document(root: &Path) -> Result<Option<(Vec<u8>, LaunchConfig)>> {
     let path = root.join("launch.toml");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -211,10 +175,8 @@ pub(crate) fn read_launch(root: &Path) -> Result<Option<LaunchSnapshot>> {
         Err(error) => return Err(error).context("failed to read launch.toml"),
     };
     let text = std::str::from_utf8(&bytes).context("launch.toml is not UTF-8")?;
-    Ok(Some(LaunchSnapshot {
-        configuration: decode_launch(text)?,
-        revision: blake3::hash(&bytes),
-    }))
+    let configuration = decode_launch(text)?;
+    Ok(Some((bytes, configuration)))
 }
 
 /// Reads a consistent pair while the caller owns the backend configuration lock.

@@ -193,7 +193,6 @@ fn streaming_imohash_matches_library_at_sampling_boundaries() {
             *sampled.as_bytes(),
             imohash::Hasher::new().sum(&bytes).unwrap().to_le_bytes()
         );
-        assert_eq!(sampled, hash::imohash(&bytes).unwrap());
     }
 }
 

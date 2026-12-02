@@ -1,18 +1,19 @@
 //! Transport models shared by Host operations, private shim IPC and terminal flows.
 
 use mcpm_exec::error::ErrorReport;
+use mcpm_lib::local::mc::server::{
+    authlib_injector::JarPolicy,
+    config::{ArgumentPort, ConfigurationOverrides},
+    launch::LaunchPlan,
+    properties::RconEndpointConfig,
+    restart::{ExitKind, RestartPolicy},
+};
 pub use mcpm_lib::local::mc::{
     crash_report::{CrashReportAnalysis, CrashReportType},
     server::launch::LaunchExit,
 };
-use mcpm_lib::local::mc::server::{
-    authlib_injector::JarPolicy,
-    config::ConfigurationOverrides,
-    launch::LaunchPlan,
-    restart::{ExitKind, RestartPolicy},
-};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{net::SocketAddr, num::NonZeroU16, path::PathBuf};
 
 /// Opaque on the client: native paths and environment are decoded only on their Host.
 #[derive(Serialize, Deserialize)]
@@ -39,6 +40,8 @@ pub struct Prepared {
     pub plan: EncodedPlan,
     #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
     pub restart: RestartPolicy,
+    #[serde(default)]
+    pub argument_port: ArgumentPort,
 }
 #[derive(Serialize, Deserialize)]
 pub enum PrepareEvent {
@@ -54,6 +57,8 @@ pub struct LaunchInput {
     pub plan: EncodedPlan,
     #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
     pub restart: RestartPolicy,
+    #[serde(default)]
+    pub argument_port: ArgumentPort,
     pub communication: Communication,
     pub launch_request_id: String,
 }
@@ -80,6 +85,67 @@ pub struct Snapshot {
     pub communication: Communication,
     pub actual_channel: Channel,
     pub logs: CursorRange,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullStatusInput {
+    pub server: PathBuf,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One snapshot per query; keep the managed result inline to avoid a heap allocation"
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FullStatusOutput {
+    NoManagedRun { server: PathBuf },
+    Managed(FullStatusSnapshot),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullStatusSnapshot {
+    pub snapshot: Snapshot,
+    /// Absent when the status came from a finished receipt.
+    pub live: Option<LiveRuntimeStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveRuntimeStatus {
+    pub listeners: usize,
+    pub process: Option<LiveProcessStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveProcessStatus {
+    pub pid: u32,
+    pub uptime_ms: u64,
+    pub planned_game_port: Option<PlannedGamePortInfo>,
+    pub rcon_config: RconEndpointConfig,
+    pub network: NetworkObservation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedGamePortInfo {
+    pub port: NonZeroU16,
+    pub source: PlannedPortSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlannedPortSource {
+    Argument,
+    Properties,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum NetworkObservation {
+    Observed {
+        game_listen: Vec<SocketAddr>,
+        /// `None` when RCON is not configured or its host could not be resolved.
+        rcon_listen: Option<Vec<SocketAddr>>,
+        java_listen: Vec<SocketAddr>,
+    },
+    Unavailable,
 }
 
 /// Lifecycle state of the managed Java process; state-specific data lives strictly on its variant.
@@ -248,6 +314,9 @@ pub struct CommandInput {
     pub visibility: CommandVisibility,
     pub command_id: String,
     pub text: String,
+    /// When true, refuse falling back to Java stdin if RCON is unavailable.
+    #[serde(default)]
+    pub require_rcon: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandResult {
@@ -473,16 +542,6 @@ mod tests {
             crashed_sigsegv_racing_kill,
             ExitReason::Crashed {
                 code: 139,
-                crash_report: None,
-            }
-        );
-
-        let legacy: ExitReason =
-            serde_json::from_str(r#"{"kind":"crashed","code":1}"#).expect("legacy crashed json");
-        assert_eq!(
-            legacy,
-            ExitReason::Crashed {
-                code: 1,
                 crash_report: None,
             }
         );

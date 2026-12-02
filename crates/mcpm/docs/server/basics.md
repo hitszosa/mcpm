@@ -30,7 +30,7 @@ mcpm info [OPTIONS] [PATH]
 
 #### RCON status
 
-RCON status comes from the server's `server.properties`:
+RCON status comes from `server.properties` in the Java working directory (`process.workingDirectory` in `launch.toml`, defaulting to the server root):
 
 - **Not configured**: Missing files or settings show as `disabled`.
 - **Invalid configuration**: Invalid RCON field values and failures to parse `server.properties` are reported separately.
@@ -64,7 +64,7 @@ mcpm --ssh 'ssh user@host' info /srv/minecraft
 mcpm info ./server --full-command
 ```
 
-## `mcpm info --upgrade`
+## `mcpm info --upgrade` (short: `-u`)
 
 Upgrade Local registration versions 1–3 to version 4. Ordinary `info` never rewrites registration.
 
@@ -141,7 +141,7 @@ mcpm init -FIg ./server
 | Argument or option | Behavior |
 | --- | --- |
 | `[PATH]` | Existing server or workspace directory. |
-| `--start-script <FILE>` | Scan the given server-relative script, including supported references to other scripts. If omitted, try `run.bat` then `start.bat` on Windows, or `run.sh` then `start.sh` elsewhere. Stop at the first script that yields a candidate. |
+| `-S`, `--start-script <FILE>` | Scan the given server-relative script, including supported references to other scripts. If omitted, try `run.bat` then `start.bat` on Windows, or `run.sh` then `start.sh` elsewhere. Stop at the first script that yields a candidate. |
 | `-I`, `--ignore-unknown-vars` | Warn about statements that cannot be interpreted and skip them, keeping the known working directory and variables. |
 | `--raw` | Disable interaction. |
 | `-f`, `--force` | Required if the server is already registered or `launch.toml` exists. Replaces the registration and `launch.toml` while preserving existing `conf.toml` by default. |
@@ -238,9 +238,9 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 | Argument or option | Behavior |
 | --- | --- |
 | `[PATH]` | Existing server or workspace directory. |
-| `--minecraft-version <VERSION>` | Required. Alias: `--mc-version`. |
-| `--loader <LOADER>` | Required: `vanilla`, `fabric`, `forge`, or `neoforge`. |
-| `--loader-version <VERSION>` | Required for a modded server; not allowed with `--loader vanilla`. This is the loader version, not the Minecraft or FML version. |
+| `-v`, `--minecraft-version <VERSION>` | Required. Alias: `--mc-version`. |
+| `-l`, `--loader <LOADER>` | Required: `vanilla`, `fabric`, `forge`, or `neoforge`. |
+| `-L`, `--loader-version <VERSION>` | Required for a modded server; not allowed with `--loader vanilla`. This is the loader version, not the Minecraft or FML version. |
 | `-f`, `--force` | Replace the registration. Replace `launch.toml` with `--entry`, or remove the old file without it. Preserve `conf.toml` by default. |
 | `-F` | Equivalent to `--force --foverride-conf`. |
 | `--foverride-conf` | Regenerate `conf.toml`, replacing user settings and comments. Use with `--force`. |
@@ -256,7 +256,7 @@ Partial identity returns an error.
 
 | Option | Behavior |
 | --- | --- |
-| `--entry <ENTRY>` | `jar@<path>`, `class@<mainClass>`, or `module@<module>[:<mainClass>]`. Writes `launch.toml`. |
+| `-e`, `--entry <ENTRY>` | `jar@<path>`, `class@<mainClass>`, or `module@<module>[:<mainClass>]`. Writes `launch.toml`. |
 | `--launch-platform <unix\|windows>` | Record the source platform in `launch.toml`. Defaults to the current platform when omitted. |
 | `--launch-cwd <PATH>` | Java working directory relative to the server root. |
 | `--launch-env <NAME=VALUE>` | Repeat to set environment variables. Duplicate names are rejected. |
@@ -267,7 +267,7 @@ Platform, working directory, environment, and argument options require `--entry`
 
 #### Set `conf.toml` manually
 
-- Repeat `--conf KEY=VALUE`. It uses the [`launch -O`](launch.md#temporary-overrides) operators: `=` sets a scalar; `=`, `+=`, or `+` appends to a list; `:=` replaces a list, and an empty `:=` clears it.
+- Repeat `-c` / `--conf KEY=VALUE`. It uses the [`launch -O`](launch.md#temporary-overrides) operators: `=` sets a scalar; `=`, `+=`, or `+` appends to a list; `:=` replaces a list, and an empty `:=` clears it.
 - `KEY` accepts the full path or a unique shortcut name without dashes, for example `server.port`, `port`, or `p`. Use the full path when an alias is ambiguous. A scalar cannot be set twice through different names.
 - If `conf.toml` already exists, use `--force --foverride-conf` (or `-F`) to replace it, or `--preserve-conf` to use `--conf` only when generating a new file. A new file uses the default template and the supplied settings.
 
@@ -281,7 +281,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 | Argument or option | Behavior |
 | --- | --- |
 | `[PATH]` | Existing local workspace directory. Defaults to `.`. |
-| `--remote <REMOTE_PATH>` | Required. Existing, already registered Local Server on the SSH host. |
+| `-r`, `--remote <REMOTE_PATH>` | Required. Existing, already registered Local Server on the SSH host. |
 | `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | Explicit `--ssh` is required. The remote mcpmd path is optional. |
 | `-f`, `--force` | Replace the saved connection and server path in an existing Remote workspace; cannot convert a Local workspace to Remote. |
 | `-g`, `--git` / `-G`, `--no-git` | Require a repository in the remote server directory itself, or skip Git entirely. Mutually exclusive. |
