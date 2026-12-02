@@ -5,7 +5,7 @@ use mcpm_lib::local::mc::{
     log::ServerStatusEvent,
     server::{launch::LaunchExit, properties::RconEndpointConfig, restart::RestartDecision},
 };
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -287,8 +287,6 @@ impl StateMachine {
             stop_requested: presentation.activity.stop_requested(),
             exited_at,
             started_at: generation.started_at,
-            started_wall: generation.started_wall,
-            logs_since: generation.logs_since,
         };
         self.phase = Phase::Draining(DrainingState {
             reaped,
@@ -393,8 +391,6 @@ pub(super) struct Generation {
     id: u64,
     pid: u32,
     started_at: Instant,
-    started_wall: SystemTime,
-    logs_since: u64,
     planned_game_port: Option<PlannedGamePortInfo>,
     rcon_config: RconEndpointConfig,
 }
@@ -404,8 +400,6 @@ impl Generation {
         id: u64,
         pid: u32,
         started_at: Instant,
-        started_wall: SystemTime,
-        logs_since: u64,
         planned_game_port: Option<PlannedGamePortInfo>,
         rcon_config: RconEndpointConfig,
     ) -> Self {
@@ -413,8 +407,6 @@ impl Generation {
             id,
             pid,
             started_at,
-            started_wall,
-            logs_since,
             planned_game_port,
             rcon_config,
         }
@@ -492,8 +484,6 @@ pub(super) struct Reaped {
     pub(super) stop_requested: bool,
     pub(super) exited_at: Instant,
     pub(super) started_at: Instant,
-    pub(super) started_wall: SystemTime,
-    pub(super) logs_since: u64,
 }
 
 struct RestartingState {
@@ -650,8 +640,6 @@ mod tests {
             id,
             700 + id as u32,
             started_at,
-            SystemTime::UNIX_EPOCH,
-            id * 100,
             Some(PlannedGamePortInfo {
                 port: NonZeroU16::new(port).unwrap(),
                 source: PlannedPortSource::Properties,
@@ -697,7 +685,7 @@ mod tests {
             matches!(machine.work(), Work::Draining { until } if until == now + PIPE_DRAIN_TIMEOUT)
         );
 
-        let reason = ExitReason::from_launch_exit(LaunchExit::Code(1), false, None);
+        let reason = ExitReason::from_launch_exit(LaunchExit::Code(1), false, vec![]);
         let scheduled = machine.finish_drain(reason.clone(), restart(), now);
         assert!(scheduled.action && scheduled.changed);
         assert!(machine.generation().is_none());
@@ -796,7 +784,7 @@ mod tests {
             let reaped = machine.reaped();
             assert_eq!(reaped.killed_by_mcpm, delivered);
             assert!(reaped.stop_requested);
-            let reason = ExitReason::from_launch_exit(exit, reaped.killed_by_mcpm, None);
+            let reason = ExitReason::from_launch_exit(exit, reaped.killed_by_mcpm, vec![]);
             assert!(!machine.finish_drain(reason.clone(), restart(), now).action);
             assert_eq!(
                 machine.project(now),

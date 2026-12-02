@@ -4,8 +4,8 @@ use crate::{logging, terminal, theme::widgets::style};
 use anyhow::Result;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use mcpm_backend::operations::server::shim::{
-    Channel, CommandOutcome, CommandResult, CrashReportType, ExitReason, LaunchExit, RconStatus,
-    ServerStatus, Source, State,
+    Channel, CommandOutcome, CommandResult, CrashReportType, DetectedCrashReport, ExitReason,
+    LaunchExit, RconStatus, ServerStatus, Source, State,
 };
 use mcpm_exec::messaging::SessionTrafficStats;
 use mcpm_rich::Role;
@@ -756,7 +756,7 @@ impl Drop for Display {
 /// Formats a restarting banner block for inline TUI and Console output.
 
 fn restart_info_lines(rule: &str, delay_ms: u64, waiting: bool) -> Vec<Line<'static>> {
-    let field = |label: &'static str, value: String| {
+    let field = |label: &str, value: String| {
         Line::from(vec![
             Span::styled(format!("{label}: "), style(Role::Muted)),
             Span::raw(value),
@@ -815,7 +815,7 @@ fn format_seconds(total_secs: u64) -> String {
 }
 
 fn exit_report(exit: &ExitReason) -> (&'static str, Role, Vec<Line<'static>>) {
-    let field = |label: &'static str, value: String| {
+    let field = |label: &str, value: String| {
         Line::from(vec![
             Span::styled(format!("{label}: "), style(Role::Muted)),
             Span::raw(value),
@@ -863,38 +863,58 @@ fn exit_report(exit: &ExitReason) -> (&'static str, Role, Vec<Line<'static>>) {
                 field("Exit code", exit.shell_code().to_string()),
             ],
         ),
-        ExitReason::Crashed { code, crash_report } => {
-            let mut title = "Crashed";
+        ExitReason::Crashed {
+            code,
+            crash_reports,
+        } => {
+            let title = if crash_reports.iter().any(DetectedCrashReport::is_watchdog) {
+                "Crashed (Watchdog)"
+            } else {
+                "Crashed"
+            };
             let mut lines = vec![
                 field("Status", "Java crashed unexpectedly".into()),
                 field("Exit code", code.to_string()),
             ];
-            if let Some(report) = crash_report {
+            let multiple = crash_reports.len() > 1;
+            for (index, report) in crash_reports.iter().enumerate() {
+                let report_label = if multiple {
+                    format!("Crash report #{}", index + 1)
+                } else {
+                    "Crash report".into()
+                };
                 match &report.analysis {
                     Ok(analysis) => {
                         let crash_type = match analysis.report_type {
-                            CrashReportType::Watchdog => {
-                                title = "Crashed (Watchdog)";
-                                "Watchdog"
-                            }
+                            CrashReportType::Watchdog => "Watchdog",
                             CrashReportType::Others => "Others",
                             CrashReportType::Unknown => "Unknown",
                         };
-                        lines.push(field("Crash type", crash_type.into()));
-                        if let Some(desc) = &analysis.desc {
-                            lines.push(field("Description", sanitize_field(desc)));
+                        if multiple {
+                            lines.push(field(&report_label, sanitize_field(&report.path)));
+                            lines.push(field("  Type", crash_type.into()));
+                            if let Some(desc) = &analysis.desc {
+                                lines.push(field("  Description", sanitize_field(desc)));
+                            }
+                        } else {
+                            lines.push(field("Crash type", crash_type.into()));
+                            if let Some(desc) = &analysis.desc {
+                                lines.push(field("Description", sanitize_field(desc)));
+                            }
+                            lines.push(field(&report_label, sanitize_field(&report.path)));
                         }
-                        lines.push(field("Crash report", sanitize_field(&report.path)));
                     }
                     Err(error) => {
-                        lines.push(field("Crash report", sanitize_field(&report.path)));
-                        lines.push(Line::from(Span::styled(
-                            "Crash report analysis:",
-                            style(Role::Muted),
-                        )));
+                        let (heading, indent) = if multiple {
+                            ("  Analysis:", "    ")
+                        } else {
+                            ("Crash report analysis:", "  ")
+                        };
+                        lines.push(field(&report_label, sanitize_field(&report.path)));
+                        lines.push(Line::from(Span::styled(heading, style(Role::Muted))));
                         for line in crate::display::error::lines(error, false) {
                             lines.push(Line::from(Span::raw(format!(
-                                "  {}",
+                                "{indent}{}",
                                 sanitize_field(&line)
                             ))));
                         }

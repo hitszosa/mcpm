@@ -2,7 +2,7 @@
 
 use super::*;
 use mcpm_lib::local::mc::{
-    log::{ServerStatusEvent, ServerStatusScanner},
+    log::{ConsoleLogScanner, ServerStatusEvent},
     server::{
         config::ArgumentPort,
         launch::{JavaProcess, LaunchPlan, rcon},
@@ -19,7 +19,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
-    time::{Instant, SystemTime},
+    time::Instant,
 };
 use tokio::{
     sync::{Mutex as AsyncMutex, Notify, Semaphore, watch},
@@ -104,7 +104,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
     let policy =
         CompiledRestartPolicy::compile(&input.restart).context("invalid restart_on policy")?;
     let history = history::History::create(&directory, &record.reference.run_id)?;
-    let (generation, command_io, spawned, rcon_ready) = spawn(&plan, configuration, 0, 0)?;
+    let (generation, command_io, spawned, rcon_ready) = spawn(&plan, configuration, 0)?;
     let (log_updates, output) = watch::channel(());
     let (status, _) = watch::channel(());
     let (command_updates, _) = watch::channel(());
@@ -165,6 +165,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
                             &policy,
                             &mut restart_history,
                             ever_connected,
+                            pipes.take_crash_reports(),
                         );
                         continue;
                     }
@@ -286,36 +287,27 @@ impl Runtime {
         policy: &CompiledRestartPolicy,
         history: &mut RestartHistory,
         rcon_ever_connected: bool,
+        raw_crash_reports: Vec<String>,
     ) {
-        let (reaped, candidates) = {
-            let shared = self.shared.lock().unwrap();
-            let reaped = shared.machine.reaped();
-            (
-                reaped,
-                logs::detect_crash_report_candidates(&shared.logs, directory, reaped.logs_since),
-            )
-        };
-        let mut observed_report = None;
-        let detected_report =
-            crash::verify_crash_report(&candidates, directory, reaped.started_wall).map(
-                |(path, analysis)| {
-                    observed_report = Some(ObservedCrashReport {
-                        path: path.clone(),
-                        analysis: Ok(analysis.clone()),
-                    });
-                    DetectedCrashReport {
-                        path,
-                        analysis: Ok(analysis),
-                    }
-                },
-            );
+        let reaped = self.shared.lock().unwrap().machine.reaped();
+        let detected_reports = crash::resolve_crash_reports(&raw_crash_reports, directory);
+        let observed_reports = detected_reports
+            .iter()
+            .map(|report| ObservedCrashReport {
+                path: report.path.clone(),
+                analysis: report
+                    .analysis
+                    .clone()
+                    .map_err(|error| format!("{:#}", error.into_error())),
+            })
+            .collect();
         let reason =
-            ExitReason::from_launch_exit(reaped.exit, reaped.killed_by_mcpm, detected_report);
+            ExitReason::from_launch_exit(reaped.exit, reaped.killed_by_mcpm, detected_reports);
         let observation = ExitObservation {
             exit: reaped.exit,
             killed_by_mcpm: reaped.killed_by_mcpm,
             stop_requested: reaped.stop_requested,
-            crash_report: observed_report,
+            crash_reports: observed_reports,
             uptime: reaped
                 .exited_at
                 .saturating_duration_since(reaped.started_at),
@@ -351,13 +343,13 @@ impl Runtime {
         plan: &LaunchPlan,
         argument_port: ArgumentPort,
     ) -> Option<(PipedJava, u64, bool)> {
-        let (id, logs_since) = {
+        let id = {
             let mut shared = self.shared.lock().unwrap();
             let Some(id) = shared.machine.next_generation_id() else {
                 self.apply(&mut shared, StateMachine::end_restart);
                 return None;
             };
-            (id, shared.logs.range().latest)
+            id
         };
         let configuration = GenerationConfiguration::read(
             plan.directory(),
@@ -365,7 +357,7 @@ impl Runtime {
             self.communication,
             Startup::Restart,
         );
-        match configuration.and_then(|config| spawn(plan, config, id, logs_since)) {
+        match configuration.and_then(|config| spawn(plan, config, id)) {
             Ok((generation, command_io, mut spawned, rcon_ready)) => {
                 let mut lane = self.commands.lock().await;
                 if self.transition(|machine| machine.respawn(generation, rcon_ready)) {
@@ -439,9 +431,7 @@ fn spawn(
     plan: &LaunchPlan,
     configuration: GenerationConfiguration,
     id: u64,
-    logs_since: u64,
 ) -> Result<(Generation, GenerationCommandIo, PipedJava, bool)> {
-    let started_wall = SystemTime::now();
     let mut java = JavaProcess::spawn(plan.clone())
         .map_err(crate::operations::server::shim::attach_executable_tip)?;
     let started_at = Instant::now();
@@ -459,8 +449,6 @@ fn spawn(
         id,
         java.id(),
         started_at,
-        started_wall,
-        logs_since,
         planned_game_port,
         rcon_config,
     );
@@ -508,11 +496,28 @@ impl PipedJava {
 struct PipeProgress {
     closed: AtomicU8,
     stopping_seen: AtomicBool,
+    crash_reports: Mutex<Vec<String>>,
 }
 
 impl PipeProgress {
     fn closed(&self) -> bool {
         self.closed.load(Ordering::Acquire) == 2
+    }
+
+    fn record_crash_reports(&self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut recorded = self.crash_reports.lock().unwrap();
+        for path in paths {
+            if !recorded.contains(&path) {
+                recorded.push(path);
+            }
+        }
+    }
+
+    fn take_crash_reports(&self) -> Vec<String> {
+        std::mem::take(&mut *self.crash_reports.lock().unwrap())
     }
 }
 
@@ -525,17 +530,32 @@ fn drain(
 ) {
     std::thread::spawn(move || {
         let mut bytes = vec![0; MAX_LOG_BLOCK_BYTES];
-        let mut scanner = ServerStatusScanner::default();
+        let mut scanner = ConsoleLogScanner::default();
         loop {
             match source.read(&mut bytes) {
-                Ok(0) => break,
-                Ok(length) => {
-                    let event = (!progress.stopping_seen.load(Ordering::Acquire))
-                        .then(|| scanner.feed(&bytes[..length]))
-                        .flatten();
-                    if event == Some(ServerStatusEvent::Stopping) {
+                Ok(0) => {
+                    if progress.stopping_seen.load(Ordering::Acquire) {
+                        scanner.mark_stopping();
+                    }
+                    let trailing = scanner.finish();
+                    if trailing.status == Some(ServerStatusEvent::Stopping) {
                         progress.stopping_seen.store(true, Ordering::Release);
                     }
+                    progress.record_crash_reports(trailing.crash_reports);
+                    if let Some(event) = trailing.status {
+                        runtime.transition(|machine| machine.observe_log(generation, event));
+                    }
+                    break;
+                }
+                Ok(length) => {
+                    if progress.stopping_seen.load(Ordering::Acquire) {
+                        scanner.mark_stopping();
+                    }
+                    let events = scanner.feed(&bytes[..length]);
+                    if events.status == Some(ServerStatusEvent::Stopping) {
+                        progress.stopping_seen.store(true, Ordering::Release);
+                    }
+                    progress.record_crash_reports(events.crash_reports);
                     let mut shared = runtime.shared.lock().unwrap();
                     if !shared.machine.accepts_logs(generation) {
                         break;
@@ -544,7 +564,7 @@ fn drain(
                     if let Some(sender) = &shared.output {
                         sender.send_replace(());
                     }
-                    if let Some(event) = event {
+                    if let Some(event) = events.status {
                         runtime.apply(&mut shared, |machine| {
                             machine.observe_log(generation, event)
                         });

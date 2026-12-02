@@ -217,11 +217,20 @@ impl State {
     }
 }
 
-/// Crash report detected in trailing console logs and its Host-side analysis outcome.
+/// Crash report detected from console logs and its Host-side analysis outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectedCrashReport {
     pub path: String,
     pub analysis: Result<CrashReportAnalysis, ErrorReport>,
+}
+
+impl DetectedCrashReport {
+    pub fn is_watchdog(&self) -> bool {
+        matches!(
+            &self.analysis,
+            Ok(analysis) if analysis.report_type == CrashReportType::Watchdog
+        )
+    }
 }
 
 /// Classified termination reason of the managed Java process.
@@ -233,8 +242,8 @@ pub enum ExitReason {
     /// Java exited with a non-zero exit code, a non-`SIGKILL` signal, or after saving a crash report.
     Crashed {
         code: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        crash_report: Option<DetectedCrashReport>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        crash_reports: Vec<DetectedCrashReport>,
     },
     /// Java was terminated by mcpm (`@kill` / `Kill` RPC).
     KilledByMcpm { exit: LaunchExit },
@@ -247,17 +256,18 @@ impl ExitReason {
     pub const SIGKILL: i32 = ExitKind::SIGKILL;
 
     /// Classifies Java's process exit from the raw wait outcome, whether mcpm invoked kill,
-    /// and any crash report detected and analysed on the Host.
+    /// and any crash reports detected and analysed on the Host.
     pub fn from_launch_exit(
         exit: LaunchExit,
         killed_by_mcpm: bool,
-        crash_report: Option<DetectedCrashReport>,
+        crash_reports: Vec<DetectedCrashReport>,
     ) -> Self {
-        match ExitKind::classify(exit, killed_by_mcpm, crash_report.is_some()) {
+        let has_valid_crash_report = crash_reports.iter().any(|report| report.analysis.is_ok());
+        match ExitKind::classify(exit, killed_by_mcpm, has_valid_crash_report) {
             ExitKind::Exit => Self::Exited,
             ExitKind::Crash => Self::Crashed {
                 code: exit.shell_code(),
-                crash_report,
+                crash_reports,
             },
             ExitKind::KilledByMcpm => Self::KilledByMcpm { exit },
             ExitKind::KilledByUser => Self::KilledByUser,
@@ -271,7 +281,7 @@ impl ExitReason {
         } else {
             Self::Crashed {
                 code,
-                crash_report: None,
+                crash_reports: Vec::new(),
             }
         }
     }
@@ -463,11 +473,11 @@ mod tests {
     #[test]
     fn classifies_java_exit_reasons_and_shell_codes() {
         assert_eq!(
-            ExitReason::from_launch_exit(LaunchExit::Code(0), false, None),
+            ExitReason::from_launch_exit(LaunchExit::Code(0), false, vec![]),
             ExitReason::Exited
         );
         assert_eq!(
-            ExitReason::from_launch_exit(LaunchExit::Code(0), true, None),
+            ExitReason::from_launch_exit(LaunchExit::Code(0), true, vec![]),
             ExitReason::Exited
         );
         assert_eq!(ExitReason::Exited.shell_code(), 0);
@@ -481,18 +491,18 @@ mod tests {
             }),
         };
         let crashed_with_zero =
-            ExitReason::from_launch_exit(LaunchExit::Code(0), false, Some(report.clone()));
+            ExitReason::from_launch_exit(LaunchExit::Code(0), false, vec![report.clone()]);
         assert_eq!(
             crashed_with_zero,
             ExitReason::Crashed {
                 code: 0,
-                crash_report: Some(report.clone()),
+                crash_reports: vec![report.clone()],
             }
         );
         assert_eq!(crashed_with_zero.shell_code(), 0);
 
         let mcpm_unix =
-            ExitReason::from_launch_exit(LaunchExit::Signal(ExitReason::SIGKILL), true, None);
+            ExitReason::from_launch_exit(LaunchExit::Signal(ExitReason::SIGKILL), true, vec![]);
         assert_eq!(
             mcpm_unix,
             ExitReason::KilledByMcpm {
@@ -501,7 +511,7 @@ mod tests {
         );
         assert_eq!(mcpm_unix.shell_code(), 137);
 
-        let mcpm_windows = ExitReason::from_launch_exit(LaunchExit::Code(1), true, None);
+        let mcpm_windows = ExitReason::from_launch_exit(LaunchExit::Code(1), true, vec![]);
         assert_eq!(
             mcpm_windows,
             ExitReason::KilledByMcpm {
@@ -511,38 +521,38 @@ mod tests {
         assert_eq!(mcpm_windows.shell_code(), 1);
 
         let user_kill =
-            ExitReason::from_launch_exit(LaunchExit::Signal(ExitReason::SIGKILL), false, None);
+            ExitReason::from_launch_exit(LaunchExit::Signal(ExitReason::SIGKILL), false, vec![]);
         assert_eq!(user_kill, ExitReason::KilledByUser);
         assert_eq!(user_kill.shell_code(), 137);
 
         let crashed_code =
-            ExitReason::from_launch_exit(LaunchExit::Code(37), false, Some(report.clone()));
+            ExitReason::from_launch_exit(LaunchExit::Code(37), false, vec![report.clone()]);
         assert_eq!(
             crashed_code,
             ExitReason::Crashed {
                 code: 37,
-                crash_report: Some(report),
+                crash_reports: vec![report],
             }
         );
         assert_eq!(crashed_code.shell_code(), 37);
 
-        let crashed_sigterm = ExitReason::from_launch_exit(LaunchExit::Signal(15), false, None);
+        let crashed_sigterm = ExitReason::from_launch_exit(LaunchExit::Signal(15), false, vec![]);
         assert_eq!(
             crashed_sigterm,
             ExitReason::Crashed {
                 code: 143,
-                crash_report: None,
+                crash_reports: vec![],
             }
         );
         assert_eq!(crashed_sigterm.shell_code(), 143);
 
         let crashed_sigsegv_racing_kill =
-            ExitReason::from_launch_exit(LaunchExit::Signal(11), true, None);
+            ExitReason::from_launch_exit(LaunchExit::Signal(11), true, vec![]);
         assert_eq!(
             crashed_sigsegv_racing_kill,
             ExitReason::Crashed {
                 code: 139,
-                crash_report: None,
+                crash_reports: vec![],
             }
         );
     }

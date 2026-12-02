@@ -23,7 +23,7 @@ use crate::{
 };
 use mcpm_backend::operations::server::{
     info::{RconInfo, ServerInfo, ServerLoaderInfo, StartCommand},
-    shim::{CrashReportType, ExitReason, LaunchExit},
+    shim::{ExitReason, LaunchExit},
 };
 
 /// Formats a classified Java termination reason for diagnostics and raw exit notices.
@@ -37,20 +37,24 @@ pub(crate) fn format_exit(exit: &ExitReason) -> String {
         ExitReason::Exited => "EXITED(0)".into(),
         ExitReason::Crashed {
             code,
-            crash_report: Some(report),
+            crash_reports,
         } => {
-            let path = text::sanitize_field(&report.path);
-            match &report.analysis {
-                Ok(analysis) if analysis.report_type == CrashReportType::Watchdog => {
-                    format!("CRASHED({code}, watchdog, {path})")
-                }
-                Ok(_) | Err(_) => format!("CRASHED({code}, {path})"),
+            if crash_reports.is_empty() {
+                return format!("CRASHED({code})");
             }
+            let reports: Vec<String> = crash_reports
+                .iter()
+                .map(|report| {
+                    let path = text::sanitize_field(&report.path);
+                    if report.is_watchdog() {
+                        format!("watchdog, {path}")
+                    } else {
+                        path
+                    }
+                })
+                .collect();
+            format!("CRASHED({code}, {})", reports.join("; "))
         }
-        ExitReason::Crashed {
-            code,
-            crash_report: None,
-        } => format!("CRASHED({code})"),
     }
 }
 

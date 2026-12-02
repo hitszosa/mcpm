@@ -1073,7 +1073,7 @@ mod tests {
             State::Exited {
                 reason: ExitReason::Crashed {
                     code: 1,
-                    crash_report: None,
+                    crash_reports: Vec::new(),
                 },
             }
         );

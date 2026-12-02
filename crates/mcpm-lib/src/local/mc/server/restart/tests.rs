@@ -29,13 +29,13 @@ fn observation(
     exit: LaunchExit,
     at: Instant,
     uptime: Duration,
-    crash_report: Option<ObservedCrashReport>,
+    crash_reports: Vec<ObservedCrashReport>,
 ) -> ExitObservation {
     ExitObservation {
         exit,
         killed_by_mcpm: false,
         stop_requested: false,
-        crash_report,
+        crash_reports,
         uptime,
         rcon_ever_connected: true,
         now: fixed_now(),
@@ -49,6 +49,17 @@ fn watchdog_report() -> ObservedCrashReport {
         analysis: Ok(CrashReportAnalysis {
             report_type: CrashReportType::Watchdog,
             desc: Some("Watching Server".to_owned()),
+            time: None,
+        }),
+    }
+}
+
+fn other_report() -> ObservedCrashReport {
+    ObservedCrashReport {
+        path: "crash-reports/crash-other.txt".to_owned(),
+        analysis: Ok(CrashReportAnalysis {
+            report_type: CrashReportType::Others,
+            desc: Some("Exception in server tick loop".to_owned()),
             time: None,
         }),
     }
@@ -136,14 +147,14 @@ delay = "3s"
 
     // Non-matching exit code does not restart.
     let out = compiled.evaluate(
-        &observation(LaunchExit::Code(2), t0, Duration::from_secs(30), None),
+        &observation(LaunchExit::Code(2), t0, Duration::from_secs(30), vec![]),
         &mut history,
     );
     assert_eq!(out.decision, RestartDecision::Stop { matched_rule: None });
 
     // First two matching crashes restart within window.
     let out1 = compiled.evaluate(
-        &observation(LaunchExit::Code(1), t0, Duration::from_secs(30), None),
+        &observation(LaunchExit::Code(1), t0, Duration::from_secs(30), vec![]),
         &mut history,
     );
     assert_eq!(
@@ -160,7 +171,7 @@ delay = "3s"
             LaunchExit::Code(137),
             t0 + Duration::from_secs(60),
             Duration::from_secs(30),
-            None,
+            vec![],
         ),
         &mut history,
     );
@@ -179,7 +190,7 @@ delay = "3s"
             LaunchExit::Code(1),
             t0 + Duration::from_secs(120),
             Duration::from_secs(30),
-            None,
+            vec![],
         ),
         &mut history,
     );
@@ -191,7 +202,7 @@ delay = "3s"
             LaunchExit::Code(1),
             t0 + Duration::from_secs(601),
             Duration::from_secs(30),
-            None,
+            vec![],
         ),
         &mut history,
     );
@@ -225,7 +236,7 @@ max_consecutive = 3
     let t0 = Instant::now();
 
     let d1 = compiled.evaluate(
-        &observation(LaunchExit::Code(1), t0, Duration::from_secs(20), None),
+        &observation(LaunchExit::Code(1), t0, Duration::from_secs(20), vec![]),
         &mut history,
     );
     assert_eq!(
@@ -242,7 +253,7 @@ max_consecutive = 3
             LaunchExit::Code(1),
             t0 + Duration::from_secs(30),
             Duration::from_secs(20),
-            None,
+            vec![],
         ),
         &mut history,
     );
@@ -261,7 +272,7 @@ max_consecutive = 3
             LaunchExit::Code(1),
             t0 + Duration::from_secs(60),
             Duration::from_secs(20),
-            None,
+            vec![],
         ),
         &mut history,
     );
@@ -280,7 +291,7 @@ max_consecutive = 3
             LaunchExit::Code(1),
             t0 + Duration::from_secs(90),
             Duration::from_secs(20),
-            None,
+            vec![],
         ),
         &mut history,
     );
@@ -292,7 +303,7 @@ max_consecutive = 3
             LaunchExit::Code(1),
             t0 + Duration::from_secs(400),
             Duration::from_secs(300),
-            None,
+            vec![],
         ),
         &mut history,
     );
@@ -335,7 +346,7 @@ condition = "unknown_var == 1"
     // Crash without crash report: crash.type == 'none', never crashes on null;
     // falls through to broken-expr which produces a diagnostic and stops safely.
     let no_report = compiled.evaluate(
-        &observation(LaunchExit::Code(1), t0, Duration::from_secs(40), None),
+        &observation(LaunchExit::Code(1), t0, Duration::from_secs(40), vec![]),
         &mut history,
     );
     assert_eq!(
@@ -351,7 +362,7 @@ condition = "unknown_var == 1"
                 LaunchExit::Code(1),
                 t0 + Duration::from_secs(10),
                 Duration::from_secs(120),
-                Some(watchdog_report()),
+                vec![watchdog_report()],
             ),
             &mut history,
         );
@@ -371,7 +382,7 @@ condition = "unknown_var == 1"
             LaunchExit::Code(1),
             t0 + Duration::from_secs(20),
             Duration::from_secs(120),
-            Some(watchdog_report()),
+            vec![watchdog_report()],
         ),
         &mut history,
     );
@@ -382,7 +393,7 @@ condition = "unknown_var == 1"
         LaunchExit::Code(1),
         t0 + Duration::from_secs(30),
         Duration::from_secs(5),
-        Some(watchdog_report()),
+        vec![watchdog_report()],
     );
     never_connected.rcon_ever_connected = false;
     let halted = compiled.evaluate(&never_connected, &mut history);
@@ -390,6 +401,36 @@ condition = "unknown_var == 1"
         halted.decision,
         RestartDecision::Stop {
             matched_rule: Some("halt-fast-loop".to_owned()),
+        }
+    );
+
+    // Multi-report observation: any watchdog report matches exit_type = "watchdog",
+    // CEL crash.type agrees with primary_crash_report, and crash.reports exposes all entries.
+    let multi_policy = parse_policy(
+        r#"
+[[restart_on]]
+name = "multi-cel"
+type = "custom"
+condition = "crash.detected && crash.count == 2 && crash.type == 'watchdog' && crash.reports.exists(r, r.type == 'others')"
+delay = "1s"
+"#,
+    );
+    let multi_compiled = CompiledRestartPolicy::compile(&multi_policy).unwrap();
+    let multi_obs = observation(
+        LaunchExit::Code(1),
+        t0 + Duration::from_secs(40),
+        Duration::from_secs(120),
+        vec![watchdog_report(), other_report()],
+    );
+    assert_eq!(multi_obs.crash_type(), Some(CrashReportType::Watchdog));
+    assert_eq!(
+        multi_compiled
+            .evaluate(&multi_obs, &mut RestartHistory::new())
+            .decision,
+        RestartDecision::Restart {
+            rule: "multi-cel".to_owned(),
+            delay: Duration::from_secs(1),
+            attempt: 2,
         }
     );
 }

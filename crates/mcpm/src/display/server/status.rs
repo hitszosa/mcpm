@@ -8,8 +8,9 @@ use std::{
 };
 
 use mcpm_backend::operations::server::shim::{
-    Channel, Communication, ExitReason, FullStatusOutput, FullStatusSnapshot, LiveProcessStatus,
-    NetworkObservation, PlannedPortSource, RconStatus, ServerStatus, State,
+    Channel, Communication, CrashReportType, DetectedCrashReport, ExitReason, FullStatusOutput,
+    FullStatusSnapshot, LiveProcessStatus, NetworkObservation, PlannedPortSource, RconStatus,
+    ServerStatus, State,
 };
 use mcpm_lib::local::mc::server::properties::RconEndpointConfig;
 
@@ -122,6 +123,9 @@ fn write_console(
         style.muted("Run ID:    "),
         style.muted(text(&full.snapshot.reference.run_id))
     )?;
+    if let Some(crash_reports) = state_crash_reports(&full.snapshot.state) {
+        write_crash_reports(output, &style, &sep, crash_reports)?;
+    }
     if let Some(live) = &full.live {
         if let Some(process) = &live.process {
             write_process(
@@ -390,10 +394,74 @@ fn uptime(ms: u64) -> impl Display {
     })
 }
 
+fn state_crash_reports(state: &State) -> Option<&[DetectedCrashReport]> {
+    let reports = match state {
+        State::Exited {
+            reason: ExitReason::Crashed { crash_reports, .. },
+        }
+        | State::Restarting {
+            previous_exit: ExitReason::Crashed { crash_reports, .. },
+            ..
+        } => crash_reports.as_slice(),
+        _ => return None,
+    };
+    (!reports.is_empty()).then_some(reports)
+}
+
+fn write_crash_reports(
+    output: &mut impl Write,
+    style: &OutputStyle,
+    sep: &str,
+    reports: &[DetectedCrashReport],
+) -> io::Result<()> {
+    let multiple = reports.len() > 1;
+    for (index, report) in reports.iter().enumerate() {
+        let label = if multiple {
+            let prefix = format!("Crash #{}:", index + 1);
+            format!("{prefix:<10} ")
+        } else {
+            "Crash:     ".to_owned()
+        };
+        write!(output, "{}", style.muted(&label))?;
+        match &report.analysis {
+            Ok(analysis) => {
+                let kind = match analysis.report_type {
+                    CrashReportType::Watchdog => style.danger("Watchdog"),
+                    CrashReportType::Others => style.danger("Others"),
+                    CrashReportType::Unknown => style.warning("Unknown"),
+                };
+                write!(output, "{kind}")?;
+                if let Some(desc) = &analysis.desc {
+                    write!(output, " {sep} {}", style.normal(text(desc)))?;
+                }
+                writeln!(output, " {sep} {}", style.muted(text(&report.path)))?;
+            }
+            Err(_) => {
+                writeln!(
+                    output,
+                    "{} {sep} {}",
+                    style.warning("Unparsed"),
+                    style.muted(text(&report.path))
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn exit_label(reason: &ExitReason) -> impl Display + '_ {
     fmt::from_fn(move |f| match reason {
         ExitReason::Exited => f.write_str("Clean exit (exit code 0)"),
-        ExitReason::Crashed { code, .. } => write!(f, "Crashed (exit code {code})"),
+        ExitReason::Crashed {
+            code,
+            crash_reports,
+        } => {
+            if crash_reports.iter().any(DetectedCrashReport::is_watchdog) {
+                write!(f, "Crashed (Watchdog, exit code {code})")
+            } else {
+                write!(f, "Crashed (exit code {code})")
+            }
+        }
         ExitReason::KilledByMcpm { .. } => {
             write!(f, "Killed by MCPM (exit code {})", reason.shell_code())
         }
@@ -404,7 +472,30 @@ fn exit_label(reason: &ExitReason) -> impl Display + '_ {
 fn raw_exit(reason: &ExitReason) -> Cow<'static, str> {
     match reason {
         ExitReason::Exited => "exited".into(),
-        ExitReason::Crashed { code, .. } => format!("crashed;code={code}").into(),
+        ExitReason::Crashed {
+            code,
+            crash_reports,
+        } => {
+            if crash_reports.is_empty() {
+                format!("crashed;code={code}").into()
+            } else {
+                let items: Vec<String> = crash_reports
+                    .iter()
+                    .map(|report| {
+                        let kind = match &report.analysis {
+                            Ok(analysis) => match analysis.report_type {
+                                CrashReportType::Watchdog => "watchdog",
+                                CrashReportType::Others => "others",
+                                CrashReportType::Unknown => "unknown",
+                            },
+                            Err(_) => "error",
+                        };
+                        format!("{kind}:{}", report.path)
+                    })
+                    .collect();
+                format!("crashed;code={code};crash_reports={}", items.join(",")).into()
+            }
+        }
         ExitReason::KilledByMcpm { .. } => {
             format!("killed_by_mcpm;code={}", reason.shell_code()).into()
         }
