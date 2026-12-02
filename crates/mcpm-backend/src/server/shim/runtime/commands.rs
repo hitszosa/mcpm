@@ -238,7 +238,7 @@ impl Runtime {
             self.transition(|machine| machine.rcon(generation, false));
             match attempt {
                 Some(Err(error)) => {
-                    bail!("RCON is required but unavailable: {error:#}");
+                    return Err(error.context("RCON is required but unavailable"));
                 }
                 None => {
                     if let Some(config_error) = &active.configuration_error {
@@ -286,7 +286,10 @@ impl Runtime {
             connect => {
                 self.transition(|machine| machine.rcon(generation, false));
                 if let Some(Err(error)) = connect {
-                    result.diagnostic = Some(format!("RCON unavailable: {error:#}"));
+                    result.diagnostic = Some(format!(
+                        "RCON unavailable: {}",
+                        summarize_error(&ErrorReport::capture(&error))
+                    ));
                 }
                 self.transition(|machine| machine.command_channel(generation, Channel::Stdin));
                 let stdin = active.stdin.take();
@@ -357,4 +360,25 @@ pub(super) fn remove_obsolete_command_databases(directory: &Path) -> Result<()> 
         }
     }
     Ok(())
+}
+
+fn summarize_error(report: &ErrorReport) -> String {
+    let mut parts = Vec::new();
+    if !report.message.is_empty() {
+        parts.push(report.message.clone());
+    }
+    parts.extend(report.causes.iter().cloned());
+    if !report.branches.is_empty() {
+        let branches = report
+            .branches
+            .iter()
+            .map(summarize_error)
+            .filter(|branch| !branch.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        if !branches.is_empty() {
+            parts.push(branches);
+        }
+    }
+    parts.join(": ")
 }

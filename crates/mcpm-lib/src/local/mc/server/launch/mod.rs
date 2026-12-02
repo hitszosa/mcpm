@@ -3,6 +3,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 pub use crate::local::java::command::{JavaCommand, JavaEntry};
+pub use crate::local::java::executable::JavaExecutableNotFound;
 use crate::local::java::jar;
 use thiserror::Error;
 

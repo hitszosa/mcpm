@@ -7,8 +7,10 @@ use mcpm_exec::{
 };
 use mcpm_lib::{
     download::{self, DownloadConfig, sources},
-    error::JavaExecutableNotFound,
-    local::mc::server::{authlib_injector, launch},
+    local::mc::server::{
+        authlib_injector,
+        launch::{self, JavaExecutableNotFound},
+    },
 };
 
 mod model;

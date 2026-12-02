@@ -357,7 +357,7 @@ mod tests {
                 Ok(())
             }))
             .unwrap_err();
-        assert!(crate::error::contains::<ObserverAborted>(error.as_ref()));
+        assert!(mcpm_exec::error::contains::<ObserverAborted>(error.as_ref()));
         assert_eq!(started.load(Ordering::Relaxed), 1);
     }
 }

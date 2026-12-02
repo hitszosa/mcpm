@@ -142,7 +142,7 @@ pub fn commit(root: &Path, lock: &ServerLock, plan: Publication<'_>) -> Result<P
     if let Err(source) = outcome {
         if let Err(recovery) = recover(root) {
             return Err(PublicationRecoveryError {
-                errors: crate::error::CombinedError::new(source, recovery),
+                errors: mcpm_exec::error::CombinedError::new(source, recovery),
                 journal: journal_path,
             }
             .into());
@@ -196,7 +196,7 @@ pub fn recover_if_pending(root: &Path, lock: &ServerLock) -> Result<bool> {
 )]
 pub struct PublicationRecoveryError {
     #[source]
-    pub errors: crate::error::CombinedError,
+    pub errors: mcpm_exec::error::CombinedError,
     pub journal: PathBuf,
 }
 

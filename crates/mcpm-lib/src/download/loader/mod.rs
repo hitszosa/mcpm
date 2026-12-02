@@ -345,7 +345,7 @@ mod tests {
                 },
             ))
             .unwrap_err();
-        assert!(crate::error::contains::<ObserverAborted>(error.as_ref()));
+        assert!(mcpm_exec::error::contains::<ObserverAborted>(error.as_ref()));
     }
 
     #[test]

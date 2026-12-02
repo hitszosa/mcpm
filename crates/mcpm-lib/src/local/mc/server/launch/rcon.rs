@@ -2,8 +2,9 @@
 
 use super::super::properties;
 use super::{LaunchPlan, network::TcpListeners};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::BytesMut;
+use mcpm_exec::error::CombinedError;
 use std::{
     io,
     net::SocketAddr,
@@ -69,7 +70,7 @@ impl Connection {
             let addresses = tokio::net::lookup_host((settings.host.as_str(), settings.port))
                 .await
                 .context("failed to resolve RCON address")?;
-            let mut failure = None;
+            let mut failures = Vec::new();
             for address in addresses {
                 let attempt = async {
                     tokio::task::spawn_blocking(move || verify_owner(address, java_pid)).await??;
@@ -100,16 +101,26 @@ impl Connection {
                 match attempt {
                     Ok(connection) => return Ok(connection),
                     Err(error) => {
-                        failure = Some(match failure {
-                            None => error,
-                            Some(previous) => {
-                                crate::error::CombinedError::new(previous, error).into()
-                            }
-                        })
+                        failures.push(
+                            error.context(format!("failed to connect to RCON endpoint {address}")),
+                        );
                     }
                 }
             }
-            Err(failure.unwrap_or_else(|| anyhow::anyhow!("RCON address resolved to no endpoints")))
+            let mut failures = failures.into_iter();
+            let Some(first) = failures.next() else {
+                bail!("RCON address resolved to no endpoints");
+            };
+            let error = if let Some(second) = failures.next() {
+                let mut combined = CombinedError::new(first, second);
+                for error in failures {
+                    combined.push(error);
+                }
+                anyhow::Error::new(combined)
+            } else {
+                first
+            };
+            Err(error)
         })
         .await
         .context("RCON ownership/authentication timed out")?
