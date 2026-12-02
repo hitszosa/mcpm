@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::*;
-use catalog::{ForgeVersionEntry, NeoForgeVersionEntry};
+use catalog::{FabricInstallerEntry, FabricLoaderEntry, ForgeVersionEntry, NeoForgeVersionEntry};
 use sources::{BmclapiCatalog, MappedSource, OfficialCatalog, UrlMapping};
 
 #[test]
@@ -460,6 +460,58 @@ fn official_catalog_decodes_neoforge_modrinth_manifest() {
                 stable: Some(false),
             },
         ]
+    );
+}
+
+#[test]
+fn official_catalog_decodes_fabric_loaders_and_installers_tolerantly() {
+    let official_catalog = OfficialCatalog::default();
+    let loaders_ep = official_catalog
+        .fabric_loaders("1.21.4")
+        .unwrap()
+        .unwrap();
+    let loaders = (loaders_ep.decode)(
+        br#"[
+            {
+                "loader": {"separator": ".", "build": 10, "maven": "net.fabricmc:fabric-loader:0.16.10", "version": "0.16.10", "stable": true},
+                "intermediary": {"maven": "net.fabricmc:intermediary:1.21.4", "version": "1.21.4", "stable": true},
+                "launcherMeta": {"version": 2, "min_java_version": 21}
+            },
+            {"loader": {"version": "0.16.9-beta.1", "stable": false}},
+            {"loader": {"version": "   ", "stable": true}}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        loaders,
+        vec![
+            FabricLoaderEntry {
+                version: "0.16.10".into(),
+                stable: true,
+            },
+            FabricLoaderEntry {
+                version: "0.16.9-beta.1".into(),
+                stable: false,
+            },
+        ]
+    );
+
+    let installers_ep = official_catalog.fabric_installers().unwrap().unwrap();
+    let installers = (installers_ep.decode)(
+        br#"[
+            {"url": "not-even-a-url-must-be-ignored", "maven": "net.fabricmc:fabric-installer:1.0.1", "version": "1.0.1", "stable": true},
+            {"url": "https://maven.fabricmc.net/x.jar", "maven": "   ", "version": "1.0.0", "stable": true},
+            {"maven": "net.fabricmc:fabric-installer:0.9.0", "version": "   ", "stable": true}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        installers,
+        vec![FabricInstallerEntry {
+            version: "1.0.1".into(),
+            maven_coord: "net.fabricmc:fabric-installer:1.0.1".into(),
+            stable: true,
+        }]
     );
 }
 

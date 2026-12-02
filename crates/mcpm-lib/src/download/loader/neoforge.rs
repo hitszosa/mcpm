@@ -119,6 +119,7 @@ mod tests {
     #[test]
     fn selects_stable_or_first_and_routes_legacy_1_20_1_to_forge_artifact() {
         let mixed_stability = vec![
+            modern("1.21.10", "21.10.1", Some(true)),
             modern("1.21.1", "21.1.269-beta", Some(false)),
             modern("1.21.1", "21.1.268", Some(true)),
             modern("1.21.1", "21.1.267", Some(true)),
@@ -130,15 +131,15 @@ mod tests {
             "21.1.268"
         );
 
+        // 26.1.2 entries (even stable) must never leak into MC 26.1 by prefix.
         let all_unstable = vec![
-            modern("1.21.1", "21.1.269-beta", Some(false)),
-            modern("1.21.1", "21.1.267-beta", None),
+            modern("26.1.2", "26.1.2.130", Some(true)),
+            modern("26.1", "26.1.0.19-beta", Some(false)),
+            modern("26.1", "26.1.0.18-beta", None),
         ];
         assert_eq!(
-            select_latest(all_unstable, "1.21.1")
-                .unwrap()
-                .loader_version,
-            "21.1.269-beta"
+            select_latest(all_unstable, "26.1").unwrap().loader_version,
+            "26.1.0.19-beta"
         );
         assert!(select_latest(vec![], "1.21.1").is_err());
 

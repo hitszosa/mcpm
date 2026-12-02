@@ -1,4 +1,4 @@
-//! Provenance-checked Loader refresh and crate-private metadata commits.
+//! Provenance-checked Loader metadata refresh and atomic commits.
 
 use super::super::MetadataRefresh;
 use super::{
@@ -43,24 +43,23 @@ pub(super) fn refresh(
         metadata.insert(loader.id().clone(), result);
     }
     content.validate()?;
-    // Crate-private trusted commit: these results came from the exact pinned bytes.
-    write_metadata(cache, key, &digest.sha256, &metadata).map(|(entry, _)| entry)
+    write_metadata(cache, key, &digest.sha256, &metadata)
 }
 
-/// Never expose outside this crate: callers must establish exact-byte provenance.
-pub(crate) fn write_metadata(
+/// Commits refreshed loader metadata after verifying exact-byte provenance.
+fn write_metadata(
     cache: &CacheDir,
     key: Blake3Hash,
     expected_sha256: &str,
     metadata: &HashMap<LoaderId, Option<ModMeta>>,
-) -> Result<(CacheEntry, bool)> {
+) -> Result<CacheEntry> {
     let (content, mut digest) = prepare(cache, key)?;
     ensure!(
         digest.sha256 == expected_sha256,
         "Loader metadata provenance does not match content {key}"
     );
     if metadata.is_empty() {
-        return Ok((observation::read(cache, key), false));
+        return Ok(observation::read(cache, key));
     }
     for (loader, meta) in metadata {
         let captured = meta.as_ref().map(CachedModMeta::capture).transpose()?;
@@ -83,7 +82,7 @@ pub(crate) fn write_metadata(
             .context("content disappeared during Loader metadata commit")?;
     }
     content.validate()?;
-    Ok((observation::read(cache, key), changed))
+    Ok(observation::read(cache, key))
 }
 
 fn prepare(cache: &CacheDir, key: Blake3Hash) -> Result<(CacheContent, CacheDigest)> {
