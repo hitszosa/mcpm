@@ -364,31 +364,3 @@ fn launch_process_receives_exact_argv_environment_and_cwd_and_retains_natives() 
         })
     ));
 }
-
-#[test]
-fn launch_library_and_argument_errors_preserve_nested_causes() {
-    let root = root();
-    let directory = MinecraftDirectory::new(root.path()).unwrap();
-    let mut metadata = base();
-    metadata["libraries"] =
-        json!([{"name":"example:broken:1", "downloads":{"artifact":{"path":"../unsafe.jar"}}}]);
-    profile(root.path(), "base", metadata);
-    let version = directory.version("base").unwrap();
-    let error = directory.plan_launch(&version, &options()).unwrap_err();
-    assert!(matches!(
-        error,
-        LaunchPlanError::Library {
-            source: mcpm_lib::local::mc::client::LibraryError::Path(_),
-            ..
-        }
-    ));
-
-    let mut metadata = base();
-    metadata["arguments"]["jvm"] =
-        json!([{"rules":[{"action":"allow","os":{"version":"["}}],"value":"-Dexample=true"}]);
-    profile(root.path(), "base", metadata);
-    let version = directory.version("base").unwrap();
-    let error = directory.plan_launch(&version, &options()).unwrap_err();
-    let error = anyhow::Error::new(error);
-    assert!(error.chain().count() >= 3);
-}

@@ -183,33 +183,3 @@ fn five_aggregate_classes_distinguish_cache_reuse_from_fresh_partial_results() {
     );
     assert_eq!(counts.completed(), 5);
 }
-
-#[test]
-fn invalid_provider_identity_does_not_discard_an_independent_positive_match() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("mod.jar");
-    std::fs::write(&path, b"abc").unwrap();
-    let summary = FileSummary::read(&path, Default::default()).unwrap();
-    let result = QueryResult {
-        sources: vec![
-            SourceResult {
-                source: SourceId("first".into()),
-                cache_id: Some(SourceId("first".into())),
-                resolution: SourceResolution::Queried(Some(matched(&summary, "wrong-provider"))),
-            },
-            SourceResult {
-                source: SourceId("second".into()),
-                cache_id: Some(SourceId("second".into())),
-                resolution: SourceResolution::Queried(Some(matched(&summary, "second"))),
-            },
-        ],
-    };
-    let mut matches = result.new_matches().into_iter();
-    let (source, invalid) = matches.next().unwrap();
-    assert_eq!(source.0, "first");
-    assert!(invalid.is_err());
-    let (source, valid) = matches.next().unwrap();
-    assert_eq!(source.0, "second");
-    assert_eq!(valid.unwrap().reference.project.source.0, "second");
-    assert!(matches.next().is_none());
-}

@@ -605,6 +605,24 @@ mod tests {
             ServerStatus::StartingOrUnknown,
         );
         assert!(view.diagnostic.is_none());
+        assert!(
+            suggestions
+                .view("@debug display_", ServerStatus::Done)
+                .diagnostic
+                .is_none()
+        );
+        assert!(
+            suggestions
+                .view("@debug display_ ", ServerStatus::Done)
+                .diagnostic
+                .is_some()
+        );
+        let unknown_var = "@debug nope";
+        let diagnostic = suggestions
+            .view(unknown_var, ServerStatus::Done)
+            .diagnostic
+            .unwrap();
+        assert_eq!(&unknown_var[diagnostic.range], "nope");
 
         // @stop is only recommended when ServerStatus == Done; @kill/@debug stay valid.
         assert_eq!(

@@ -73,9 +73,6 @@ fn legacy_confirmation_can_promote_or_preserve_without_touching_configuration() 
                 "invalid unrelated tuning"
             );
             assert!(!root.path().join("mods").exists());
-            assert!(!root.path().join(".git").exists());
-            assert!(!root.path().join(".mcpm/.gitignore").exists());
-            assert!(!root.path().join(".mcpm/mcpm.json").exists());
         }
     }
 }

@@ -19,8 +19,6 @@ mod observation;
 pub use observation::CacheEntry;
 use observation::from_content;
 mod refresh;
-#[cfg(test)]
-use refresh::write_metadata;
 
 /// Loader results are distinct from metadata-file presence and JSON representation.
 #[derive(Debug)]

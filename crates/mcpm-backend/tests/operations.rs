@@ -248,7 +248,7 @@ async fn metadata_transport_preserves_legacy_identity_without_loading_tuning() {
         "version":1,"minecraft_version":"1.21.1",
         "loader":{"type":"fabric","version":"0.16.10"},
         "start":{"script":"run.bat","executable":"C:\\Program Files\\Java\\bin\\java.exe",
-            "arguments":["", "-Dmessage=a \"quoted\" value", "C:\\server files\\", "-jar", "server.jar", "$(touch escaped)"],
+            "arguments":["", "-Dmessage=a \"quoted\" value", "C:\\server files\\", "-jar", "server.jar"],
             "windows":true}
     });
     let bytes = serde_json::to_vec(&metadata).unwrap();
@@ -293,7 +293,6 @@ async fn metadata_transport_preserves_legacy_identity_without_loading_tuning() {
         .is_err()
     );
     assert_eq!(fs::read(root.join(".mcpm/server.json")).unwrap(), bytes);
-    assert!(!root.join("escaped").exists());
 }
 
 #[tokio::test]

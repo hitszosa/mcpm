@@ -1105,18 +1105,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_v1_receipt_defaults_version_to_one_and_preserves_exit_state() {
-        let legacy_json = r#"{
+    fn legacy_v1_receipt_maps_legacy_states_and_validates_receipt_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let finished = dir.path().join("finished.json");
+
+        // Legacy v1 receipt: omitted version, legacy string state + exit_code, omitted logs.
+        let legacy_crashed = r#"{
             "snapshot": {
                 "reference": { "run_id": "00000000-0000-0000-0000-000000000001" },
-                "state": { "kind": "exited", "reason": { "kind": "crashed", "code": 1 } },
+                "state": "exited",
+                "exit_code": 1,
                 "communication": "auto",
                 "actual_channel": "stdin",
                 "stdout": { "oldest": 0, "latest": 128 },
                 "stderr": { "oldest": 0, "latest": 32 }
             }
         }"#;
-        let receipt: Receipt = serde_json::from_str(legacy_json).expect("legacy v1 receipt");
+        std::fs::write(&finished, legacy_crashed).unwrap();
+        let receipt = read_receipt(dir.path()).unwrap().unwrap();
         assert_eq!(receipt.version, 1);
         assert_eq!(
             receipt.snapshot.state,
@@ -1127,7 +1133,39 @@ mod tests {
                 },
             }
         );
-        assert_eq!(receipt.snapshot.logs.oldest, 0);
-        assert_eq!(receipt.snapshot.logs.latest, 0);
+        assert_eq!(
+            (receipt.snapshot.logs.oldest, receipt.snapshot.logs.latest),
+            (0, 0)
+        );
+
+        let legacy_clean = r#"{
+            "snapshot": {
+                "reference": { "run_id": "00000000-0000-0000-0000-000000000002" },
+                "state": "exited",
+                "exit_code": 0,
+                "communication": "auto",
+                "actual_channel": "stdin"
+            }
+        }"#;
+        std::fs::write(&finished, legacy_clean).unwrap();
+        let receipt = read_receipt(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            receipt.snapshot.state,
+            State::Exited {
+                reason: ExitReason::Exited,
+            }
+        );
+
+        let future = r#"{
+            "version": 99,
+            "snapshot": {
+                "reference": { "run_id": "00000000-0000-0000-0000-000000000003" },
+                "state": "exited",
+                "communication": "auto",
+                "actual_channel": "stdin"
+            }
+        }"#;
+        std::fs::write(&finished, future).unwrap();
+        assert!(read_receipt(dir.path()).is_err());
     }
 }

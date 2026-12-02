@@ -361,9 +361,53 @@ fn two_line_items_map_both_rendered_rows_to_the_same_selection() {
             })
             .unwrap();
         let area = browser.table_area;
-        let first = area.y + 3;
-        assert_eq!(page, (area.height.saturating_sub(4) / 2).max(1) as usize);
-        for (row, expected) in [(first, 0), (first + 1, 0), (first + 2, 1), (first + 3, 1)] {
+        let buffer = terminal.backend().buffer();
+        let row_text = |y: u16| {
+            (area.x..area.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let file = browser.nodes[browser.matches[0]]
+            .row
+            .searchable(Column::Filename)
+            .0;
+        // Without a query, MatchedText preserves the leading prefix even when truncated on the right.
+        let file_prefix: String = file.chars().take(16).collect();
+        // Locate each item's actual rendered filename line in the buffer rather than mirroring input math.
+        let second_lines: Vec<u16> = (area.y..area.bottom())
+            .filter(|&y| row_text(y).contains(&file_prefix))
+            .collect();
+        assert!(second_lines.len() >= 2, "expected at least two rendered items");
+        let second_line_0 = second_lines[0];
+        let second_line_1 = second_lines[1];
+        assert_eq!(second_line_1, second_line_0 + 2);
+        let first_line_0 = second_line_0 - 1;
+        let first_line_1 = second_line_1 - 1;
+        if columns.contains(&Column::Name) {
+            let name0: String = browser.nodes[browser.matches[0]]
+                .row
+                .searchable(Column::Name)
+                .0
+                .chars()
+                .take(10)
+                .collect();
+            let name1: String = browser.nodes[browser.matches[1]]
+                .row
+                .searchable(Column::Name)
+                .0
+                .chars()
+                .take(10)
+                .collect();
+            assert_ne!(name0, name1);
+            assert!(row_text(first_line_0).contains(&name0));
+            assert!(row_text(first_line_1).contains(&name1));
+        }
+        for (row, expected) in [
+            (first_line_0, 0),
+            (second_line_0, 0),
+            (first_line_1, 1),
+            (second_line_1, 1),
+        ] {
             input::handle(
                 &mut browser,
                 &summary(),

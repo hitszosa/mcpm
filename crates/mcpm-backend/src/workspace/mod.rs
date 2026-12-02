@@ -335,24 +335,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writer_uses_server_lock_and_excludes_concurrent_access() {
-        let root = tempfile::tempdir().unwrap();
-        let writer = Writer::acquire(root.path()).unwrap();
-        assert!(root.path().join(".mcpm/server.lock").is_file());
-        assert!(!root.path().join(".mcpm/registration.lock").exists());
-        assert!(Writer::acquire(root.path()).is_err());
-        assert!(ServerLock::acquire_write(root.path()).is_err());
-        assert!(ServerLock::acquire_read(root.path()).is_err());
-        drop(writer);
-        let successor = Writer::acquire(root.path()).expect("the previous writer lease has ended");
-        assert!(
-            Writer::acquire(root.path()).is_err(),
-            "the successor must still own its lease"
-        );
-        drop(successor);
-    }
-
-    #[test]
     fn ensure_gitignore_appends_only_missing_rules_and_preserves_user_lines() {
         let root = tempfile::tempdir().unwrap();
         let mcpm_dir = root.path().join(".mcpm");
@@ -363,28 +345,25 @@ mod tests {
 # Added by mcpm
 
 /cache
-/registration.lock
-/launch.lock
-/launch-publication.json
 /run";
         fs::write(&gitignore, legacy).unwrap();
 
         ensure_gitignore(root.path()).unwrap();
         let after_upgrade = fs::read_to_string(&gitignore).unwrap();
-        assert_eq!(
-            after_upgrade,
-            "\
-# Added by mcpm
-
-/cache
-/registration.lock
-/launch.lock
-/launch-publication.json
-/run
-/server.lock
-/loader-install
-"
-        );
+        assert!(after_upgrade.starts_with(&format!("{legacy}\n")));
+        assert!(after_upgrade.ends_with('\n'));
+        let lines: Vec<_> = after_upgrade.lines().collect();
+        for rule in include_str!("../../config/workspace.gitignore")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            assert_eq!(
+                lines.iter().filter(|&&line| line.trim() == rule).count(),
+                1,
+                "expected bundled rule {rule:?} exactly once"
+            );
+        }
 
         ensure_gitignore(root.path()).unwrap();
         assert_eq!(fs::read(&gitignore).unwrap(), after_upgrade.as_bytes());

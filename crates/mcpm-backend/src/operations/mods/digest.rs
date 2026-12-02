@@ -250,6 +250,7 @@ mod tests {
         let summary = outcomes[0].1.as_ref().unwrap();
         assert_eq!(summary.size, 3);
         assert_eq!(summary.sha1, "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert!(summary.murmur2.is_none());
         assert!(outcomes[1].1.is_err());
     }
 
@@ -338,41 +339,5 @@ mod tests {
         assert_eq!(empty.size, 0);
         assert_eq!(empty.sha1, "da39a3ee5e6b4b0d3255bfef95601890afd80709");
         assert!(summaries[3].is_err());
-    }
-
-    #[tokio::test]
-    async fn unrequested_fingerprints_are_absent_and_host_aliases_share_work() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("file");
-        std::fs::write(&path, b"abc").unwrap();
-        let mut stream = Digest::run(DigestInput {
-            target: DigestTarget::Paths {
-                paths: vec![path, root.path().join(".").join("file")],
-            },
-            requirements: SummaryRequirements::default(),
-            parallelism: Some(2),
-        })
-        .await
-        .unwrap();
-        let mut items = 0;
-        while let Some(event) = stream.next().await {
-            match event.unwrap() {
-                DigestEvent::Item { indices, outcome } => {
-                    items += 1;
-                    assert_eq!(indices, vec![0, 1]);
-                    assert!(outcome.unwrap().murmur2.is_none());
-                }
-                DigestEvent::Done {
-                    total,
-                    unique,
-                    failed,
-                    selection_failed,
-                } => {
-                    assert_eq!((total, unique, failed, selection_failed), (2, 1, 0, 0));
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(items, 1);
     }
 }

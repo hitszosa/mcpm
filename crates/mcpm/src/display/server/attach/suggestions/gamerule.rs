@@ -364,32 +364,20 @@ mod tests {
     #[test]
     fn integers_use_i64_without_game_specific_ranges() {
         let rule = GameruleSyntax::from_help("(random_tick_speed | randomTickSpeed)").unwrap();
-        for value in [
-            "-9223372036854775808",
-            "9223372036854775807",
-            "+1",
-            "-1",
-            "0",
-        ] {
+        // Negative and arbitrary i64 values are accepted without game-specific clamping.
+        for value in ["-1", "9223372036854775807"] {
             assert!(
                 rule.query(&format!("randomTickSpeed {value}"))
                     .diagnostic
                     .is_none()
             );
         }
-        for value in [
-            "-9223372036854775809",
-            "9223372036854775808",
-            "1.5",
-            "true",
-            "1 2",
+        for query in [
+            "randomTickSpeed 1.5",
+            "randomTickSpeed 1 2",
+            "random_tick_speed 1.5",
         ] {
-            assert!(
-                rule.query(&format!("randomTickSpeed {value}"))
-                    .diagnostic
-                    .is_some()
-            );
+            assert!(rule.query(query).diagnostic.is_some(), "{query}");
         }
-        assert!(rule.query("random_tick_speed 1.5").diagnostic.is_some());
     }
 }

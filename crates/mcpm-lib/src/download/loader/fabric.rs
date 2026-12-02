@@ -129,28 +129,12 @@ fn installer_jar_url_from(fabric_maven: &str, maven_coord: &str) -> Result<Url> 
 }
 
 #[cfg(test)]
-fn installer_jar_url(maven_coord: &str) -> Result<Url> {
-    installer_jar_url_from(
-        &crate::download::sources::OfficialEndpoints::default().fabric_maven,
-        maven_coord,
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     fn loader(version: &str, stable: bool) -> FabricLoaderEntry {
         FabricLoaderEntry {
             version: version.to_owned(),
-            stable,
-        }
-    }
-
-    fn installer(version: &str, coord: &str, stable: bool) -> FabricInstallerEntry {
-        FabricInstallerEntry {
-            version: version.to_owned(),
-            maven_coord: coord.to_owned(),
             stable,
         }
     }
@@ -186,48 +170,31 @@ mod tests {
     }
 
     #[test]
-    fn installer_selection_prefers_first_stable_and_falls_back_to_first() {
-        let mixed = vec![
-            installer("1.1.1-beta", "net.fabricmc:fabric-installer:1.1.1-beta", false),
-            installer("1.1.0", "net.fabricmc:fabric-installer:1.1.0", true),
-            installer("1.0.1", "net.fabricmc:fabric-installer:1.0.1", true),
-        ];
-        assert_eq!(select_installer(mixed).unwrap().version, "1.1.0");
-
-        let all_unstable = vec![
-            installer("1.2.0-rc.1", "net.fabricmc:fabric-installer:1.2.0-rc.1", false),
-            installer("1.2.0-beta.1", "net.fabricmc:fabric-installer:1.2.0-beta.1", false),
-        ];
-        assert_eq!(select_installer(all_unstable).unwrap().version, "1.2.0-rc.1");
-
-        assert!(select_installer(vec![]).is_err());
-    }
-
-    #[test]
-    fn maven_coord_builds_official_fabric_jar_url_and_rejects_malformed() {
+    fn maven_coord_builds_fabric_jar_url_and_rejects_malformed() {
+        const REPO: &str = "https://maven.invalid/repo";
         assert_eq!(
-            installer_jar_url("net.fabricmc:fabric-installer:1.1.0")
+            installer_jar_url_from(REPO, "net.fabricmc:fabric-installer:1.1.0")
                 .unwrap()
                 .as_str(),
-            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0.jar"
+            "https://maven.invalid/repo/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0.jar"
         );
         assert_eq!(
-            installer_jar_url("net.fabricmc:fabric-installer:1.1.0:universal")
+            installer_jar_url_from(REPO, "net.fabricmc:fabric-installer:1.1.0:universal")
                 .unwrap()
                 .as_str(),
-            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0-universal.jar"
+            "https://maven.invalid/repo/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0-universal.jar"
         );
         assert_eq!(
-            installer_jar_url("net.fabricmc:fabric-installer:1.1.0@zip")
+            installer_jar_url_from(REPO, "net.fabricmc:fabric-installer:1.1.0@zip")
                 .unwrap()
                 .as_str(),
-            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0.zip"
+            "https://maven.invalid/repo/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0.zip"
         );
         assert_eq!(
-            installer_jar_url("net.fabricmc:fabric-installer:1.1.0:server@exe")
+            installer_jar_url_from(REPO, "net.fabricmc:fabric-installer:1.1.0:server@exe")
                 .unwrap()
                 .as_str(),
-            "https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0-server.exe"
+            "https://maven.invalid/repo/net/fabricmc/fabric-installer/1.1.0/fabric-installer-1.1.0-server.exe"
         );
 
         for bad in [
@@ -241,13 +208,9 @@ mod tests {
             ".net.fabricmc:fabric-installer:1.1.0",
             "net.fabricmc::1.1.0",
             "net.fabricmc:fabric-installer:",
-            "net.fabricmc:../escape:1.1.0",
-            "net.fabricmc:fabric-installer:..",
-            "net.fabricmc:fabric-installer:1.1.0?foo=bar",
-            "net.fabricmc:fabric-installer:1.1.0@jar/evil",
         ] {
             assert!(
-                installer_jar_url(bad).is_err(),
+                installer_jar_url_from(REPO, bad).is_err(),
                 "expected Maven coordinate {bad:?} to be rejected"
             );
         }

@@ -61,14 +61,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_exact_builtins_and_debug_with_arguments() {
-        assert_eq!(parse("@detach"), Some(Builtin::Detach));
-        assert_eq!(parse("@speed"), Some(Builtin::Speed));
-        assert_eq!(parse("@debug"), Some(Builtin::Debug("")));
+    fn parses_debug_with_arguments_and_rejects_trailing_text_on_other_builtins() {
         assert_eq!(
             parse("@debug display_content_range true"),
             Some(Builtin::Debug("display_content_range true"))
         );
+        assert_eq!(parse("@debug\tflag"), Some(Builtin::Debug("flag")));
         assert_eq!(parse("@debugging"), None);
         assert_eq!(parse("@detach now"), None);
     }

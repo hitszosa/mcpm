@@ -24,10 +24,6 @@ pub use runtime::{
 mod server;
 pub use server::{ServerBackendConfig, ServerDefaultsConfig};
 mod shim;
-pub(crate) use shim::{
-    DEFAULT_EVENTS_MAX_BYTES, DEFAULT_EVENTS_MAX_ITEMS, DEFAULT_HISTORY_MAX_BYTES,
-    DEFAULT_HISTORY_MAX_RESPONSES, DEFAULT_PIPE_DRAIN_TIMEOUT,
-};
 pub use shim::{ShimConfig, ShimLimitsConfig, ShimRuntimeConfig, ShimTimeoutsConfig};
 
 /// Complete Host-side backend configuration assembled from modular `backend/*.toml` files.

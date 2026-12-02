@@ -100,17 +100,6 @@ fn installer_jar_url_from(
 }
 
 #[cfg(test)]
-fn installer_jar_url(mc: &str, maven_coord: &str) -> Result<Url> {
-    let endpoints = crate::download::sources::OfficialEndpoints::default();
-    installer_jar_url_from(
-        mc,
-        maven_coord,
-        &endpoints.neoforge_legacy_maven,
-        &endpoints.neoforge_modern_maven,
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -128,68 +117,9 @@ mod tests {
     }
 
     #[test]
-    fn isolates_26_1_from_26_1_2_without_version_prefix_guessing() {
-        // Catalog order is newest-first; 26.1.2 entries must never leak into MC 26.1.
-        let entries = vec![
-            modern("26.1.2", "26.1.2.130", Some(true)),
-            modern("26.1.2", "26.1.2.129", Some(false)),
-            modern("26.1", "26.1.0.19-beta", Some(false)),
-            modern("26.1", "26.1.0.18-beta", Some(false)),
-        ];
-
-        assert_eq!(
-            select_latest(entries.clone(), "26.1").unwrap().loader_version,
-            "26.1.0.19-beta"
-        );
-        assert_eq!(
-            select_latest(entries.clone(), "26.1.2")
-                .unwrap()
-                .loader_version,
-            "26.1.2.130"
-        );
-        assert!(select_requested(entries.clone(), "26.1", "26.1.2.130").is_err());
-        assert_eq!(
-            select_requested(entries, "26.1", "26.1.0.18-beta")
-                .unwrap()
-                .maven_coord,
-            "26.1.0.18-beta"
-        );
-    }
-
-    #[test]
-    fn legacy_1_20_1_accepts_dual_format_and_uses_forge_maven_group() {
-        let entries = vec![
-            entry("1.20.1", "47.1.106", "1.20.1-47.1.106", Some(false)),
-            entry("1.20.1", "47.1.99", "1.20.1-47.1.99", Some(false)),
-            modern("1.20.2", "20.2.88", Some(false)),
-        ];
-
-        let short = select_requested(entries.clone(), "1.20.1", "47.1.106").unwrap();
-        assert_eq!(short.loader_version, "47.1.106");
-        assert_eq!(short.maven_coord, "1.20.1-47.1.106");
-
-        let full = select_requested(entries.clone(), "1.20.1", "1.20.1-47.1.106").unwrap();
-        assert_eq!(full.loader_version, "47.1.106");
-        assert_eq!(full.maven_coord, "1.20.1-47.1.106");
-
-        let latest = select_latest(entries.clone(), "1.20.1").unwrap();
-        assert_eq!(latest.loader_version, "47.1.106");
-
-        assert!(select_requested(entries.clone(), "1.20.1", "20.2.88").is_err());
-        assert!(select_requested(entries, "1.20.1", "47.1.999").is_err());
-
-        assert_eq!(
-            installer_jar_url("1.20.1", "1.20.1-47.1.106")
-                .unwrap()
-                .as_str(),
-            "https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar"
-        );
-    }
-
-    #[test]
-    fn latest_prefers_first_stable_falls_back_to_first_and_tolerates_arbitrary_strings() {
-        // Prefers first `stable == Some(true)` over earlier `Some(false)`.
+    fn selects_stable_or_first_and_routes_legacy_1_20_1_to_forge_artifact() {
         let mixed_stability = vec![
+            modern("1.21.10", "21.10.1", Some(true)),
             modern("1.21.1", "21.1.269-beta", Some(false)),
             modern("1.21.1", "21.1.268", Some(true)),
             modern("1.21.1", "21.1.267", Some(true)),
@@ -201,34 +131,57 @@ mod tests {
             "21.1.268"
         );
 
-        // When all entries are `Some(false)` (current Modrinth manifest) or `None` (BMCLAPI),
-        // returns the first (newest) entry without parsing version strings.
-        let all_false = vec![
-            modern("1.21.1", "custom-latest-tag", Some(false)),
-            modern("1.21.1", "21.1.267", Some(false)),
+        // 26.1.2 entries (even stable) must never leak into MC 26.1 by prefix.
+        let all_unstable = vec![
+            modern("26.1.2", "26.1.2.130", Some(true)),
+            modern("26.1", "26.1.0.19-beta", Some(false)),
+            modern("26.1", "26.1.0.18-beta", None),
         ];
         assert_eq!(
-            select_latest(all_false, "1.21.1").unwrap().loader_version,
-            "custom-latest-tag"
+            select_latest(all_unstable, "26.1").unwrap().loader_version,
+            "26.1.0.19-beta"
         );
-
-        let bmclapi_none = vec![
-            modern("1.21.1", "asdfjk", None),
-            modern("1.21.1", "21.1.72", None),
-        ];
-        assert_eq!(
-            select_latest(bmclapi_none.clone(), "1.21.1")
-                .unwrap()
-                .loader_version,
-            "asdfjk"
-        );
-        assert_eq!(
-            select_requested(bmclapi_none, "1.21.1", "asdfjk")
-                .unwrap()
-                .loader_version,
-            "asdfjk"
-        );
-
         assert!(select_latest(vec![], "1.21.1").is_err());
+
+        let legacy = vec![
+            entry("1.20.1", "47.1.106", "1.20.1-47.1.106", Some(false)),
+            modern("1.20.2", "20.2.88", Some(true)),
+        ];
+        assert_eq!(
+            select_requested(legacy.clone(), "1.20.1", "47.1.106")
+                .unwrap()
+                .maven_coord,
+            "1.20.1-47.1.106"
+        );
+        assert_eq!(
+            select_requested(legacy.clone(), "1.20.1", "1.20.1-47.1.106")
+                .unwrap()
+                .loader_version,
+            "47.1.106"
+        );
+        assert!(select_requested(legacy, "1.20.1", "20.2.88").is_err());
+
+        assert_eq!(
+            installer_jar_url_from(
+                "1.20.1",
+                "1.20.1-47.1.106",
+                "https://legacy.invalid/repo",
+                "https://modern.invalid/repo",
+            )
+            .unwrap()
+            .as_str(),
+            "https://legacy.invalid/repo/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar"
+        );
+        assert_eq!(
+            installer_jar_url_from(
+                "1.21.1",
+                "21.1.268",
+                "https://legacy.invalid/repo",
+                "https://modern.invalid/repo",
+            )
+            .unwrap()
+            .as_str(),
+            "https://modern.invalid/repo/21.1.268/neoforge-21.1.268-installer.jar"
+        );
     }
 }

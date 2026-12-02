@@ -7,19 +7,12 @@ use mcpm_lib::local::mc::{
 };
 use std::time::{Duration, Instant};
 
-use crate::config::DEFAULT_PIPE_DRAIN_TIMEOUT as PIPE_DRAIN_TIMEOUT;
-
 pub(super) struct StateMachine {
     phase: Phase,
     pipe_drain_timeout: Duration,
 }
 
 impl StateMachine {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn new(generation: Generation, rcon_ready: bool) -> Self {
-        Self::with_pipe_drain_timeout(generation, rcon_ready, PIPE_DRAIN_TIMEOUT)
-    }
-
     pub(super) fn with_pipe_drain_timeout(
         generation: Generation,
         rcon_ready: bool,
@@ -675,10 +668,16 @@ mod tests {
         }
     }
 
+    const TEST_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+    fn machine(generation: Generation, rcon_ready: bool) -> StateMachine {
+        StateMachine::with_pipe_drain_timeout(generation, rcon_ready, TEST_PIPE_DRAIN_TIMEOUT)
+    }
+
     #[test]
     fn drain_keeps_legacy_projection_but_respawn_replaces_the_entire_generation() {
         let now = Instant::now();
-        let mut machine = StateMachine::new(generation(0, now, 25565), false);
+        let mut machine = machine(generation(0, now, 25565), false);
         assert!(machine.observe_log(0, ServerStatusEvent::Done).changed);
         assert!(machine.observe_log(0, ServerStatusEvent::Stopping).changed);
         let running = State::Running {
@@ -693,7 +692,7 @@ mod tests {
         assert_eq!(machine.probe(0), None);
         assert!(!machine.observe_log(0, ServerStatusEvent::Done).changed);
         assert!(
-            matches!(machine.work(), Work::Draining { until } if until == now + PIPE_DRAIN_TIMEOUT)
+            matches!(machine.work(), Work::Draining { until } if until == now + TEST_PIPE_DRAIN_TIMEOUT)
         );
 
         let reason = ExitReason::from_launch_exit(LaunchExit::Code(1), false, vec![]);
@@ -753,7 +752,7 @@ mod tests {
     fn graceful_stop_then_kill_is_monotonic_and_exit_classification_requires_delivery() {
         let now = Instant::now();
         for delivered in [false, true] {
-            let mut machine = StateMachine::new(generation(0, now, 25565), true);
+            let mut machine = machine(generation(0, now, 25565), true);
             assert!(machine.rcon(0, true).changed);
             assert!(machine.command_channel(0, Channel::Rcon).changed);
             assert!(machine.begin_stop(0).changed);
@@ -810,7 +809,7 @@ mod tests {
         let now = Instant::now();
         for restarting in [false, true] {
             for kill in [false, true] {
-                let mut machine = StateMachine::new(generation(0, now, 25565), true);
+                let mut machine = machine(generation(0, now, 25565), true);
                 machine.rcon(0, true);
                 machine.reap(LaunchExit::Code(0), now, true);
                 if restarting {
@@ -870,7 +869,7 @@ mod tests {
             }
         }
 
-        let mut no_policy = StateMachine::new(generation(0, now, 25565), false);
+        let mut no_policy = machine(generation(0, now, 25565), false);
         no_policy.reap(LaunchExit::Code(0), now, false);
         assert_eq!(
             no_policy.command(true).action,

@@ -127,7 +127,13 @@ fn mouse_selects_rows_fields_and_pinned_file() {
     let page = page(&["one", "two"]);
     let pinned = file("pinned");
     let mut browser = Browser::new(true, 2);
-    render(100, 32, &page, Some(&pinned), &mut browser);
+    let output = render(100, 32, &page, Some(&pinned), &mut browser);
+    let lines: Vec<_> = output.lines().collect();
+    let find_in = |area: ratatui::layout::Rect, needle: &str| {
+        (area.y..area.bottom())
+            .find(|&y| lines[y as usize].contains(needle))
+            .unwrap_or_else(|| panic!("expected {needle:?} in {area:?}"))
+    };
     let click = |column, row| {
         Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
@@ -136,30 +142,35 @@ fn mouse_selects_rows_fields_and_pinned_file() {
             modifiers: KeyModifiers::NONE,
         })
     };
-    let area = browser.table_area;
+    let table_x = browser.table_area.x + 2;
+    let table_row = find_in(browser.table_area, "Name two");
+    for row in [table_row, table_row + 1] {
+        input::handle(
+            &mut browser,
+            click(table_x, row),
+            &page,
+            Some(&pinned),
+            20,
+        );
+        assert_eq!(browser.table.selected(), Some(1));
+        assert!(!browser.pinned);
+    }
+    let detail_x = browser.detail_area.x + 2;
+    let detail_row = find_in(browser.detail_area, "File ID");
     input::handle(
         &mut browser,
-        click(area.x + 2, area.y + 1 + view::TABLE_HEADER_HEIGHT + 2),
-        &page,
-        Some(&pinned),
-        20,
-    );
-    assert_eq!(browser.table.selected(), Some(1));
-    assert!(!browser.pinned);
-    let area = browser.detail_area;
-    input::handle(
-        &mut browser,
-        click(area.x + 2, area.y + 3),
+        click(detail_x, detail_row),
         &page,
         Some(&pinned),
         20,
     );
     assert_eq!(browser.field, 2);
     assert!(browser.focus == Focus::Details);
-    let area = browser.pinned_area;
+    let pinned_x = browser.pinned_area.x + 2;
+    let pinned_row = find_in(browser.pinned_area, "Name pinned");
     input::handle(
         &mut browser,
-        click(area.x + 2, area.y + 1),
+        click(pinned_x, pinned_row),
         &page,
         Some(&pinned),
         20,
