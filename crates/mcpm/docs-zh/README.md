@@ -1,8 +1,63 @@
 # mcpm 命令文档
 
-## mcpm 的运作方式
+mcpm 用于管理 Minecraft 服务端、客户端、Mod 与缓存。
 
-mcpm 管理服务端、客户端、Mod 和缓存等。当前实现仍在迁移中，并非所有命令都走本节所述的执行模型。
+[English](../docs/README.md)
+
+## 命令入口
+
+| 可执行程序 | 范围 | 示例 |
+| --- | --- | --- |
+| `mcpm`、`mcpm-server` | 服务端命令族 | `mcpm status` |
+| `mcpmc`、`mcpm-client` | 本机客户端命令族 | `mcpmc list` |
+| `mcpm-tools` | 全量命令集合（`server`、`client`、`mods`、`cache`、`crash-report`、`customize`、`debug`） | `mcpm-tools mods list` |
+| `mcpmd` | 远端执行与连接复用守护程序 | 参见 [mcpmd 文档](../../mcpmd/docs-zh/README.md) |
+
+## 文档导航
+
+| 文档 | 内容 |
+| --- | --- |
+| [Server 命令族](server/README.md) | 服务端创建、登记、配置修改、日常运维、自动化控制与 Stash。 |
+| [Legacy 命令参考](legacy/README.md) | 尚未迁入新文档体系的 `client`、`mods`、`cache`、`customize` 等参考文档。 |
+| [递归命令帮助：`debug all-help`](debug/all-help.md) | 导出当前可执行文件的完整命令树帮助。 |
+| [mcpmd](../../mcpmd/docs-zh/README.md) | 远端服务（`serve`）与本机 SSH 复用连接（`link`）。 |
+| [Backend 模块](../../mcpm-backend/docs-zh/README.md) | 后端操作定义与工作区规范（开发参考）。 |
+
+> 运行 `mcpm-tools debug hello` 可快速查看服务端创建、迁移与启动速览。
+
+## 通用选项
+
+以下选项由服务端与 Tools 入口提供，可放在子命令之前或之后；各命令实际支持范围以其文档和 `--help` 为准。
+
+| 选项 | 说明 |
+| --- | --- |
+| `--ssh <COMMAND>` | 指定 SSH 连接命令（如 `ssh -i key user@host`）。指定后，目标路径按远端主机解释。 |
+| `--ssh-mcpmd <PATH>` | 指定远端 `mcpmd` 路径；要求同时传入 `--ssh`。省略时优先读取远端安装记录，再回退到 `PATH`。 |
+| `--log-level <LEVEL>` | 控制 stderr 诊断日志级别：`off`、`error`、`warn`、`info`、`debug`、`trace`。省略时读取 `MCPM_LOG_LEVEL`，未设置则默认为 `warn`。 |
+| `--remote-logs` | 将远端日志转发至本机 stderr（受 `--log-level` 过滤；远端错误始终显示）。 |
+| `--raw` | 强制使用 Raw 模式。 |
+| `-h`, `--help` | 显示当前命令帮助。 |
+| `-V`, `--version` | 显示简洁版本（`-V`）或详细构建信息（`--version`）。 |
+
+补充说明：
+
+- **SSH 要求**：使用密钥或 `ssh-agent` 非交互认证；首次连接需手动接受 host key。Windows 远端默认 Shell 要求为 `cmd`。连接失败不会回退到本机执行。
+- **诊断日志**：stderr 日志在级别前标注来源 crate（如 `[mcpm-lib] INFO …`）；完整模块路径同时写入本机日志文件。
+
+## 输出模式
+
+所有命令均支持 **Console** 与 **Raw**，需要交互选择的命令默认进入 **TUI**：
+
+| 模式 | 触发方式 | 表现 |
+| --- | --- | --- |
+| **TUI** | 支持交互的命令在终端默认启用 | 本机交互界面；可通过 `--no-ui` 退出 TUI。 |
+| **Console** | 终端 stdout 默认（或 `--no-ui`） | 带主题配色与排版的可读文本。 |
+| **Raw** | 显式 `--raw`，或 stdout 被重定向/管道化 | 无交互、无颜色、无装饰；输出 TSV 或原始字节流，便于脚本消费。 |
+
+- 进度条、警告、提示与诊断统一写入 **stderr**，不污染 stdout。
+- 设置环境变量 `NO_COLOR` 会关闭颜色并保留 Console 排版；Raw 模式始终无样式。
+
+## 执行模型
 
 ```mermaid
 flowchart LR
@@ -12,106 +67,35 @@ flowchart LR
         exe -->|"Remote Host"| link["mcpmd link"]
         local --> localdata["本机登记 / 目标数据"]
     end
-    subgraph remote_host["Remote 机"]
+    subgraph remote_host["远端主机"]
         serve["mcpmd serve"] --> remote["远端 Operation::run"]
         remote --> remotedata["远端目标数据"]
     end
     link -->|"复用 SSH 连接"| serve
 ```
 
-### 执行模型
+### 核心组件
 
 | 组件 | 职责 |
 | --- | --- |
-| mcpm | 参数解析、目标选择、交互、显示 |
-| operation | 后端操作，定义输入、输出和执行逻辑 |
-| Executor | 按目标选择本机直接执行，或交给远端 mcpmd |
-| mcpmd link | 本机进程，为同一 SSH 目标复用一条连接 |
-| mcpmd serve | 远端进程，执行 operation |
+| **mcpm** | 参数解析、目标选择、交互与终端展示。 |
+| **Operation** | 后端业务单元，分为 **Shallow**（仅本机登记数据）与 **Host**（目标主机实际目录与进程）。 |
+| **Executor** | 按显式 `--ssh` 或本机工作区登记决定本机直调或委托远端 `mcpmd`。 |
+| **mcpmd link / serve** | 本机按 SSH 目标复用单条连接，远端常驻承载多次调用。 |
 
-调用流程：
+### 适用范围
 
-1. mcpm 确定操作对象和执行位置。支持远端的命令中，显式 `--ssh` 优先；否则读取本机登记。
-2. Executor 选择本机或远端。连接失败不改为本机执行。
-3. 本机执行直接调用 operation，不经过序列化。
-4. 远端执行通过本机 link 和远端 `mcpmd serve`，同一连接可承载多个调用。
+- **统一走 `Operation + Executor + mcpmd`**：所有支持远端/Host 操作的命令，包括 `server` 全部命令、`mods`、`cache`、`crash-report` 与 `debug lock`。远端主机只需安装 `mcpmd`。
+- **纯本机命令**：`client`（`list`、`check`、`launch`）、`customize` 以及 `debug` 的其余本机工具（`hello`、`palette`、`all-help`、`validate`）仅在本机运行，不接受 `--ssh`。
 
-Operation 分为两类：
-
-| 分类 | 范围 |
-| --- | --- |
-| Shallow | 只操作本机登记或管理数据，始终在本机执行 |
-| Host | 操作目标主机上的实际数据或目录，按目标在本机或远端执行 |
-
-### 当前迁移状态
-
-| 命令或功能 | 状态 |
-| --- | --- |
-| `server new`、`server add-loader`、`server info`、`server init` | 已迁移到 operation + Executor + mcpmd |
-| `workspace.inspect`、`workspace.register_remote` | 已迁移，Shallow operation |
-| `server stash.*` | 已迁移，Host operation |
-| `server launch`、`server attach`、`server logs`、`server exec`、`server stop`、`server kill`、`server wait`、`server status` | 已迁移，Host operation |
-| `server mods.*`、`mods.*`、`cache.*` | 未迁移 |
-| `client.*` | 未迁移 |
-
-已迁移的远端命令需要远端安装 mcpmd。支持远端的未迁移命令仍使用旧的 remote 协议，远端需要 mcpm-tools；迁移完成前，远端可能同时需要两者。
-
-## 术语
+## 常用术语
 
 | 术语 | 含义 |
 | --- | --- |
-| 位置参数 PATH | 命令的目录参数；省略时默认当前目录，具体目标见各命令说明 |
-| Host | 实际保存服务端目录的机器 |
-| 服务端目录 | 包含 Minecraft 服务端文件，由 mcpm 检查或初始化的目录 |
-| Local Server | 工作区类型为 Local 的服务端；没有 `.mcpm/mcpm.json` 的旧目录也按 Local 处理 |
-| Remote workspace | 本机目录，保存 SSH 连接和远端服务端路径，不保存服务端文件 |
-| 登记 | `.mcpm/mcpm.json` 和 `.mcpm/server.json` 保存的工作区类型、连接或身份信息 |
-| Loader | 服务端 Mod 加载器，如 fabric、forge、neoforge；vanilla 表示原版 |
-| mcpmd | 执行远端 operation 的程序；当前用于已迁移的服务端命令 |
-| link | 本机为某个 SSH 目标维护的可复用连接进程 |
-
-## 通用选项
-
-服务端与 Tools 入口提供以下选项，可放在子命令前后；具体命令是否接受以对应文档和 `--help` 为准。
-
-| 选项 | 说明 |
-| --- | --- |
-| `--ssh <COMMAND>` | SSH 连接命令，例如 `ssh -i key user@host`。指定后，位置参数 PATH 按该主机解释。 |
-| `--ssh-mcpmd <PATH>` | 远端可执行文件；要求 `--ssh`。迁移后的 `new`、`add-loader`、`info`、`init`、`launch`、`attach`、`logs`、`exec`、`stop`、`kill`、`wait`、`status`、`stash` 使用远端 mcpmd；未迁移命令使用其原有远端程序。省略时按对应默认值查找。 |
-| `--log-level <LEVEL>` | stderr 诊断级别：`off`、`error`、`warn`、`info`、`debug`、`trace`。省略时读取 `MCPM_LOG_LEVEL`，未设置则用 `warn`；非法值报错。 |
-| `--remote-logs` | 在本机 stderr 显示远端日志，级别由 `--log-level` 过滤。 |
-| `--raw` | 使用 Raw 模式。 |
-| `-h, --help` | 显示帮助。 |
-
-本地 stderr 诊断日志在级别前标明来源 crate，例如 `[mcpm-lib] INFO …`。日志文件仍保留完整模块路径。
-
-SSH 使用密钥或 ssh-agent 非交互认证；未知 host key 需先手动 SSH 接受。Windows SSH 默认 shell 要求为 cmd。连接失败不改为本机执行。
-
-## 输出模式
-
-| 模式 | 选择方式 | 输出 |
-| --- | --- | --- |
-| TUI | 命令支持且需要交互选择时的默认模式 | 本机交互界面 |
-| Console | 终端 stdout 默认；命令可用 `--no-ui` 指定 | 格式化文本 |
-| Raw | `--raw`，或 stdout 不是终端 | 禁用交互、格式和颜色；输出制表符分隔值（TSV）或原始数据 |
-
-Console 确认使用当前主题区分证据、选项、默认选择、重试提示和操作结果；说明、提问、结果等不同段落之间留空行。`NO_COLOR` 保留排版并禁用颜色；Raw 保持无交互、无样式。
-
-## 命令文档
-
-- [创建服务端：new](server/new.md)
-- [安装 Mod 加载器：add-loader](server/add-loader.md)
-- [Server 基础：info、init](server/basics.md)
-- [Server 启动与连接：launch、attach](server/launch.md)
-- [Server 日志查看：logs](server/logs.md)
-- [Server 执行命令：exec](server/exec.md)
-- [Server 停止、强杀与等待：stop、kill、wait](server/control.md)
-- [Server 状态查询：status](server/status.md)
-- [Server stash](server/stash.md)
-- 服务端创建、迁移与启动速览：`mcpm-tools debug hello`
-- [递归命令帮助：debug all-help](debug/all-help.md)
-- [mcpmd：serve、link](../../mcpmd/docs-zh/README.md)
-- [Legacy：尚未迁移（client、mods、cache 等）](legacy/README.md)
-- [Backend 模块](../../mcpm-backend/docs-zh/README.md)
-
-[English](../docs/README.md)
+| **Host** | 实际存放目标文件或运行服务端的机器（本机或 SSH 远端）。 |
+| **服务端目录** | 存放 Minecraft 服务端文件的目录，经 `new` 或 `init` 登记后由 mcpm 管理。 |
+| **Local Server** | 工作区类型为 Local 的服务端目录（无 `.mcpm/mcpm.json` 的旧目录亦按 Local 处理）。 |
+| **Remote workspace** | 本机轻量目录，仅记录 SSH 连接与远端服务端路径，不存放服务端文件。 |
+| **登记** | 保存在 `.mcpm/mcpm.json` 和 `.mcpm/server.json` 中的工作区类型、连接信息与服务端身份。 |
+| **Loader** | 服务端 Mod 加载器（`fabric`、`forge`、`neoforge`）；`vanilla` 表示原版。 |
+| **mcpmd / link** | 远端执行程序（`mcpmd serve`）与本机 SSH 连接复用进程（`mcpmd link`）。 |

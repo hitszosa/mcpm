@@ -1,39 +1,96 @@
 # Server 命令族
 
-入口：
+Server 命令族覆盖 Minecraft 服务端的创建、登记、加载器安装、交互与自动化运维以及 Mod 快照管理。通用术语、全局选项和输出模式见 [总览](../README.md)。
 
-| 入口 | 命令格式 |
+[English](../../docs/server/README.md)
+
+## 命令入口
+
+以下三种入口提供完全相同的服务端命令，本文档以 `mcpm` 为例：
+
+| 入口 | 形式 |
 | --- | --- |
 | `mcpm` | `mcpm <命令>` |
 | `mcpm-server` | `mcpm-server <命令>` |
 | `mcpm-tools` | `mcpm-tools server <命令>` |
 
-以下以 `mcpm` 展示。通用术语、全局选项和输出模式见 [README](../README.md)。
+## 命令总览
 
-`mcpm --help` 按以下五类组织命令：
+命令按 `mcpm --help` 的五个分组组织：
 
-| 分类 | 页面 | 命令与内容 |
+### 创建与查看（Setup & Inspection）
+
+| 命令 | 用途 | 文档 |
 | --- | --- | --- |
-| **Setup & Inspection**（创建与查看） | [创建服务端](new.md)、[基础](basics.md) | `new`、`init`、`info`；创建、登记、查看与升级服务端元数据。 |
-| **Configuration**（配置修改） | [安装 Mod 加载器](add-loader.md) | `add-loader`；为已登记的原版服务端原地安装 Forge、Fabric 或 NeoForge。 |
-| **Server Operations**（服务运维） | [启动与连接](launch.md)、[状态查询](status.md)、[日志查看](logs.md)、[执行命令](exec.md)、[停止、强杀与等待](control.md) | `launch`、`attach`、`status`、`logs`、`exec`、`stop`、`kill`、`wait`。 |
-| **Mod Management**（Mod 管理） | [Stash](stash.md)、[Legacy](../legacy/README.md) | `mods`、`stash`（`create`、`switch`、`status`、`list`、`info`、`rename`、`delete`、`verify`）。 |
-| **Other**（杂项） | [递归命令帮助](../debug/all-help.md)、[Legacy](../legacy/README.md) | `crash-report`、`debug`、`help`。 |
+| `new` | 在新目录或空目录创建原版服务端（可选立即安装 Mod 加载器）。 | [创建服务端](new.md) |
+| `init` | 登记已有 Local 服务端（脚本识别或手动指定）或创建 Remote workspace。 | [基础：info、init](basics.md) |
+| `info` | 查看 `.mcpm/server.json` 身份、RCON 与启动配置摘要；`-u` 升级旧版登记。 | [基础：info、init](basics.md) |
+
+### 配置修改（Configuration）
+
+| 命令 | 用途 | 文档 |
+| --- | --- | --- |
+| `add-loader` | 为已登记的 v4 原版服务端原地安装 Forge、Fabric 或 NeoForge。 | [安装 Mod 加载器](add-loader.md) |
+
+### 服务运维（Server Operations）
+
+| 命令 | 用途 | 文档 |
+| --- | --- | --- |
+| `launch` | 启动托管 Java 实例；默认进入交互界面，`-D` 后台运行，`-D -w` 等待就绪。 | [启动与连接](launch.md) |
+| `attach` | 连接到已运行的实例，查看实时日志、状态并交互输入命令。 | [启动与连接](launch.md) |
+| `status` | 只读查询托管运行状态、PID、端口监听、RCON 状态与在线监听器数量。 | [状态查询](status.md) |
+| `logs` | 只读查看或 `-f` 跟随托管日志，支持已退出留存日志与游标增量读取。 | [日志查看](logs.md) |
+| `exec` | 非交互执行 Minecraft 命令并输出 RCON 回执，默认要求服务端处于 `Done`。 | [执行命令](exec.md) |
+| `stop` | 优雅停止服务端或取消待执行的自动重启，默认等待退出完成。 | [停止、强杀与等待](control.md) |
+| `kill` | 立即强制终止 Java 进程或取消待执行的自动重启。 | [停止、强杀与等待](control.md) |
+| `wait` | 事件驱动只读等待服务端到达 `done`、`rcon` 或 `exited`。 | [停止、强杀与等待](control.md) |
+
+### Mod 管理（Mod Management）
+
+| 命令 | 用途 | 文档 |
+| --- | --- | --- |
+| `stash` | 保存、校验、查看与切换 `mods/` 完整快照（`create` / `switch` / `status` / `list` / `info` / `rename` / `delete` / `verify`）。 | [Stash](stash.md) |
+| `mods` | 结合服务端身份检查、缓存、依赖分析与远程检索 Mod（文档尚在旧目录）。 | [服务端 Mod](../legacy/server/mods.md)、[Mod 来源](../legacy/server/source.md) |
+
+### 杂项（Other）
+
+| 命令 | 用途 | 文档 |
+| --- | --- | --- |
+| `crash-report` | 解析 Minecraft 崩溃报告文件（`crash-report info <FILE>`）。 | `mcpm crash-report --help` |
+| `debug` | 导出递归帮助、预览终端调色板、校验安装包与调试锁。 | [递归命令帮助](../debug/all-help.md) |
+| `help` | 显示指定子命令的帮助信息。 | `mcpm --help` |
+
+## 常见使用流
+
+### 交互式搭建与运行
+
+```sh
+mcpm new ./server -v 1.21.4 -l fabric -e
+mcpm launch -s ./server
+```
+
+### 命令行自动化编排
+
+```sh
+mcpm launch -s ./server -D -w done
+mcpm wait -s ./server -u rcon -t 30s
+mcpm exec -s ./server -r "say Server online"
+mcpm logs -s ./server -n 50
+mcpm stop -s ./server -t 60s --kill-on-timeout
+```
 
 ## 目标选择
 
-| 目标传入方式 | 命令 |
+所有服务端命令在省略目标路径时均默认使用当前目录 `.`。显式传入 `--ssh` 时，路径按远端主机解释；未传 `--ssh` 时，若目标目录为 Remote workspace，自动沿用已保存的远端连接。
+
+| 目标传入方式 | 适用命令 |
 | --- | --- |
-| 直接通过主参数传入路径 | `new`、`info`、`init` |
-| 通过 `-s` / `--server PATH` 指定 | `add-loader`、`launch`、`attach`、`logs`、`exec`、`stop`、`kill`、`wait`、`status` |
-| 通过 `--server PATH` 指定 | `stash` |
+| 位置参数 `<PATH>` | `new`、`init`、`info` |
+| `-s` / `--server <PATH>` | `add-loader`、`launch`、`attach`、`status`、`logs`、`exec`、`stop`、`kill`、`wait` |
+| `--server <PATH>` | `stash`（`mods` 各子命令见对应文档） |
 
-省略目标路径时，默认使用当前目录 `.`。
+## 共用输出约定
 
-`mods` 等尚未归入本目录的命令见 [旧文档](../legacy/README.md)。
-
-## 输出
-
-所有命令都支持 Console 和 Raw，字段与 Raw 列顺序见各命令页面。诊断和进度使用 stderr；大量记录前的确认直接读写终端。stdout 被重定向时使用 Raw。
-
-`info`、`init`、`new` 和 `add-loader` 使用相同的服务端信息摘要，包含身份、RCON 状态及启动配置文件状态。摘要中的 RCON 密码脱敏；`new` 创建 RCON 后另行显示完整密码。
+- 所有命令均支持 **Console** 和 **Raw**（`--raw` 或 stdout 重定向）；`launch` 与 `attach` 在终端默认启用 **Inline TUI**。
+- 诊断、进度与提示写入 stderr，不占用 stdout 数据输出；大规模输出前的确认直接读写终端。
+- `new`、`init`、`info` 与 `add-loader` 共用统一的服务端信息摘要（包含身份、RCON 状态与配置文件状态）。摘要中的 RCON 密码自动脱敏；`new` 在首次生成 RCON 配置后另行显示完整密码。

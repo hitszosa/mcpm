@@ -1,39 +1,96 @@
 # Server commands
 
-Entry points:
+The server command family covers Minecraft server creation, registration, loader installation, interactive and automated operations, and mod snapshots. See [README](../README.md) for general terminology, global options, and output modes.
 
-| Entry point | Command form |
+[简体中文](../../docs-zh/server/README.md)
+
+## Entry points
+
+All three entry points expose the same server commands; examples below use `mcpm`:
+
+| Entry point | Form |
 | --- | --- |
 | `mcpm` | `mcpm <command>` |
 | `mcpm-server` | `mcpm-server <command>` |
 | `mcpm-tools` | `mcpm-tools server <command>` |
 
-Examples use `mcpm`. See [README](../README.md) for general terminology, global options, and output modes.
+## Command map
 
-`mcpm --help` organizes server commands into five sections:
+Commands follow the five sections shown by `mcpm --help`:
 
-| Section | Pages | Commands and scope |
+### Setup & Inspection
+
+| Command | Purpose | Documentation |
 | --- | --- | --- |
-| **Setup & Inspection** | [Create a server](new.md), [Basics](basics.md) | `new`, `init`, `info`; create, register, inspect, and upgrade server metadata. |
-| **Configuration** | [Add a mod loader](add-loader.md) | `add-loader`; in-place Forge, Fabric, or NeoForge installation on a Vanilla server. |
-| **Server Operations** | [Launch and attach](launch.md), [Server status](status.md), [Server logs](logs.md), [Execute commands](exec.md), [Stop, kill, and wait](control.md) | `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`. |
-| **Mod Management** | [Stash](stash.md), [Legacy](../legacy/README.md) | `mods`, `stash` (`create`, `switch`, `status`, `list`, `info`, `rename`, `delete`, `verify`). |
-| **Other** | [Recursive command help](../debug/all-help.md), [Legacy](../legacy/README.md) | `crash-report`, `debug`, `help`. |
+| `new` | Create a vanilla server in a new or empty directory, optionally installing a mod loader. | [Create a server](new.md) |
+| `init` | Register an existing Local Server (script recognition or manual setup) or a Remote workspace. | [Basics: info, init](basics.md) |
+| `info` | Display `.mcpm/server.json` identity, RCON, and launch config summary; `-u` upgrades legacy metadata. | [Basics: info, init](basics.md) |
+
+### Configuration
+
+| Command | Purpose | Documentation |
+| --- | --- | --- |
+| `add-loader` | Install Forge, Fabric, or NeoForge in place onto a registered v4 Vanilla server. | [Add a mod loader](add-loader.md) |
+
+### Server Operations
+
+| Command | Purpose | Documentation |
+| --- | --- | --- |
+| `launch` | Start a managed Java instance; attaches by default, `-D` detaches, `-D -w` waits until ready. | [Launch and attach](launch.md) |
+| `attach` | Connect to a running instance to view live logs, status, and run commands interactively. | [Launch and attach](launch.md) |
+| `status` | Read-only check of lifecycle state, PID, port listeners, RCON state, and active listeners. | [Server status](status.md) |
+| `logs` | Read-only log inspection or `-f` live follow, including retained exited logs and cursor resume. | [Server logs](logs.md) |
+| `exec` | Execute Minecraft commands non-interactively with RCON output; requires `Done` by default. | [Execute commands](exec.md) |
+| `stop` | Gracefully stop a server or cancel a pending auto-restart; waits for exit by default. | [Stop, kill, and wait](control.md) |
+| `kill` | Immediately terminate Java or cancel a pending auto-restart. | [Stop, kill, and wait](control.md) |
+| `wait` | Event-driven read-only wait until `done`, `rcon`, or `exited`. | [Stop, kill, and wait](control.md) |
+
+### Mod Management
+
+| Command | Purpose | Documentation |
+| --- | --- | --- |
+| `stash` | Save, verify, inspect, and switch complete `mods/` snapshots (`create` / `switch` / `status` / `list` / `info` / `rename` / `delete` / `verify`). | [Stash](stash.md) |
+| `mods` | Inspect, cache, verify dependencies, and search remote sources using server metadata (legacy docs). | [Server mods](../legacy/server/mods.md), [Server sources](../legacy/server/source.md) |
+
+### Other
+
+| Command | Purpose | Documentation |
+| --- | --- | --- |
+| `crash-report` | Analyze a Minecraft crash report file (`crash-report info <FILE>`). | `mcpm crash-report --help` |
+| `debug` | Export recursive help, preview terminal palette, validate installation, and debug locks. | [Recursive command help](../debug/all-help.md) |
+| `help` | Show help for a specific subcommand. | `mcpm --help` |
+
+## Common workflows
+
+### Interactive setup and run
+
+```sh
+mcpm new ./server -v 1.21.4 -l fabric -e
+mcpm launch -s ./server
+```
+
+### Scripted CLI automation
+
+```sh
+mcpm launch -s ./server -D -w done
+mcpm wait -s ./server -u rcon -t 30s
+mcpm exec -s ./server -r "say Server online"
+mcpm logs -s ./server -n 50
+mcpm stop -s ./server -t 60s --kill-on-timeout
+```
 
 ## Target selection
 
+When the target path is omitted, every server command defaults to the current directory `.`. With explicit `--ssh`, paths resolve on the remote host; otherwise, targeting a Remote workspace automatically follows its saved remote connection.
+
 | How to specify the target | Commands |
 | --- | --- |
-| Supply the path directly as the positional argument | `new`, `info`, `init` |
-| Specify `-s` / `--server PATH` | `add-loader`, `launch`, `attach`, `logs`, `exec`, `stop`, `kill`, `wait`, `status` |
-| Specify `--server PATH` | `stash` |
+| Positional `<PATH>` | `new`, `init`, `info` |
+| `-s` / `--server <PATH>` | `add-loader`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait` |
+| `--server <PATH>` | `stash` (see individual pages for `mods` subcommands) |
 
-When the target path is omitted, the current directory `.` is used.
+## Shared output conventions
 
-See [legacy documentation](../legacy/README.md) for `mods` and other commands not yet included in this directory.
-
-## Output
-
-All commands support Console and Raw. Each command page defines its fields and Raw column order. Diagnostics and progress use stderr; confirmation before displaying large inventories reads and writes the terminal directly. Redirecting stdout selects Raw.
-
-`info`, `init`, `new`, and `add-loader` share the same server summary, including identity, RCON status, and launch-configuration file status. RCON passwords are masked in the summary; `new` separately displays the full password after creating RCON settings.
+- Every command supports **Console** and **Raw** (`--raw` or redirected stdout); `launch` and `attach` default to **Inline TUI** on a terminal.
+- Diagnostics, progress, and notices write to stderr without polluting stdout; confirmations before large listings read and write the terminal directly.
+- `new`, `init`, `info`, and `add-loader` share the same server summary (identity, RCON state, and launch config status). RCON passwords are masked in the summary; `new` separately prints the full password after creating RCON settings.
