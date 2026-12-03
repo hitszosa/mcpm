@@ -10,7 +10,10 @@ use crossterm::{
 };
 
 /// Reads and echoes the accepted characters until Enter or cancellation.
-pub(super) fn read_line(term: &Term, accept: impl Fn(char) -> bool) -> io::Result<Option<String>> {
+pub(in crate::commands) fn read_line(
+    term: &Term,
+    accept: impl Fn(char) -> bool,
+) -> io::Result<Option<String>> {
     let mut answer = String::new();
     #[cfg(unix)]
     let mut input = ConsoleInput::open()?;

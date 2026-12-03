@@ -25,7 +25,6 @@ mod presentation;
 mod rcon_prompt;
 mod reference;
 mod selector;
-mod terminal_input;
 
 /// Builds initialization modes and their examples.
 fn after_help() -> clap::builder::StyledStr {

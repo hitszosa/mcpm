@@ -6,8 +6,8 @@ use anyhow::{Context, Result};
 use console::Term;
 use mcpm_backend::operations::server::init::Candidate;
 
-use super::{presentation, terminal_input};
-use crate::display::style::OutputStyle;
+use super::presentation;
+use crate::{commands::terminal_input, display::style::OutputStyle};
 
 pub(super) fn select(
     candidates: &[Candidate],
