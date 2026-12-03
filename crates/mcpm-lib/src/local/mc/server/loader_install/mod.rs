@@ -22,17 +22,17 @@ use thiserror::Error;
 use crate::download::loader::LoaderFamily;
 
 mod adapters;
+mod injector;
 mod preflight;
 mod publish;
 mod runner;
 mod verify;
 
 pub use super::config::PendingPublication;
+pub use injector::{InjectorEvent, InjectorPlan, MirrorAgentSpec};
 pub use preflight::{PreflightSnapshot, preflight};
 pub use publish::{PublishOutcome, publish_locked};
-pub use runner::{
-    InstallCancelled, InstallerExecution, MirrorAgentSpec, StagingDir, run_installer,
-};
+pub use runner::{InstallCancelled, InstallEvent, InstallerExecution, StagingDir, run_installer};
 pub use verify::VerifiedInstall;
 
 /// Parameters for executing a staged loader installer and verifying its output.
@@ -63,29 +63,29 @@ pub fn stage_and_verify(
     staging: &StagingDir,
     request: &InstallRequest<'_>,
 ) -> Result<StagedInstall> {
-    stage_and_verify_with_hook(snapshot, staging, request, || {})
+    stage_and_verify_with_events(snapshot, staging, request, &|_| {})
 }
 
-/// Like [`stage_and_verify`], invoking `on_verifying` once the installer exits successfully
-/// and before collecting and verifying staged artifacts.
-pub fn stage_and_verify_with_hook(
+/// Like [`stage_and_verify`], forwarding live [`InstallEvent`] notifications during execution
+/// and verification.
+pub fn stage_and_verify_with_events(
     snapshot: &PreflightSnapshot,
     staging: &StagingDir,
     request: &InstallRequest<'_>,
-    on_verifying: impl FnOnce(),
+    on_event: &(impl Fn(InstallEvent) + Sync),
 ) -> Result<StagedInstall> {
     let default_java = crate::local::mc::server::DEFAULT_JAVA_EXECUTABLE;
-    stage_and_verify_with_java(snapshot, staging, request, default_java, on_verifying)
+    stage_and_verify_with_java(snapshot, staging, request, default_java, on_event)
 }
 
-/// Like [`stage_and_verify_with_hook`], using a Host-configured fallback Java executable when
+/// Like [`stage_and_verify_with_events`], using a Host-configured fallback Java executable when
 /// `conf.toml` omits `java.executable`.
 pub fn stage_and_verify_with_java(
     snapshot: &PreflightSnapshot,
     staging: &StagingDir,
     request: &InstallRequest<'_>,
     default_java: &str,
-    on_verifying: impl FnOnce(),
+    on_event: &(impl Fn(InstallEvent) + Sync),
 ) -> Result<StagedInstall> {
     let prepared = adapters::prepare(
         request.family,
@@ -105,6 +105,7 @@ pub fn stage_and_verify_with_java(
         request.agent,
         request.round,
         request.cancel,
+        on_event,
     )?;
 
     if !execution.status.success() {
@@ -124,7 +125,7 @@ pub fn stage_and_verify_with_java(
         return Err(InstallCancelled.into());
     }
 
-    on_verifying();
+    on_event(InstallEvent::Verifying);
 
     let artifacts = adapters::collect(prepared, snapshot, staging)?;
     let verified = verify::merge_and_verify_with_java(

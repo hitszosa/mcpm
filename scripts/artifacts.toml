@@ -1,3 +1,3 @@
 [artifacts."mcloader-injector-agent.jar"]
-url = "https://github.com/EDGW/mcloader-injector/releases/download/v0.1.0/mcloader-injector-agent.jar"
-sha256 = "62e2702e2029f2ca706d804c3524e12d674904b165240487aa402f9ec15d9614"
+url = "https://github.com/EDGW/mcloader-injector/releases/download/v0.1.1/mcloader-injector-agent.jar"
+sha256 = "a9fe880a7bfd2dd3bdd456424f787b8a002f574cd5fbadbf15cf99e634c5b755"

@@ -2,8 +2,9 @@
 //!
 //! Creates `<server>/.mcpm/loader-install/<id>/` with a mirrored `stage/<workingDirectory>/`
 //! tree, copies (never hard-links) inputs into the staging workspace, runs the installer JAR
-//! using [`crate::local::java::executable`] and [`crate::local::java::process`], and removes
-//! the staging workspace on completion or drop.
+//! using [`crate::local::java::executable`] and [`crate::local::java::process`], streams
+//! structured `mcloader-injector` events plus stdout lines, and removes the staging workspace
+//! on completion or drop.
 
 use std::{
     borrow::Cow,
@@ -20,19 +21,17 @@ use anyhow::{Context, Result, bail, ensure};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{
-    download::MappingTable,
-    local::{
-        java::{
-            executable,
-            process::{ManagedProcess, ProcessSpec},
-        },
-        mc::server::config::{LaunchConfig, ServerConfig},
+use super::injector::{self, InjectorEvent, MirrorAgentSpec, ParsedLine, SourceNameMap};
+use crate::local::{
+    java::{
+        executable,
+        process::{ManagedProcess, ProcessSpec},
     },
+    mc::server::config::{LaunchConfig, ServerConfig},
 };
 
 const MAX_LOG_TAIL_BYTES: usize = 16 * 1024;
-const MAX_DEBUG_LINE_BYTES: usize = 4096;
+const MAX_LINE_BYTES: usize = 64 * 1024;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Returned when loader installation is cancelled before entering the publication window.
@@ -40,13 +39,15 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[error("loader installation cancelled")]
 pub struct InstallCancelled;
 
-/// Mirror agent configuration for rewriting installer HTTP(S) requests.
-///
-/// When `table.is_empty()` (e.g. `OfficialSource`), no `-javaagent` is attached.
-#[derive(Debug, Clone)]
-pub struct MirrorAgentSpec {
-    pub agent_jar: PathBuf,
-    pub table: MappingTable,
+/// Live runtime events emitted during staged loader installation and verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallEvent {
+    /// Structured HTTP download/fallback event emitted by `mcloader-injector`.
+    Injector(InjectorEvent),
+    /// Non-empty line emitted to installer stdout.
+    StdoutLine(String),
+    /// Installer exited cleanly and staged artifact verification has begun.
+    Verifying,
 }
 
 /// Owned temporary workspace under `<server>/.mcpm/loader-install/<id>/`.
@@ -57,6 +58,7 @@ pub struct StagingDir {
     base_dir: PathBuf,
     installer_jar: PathBuf,
     reports_dir: PathBuf,
+    spill_dir: PathBuf,
     stage_root: PathBuf,
     stage_cwd: PathBuf,
     cwd_depth: usize,
@@ -82,6 +84,7 @@ impl StagingDir {
         let id = Uuid::new_v4().to_string();
         let base_dir = staging_parent.join(&id);
         let reports_dir = base_dir.join("reports");
+        let spill_dir = base_dir.join("tmp");
         let stage_root = base_dir.join("stage");
         let (stage_cwd, cwd_depth) = if working_directory_rel.as_os_str().is_empty() {
             (stage_root.clone(), 0)
@@ -99,6 +102,8 @@ impl StagingDir {
         let init = (|| -> Result<()> {
             fs::create_dir(&reports_dir)
                 .with_context(|| format!("failed to create staging reports dir {reports_dir:?}"))?;
+            fs::create_dir(&spill_dir)
+                .with_context(|| format!("failed to create staging spill dir {spill_dir:?}"))?;
             fs::create_dir_all(&stage_cwd)
                 .with_context(|| format!("failed to create staging cwd {stage_cwd:?}"))?;
             Ok(())
@@ -113,6 +118,7 @@ impl StagingDir {
             base_dir,
             installer_jar,
             reports_dir,
+            spill_dir,
             stage_root,
             stage_cwd,
             cwd_depth,
@@ -130,6 +136,11 @@ impl StagingDir {
 
     pub fn reports_dir(&self) -> &Path {
         &self.reports_dir
+    }
+
+    /// Isolated temporary directory for `mcloader-injector` response spill buffers.
+    pub fn spill_dir(&self) -> &Path {
+        &self.spill_dir
     }
 
     pub fn stage_root(&self) -> &Path {
@@ -176,10 +187,10 @@ impl StagingDir {
         Ok(destination)
     }
 
-    /// Computes a clean relative path from `stage_cwd()` to a file staged inside `base_dir()`.
+    /// Computes a clean relative path from `stage_cwd()` to a path inside `base_dir()`.
     ///
-    /// Keeps Java `-jar` and `-javaagent:` free of ancestor `=` characters, spaces,
-    /// non-UTF-8 ancestor paths, and Windows `\\?\` verbatim prefixes.
+    /// Keeps Java `-jar`, `-javaagent:`, and `-Dmcloader.injector.tempDir=` free of ancestor
+    /// `=` characters, spaces, non-UTF-8 ancestor paths, and Windows `\\?\` verbatim prefixes.
     fn relative_from_cwd(&self, path: &Path) -> Option<PathBuf> {
         let rel_in_base = path.strip_prefix(&self.base_dir).ok()?;
         let mut relative = PathBuf::new();
@@ -226,6 +237,7 @@ pub struct InstallerExecution {
 ///
 /// When `cancel` becomes `true`, the installer process tree is immediately terminated and
 /// reaped via [`ManagedProcess::kill`] and [`InstallCancelled`] is returned.
+#[allow(clippy::too_many_arguments)]
 pub fn run_installer(
     server_root: &Path,
     launch: &LaunchConfig,
@@ -246,6 +258,7 @@ pub fn run_installer(
         agent,
         round,
         cancel,
+        &|_| {},
     )
 }
 
@@ -260,6 +273,7 @@ pub fn run_installer_with_java(
     agent: Option<&MirrorAgentSpec>,
     round: usize,
     cancel: Option<&AtomicBool>,
+    on_event: &(impl Fn(InstallEvent) + Sync),
 ) -> Result<InstallerExecution> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(InstallCancelled.into());
@@ -272,8 +286,21 @@ pub fn run_installer_with_java(
     )?;
 
     let mut arguments = Vec::new();
+    let mut event_source_names: Option<SourceNameMap> = None;
     if let Some(spec) = agent {
-        arguments.extend(build_mirror_agent_args(staging, spec)?);
+        let agent_jar_path = staging
+            .relative_from_cwd(&spec.agent_jar)
+            .map(Cow::Owned)
+            .unwrap_or_else(|| strip_windows_verbatim(&spec.agent_jar));
+        let spill_dir_path = staging
+            .relative_from_cwd(staging.spill_dir())
+            .map(Cow::Owned)
+            .unwrap_or_else(|| strip_windows_verbatim(staging.spill_dir()));
+        let encoded = injector::encode(spec, &agent_jar_path, &spill_dir_path)?;
+        arguments.extend(encoded.arguments);
+        if spec.subscribe_events {
+            event_source_names = Some(encoded.source_names);
+        }
     }
 
     let installer_jar_path = staging
@@ -319,16 +346,17 @@ pub fn run_installer_with_java(
     let parent_span = tracing::Span::current();
     let out_path = stdout_log.as_path();
     let err_path = stderr_log.as_path();
+    let names_ref = event_source_names.as_ref();
     let (stdout_tail, stderr_tail, status) = thread::scope(|scope| -> Result<_> {
         let out_span = parent_span.clone();
         let err_span = parent_span.clone();
         let out_handle = scope.spawn(move || {
             let _entered = out_span.enter();
-            drain_pipe(stdout, out_path, "stdout", round)
+            drain_pipe(stdout, out_path, "stdout", round, names_ref, true, on_event)
         });
         let err_handle = scope.spawn(move || {
             let _entered = err_span.enter();
-            drain_pipe(stderr, err_path, "stderr", round)
+            drain_pipe(stderr, err_path, "stderr", round, names_ref, false, on_event)
         });
         let wait_result = wait_with_cancel(&mut process, cancel);
         let out_result = out_handle
@@ -350,54 +378,6 @@ pub fn run_installer_with_java(
         stdout_tail,
         stderr_tail,
     })
-}
-
-fn build_mirror_agent_args(staging: &StagingDir, spec: &MirrorAgentSpec) -> Result<Vec<String>> {
-    if spec.table.is_empty() {
-        return Ok(Vec::new());
-    }
-    let meta = fs::symlink_metadata(&spec.agent_jar).with_context(|| {
-        format!(
-            "mirror agent JAR is missing or inaccessible: {:?}",
-            spec.agent_jar
-        )
-    })?;
-    ensure!(
-        meta.is_file(),
-        "mirror agent JAR must be a regular file: {:?}",
-        spec.agent_jar
-    );
-    let agent_jar_path = staging
-        .relative_from_cwd(&spec.agent_jar)
-        .map(Cow::Owned)
-        .unwrap_or_else(|| strip_windows_verbatim(&spec.agent_jar));
-    let agent_jar = agent_jar_path
-        .to_str()
-        .context("mirror agent JAR path is not valid UTF-8")?;
-    ensure!(
-        !agent_jar.contains('\0') && !agent_jar.contains('='),
-        "mirror agent JAR path cannot contain NUL or '=': {:?}",
-        spec.agent_jar
-    );
-
-    let mut rules = Vec::with_capacity(spec.table.entries().len());
-    for entry in spec.table.entries() {
-        let original = entry.original().as_str();
-        let mirror = entry.mirror().as_str();
-        ensure!(
-            !original.contains(['\0', '|'])
-                && !mirror.contains(['\0', '|'])
-                && !original.contains("=>")
-                && !mirror.contains("=>"),
-            "mirror rule contains reserved separator characters: {original} => {mirror}"
-        );
-        rules.push(format!("{original}=>{mirror}"));
-    }
-
-    Ok(vec![
-        format!("-javaagent:{agent_jar}"),
-        format!("-Dmcloader.injector.table={}", rules.join("|")),
-    ])
 }
 
 fn strip_windows_verbatim(path: &Path) -> Cow<'_, Path> {
@@ -431,11 +411,15 @@ fn wait_with_cancel(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drain_pipe(
     pipe: Option<impl Read>,
     log_path: &Path,
     stream: &'static str,
     round: usize,
+    source_names: Option<&SourceNameMap>,
+    emit_plain_stdout: bool,
+    on_event: &(impl Fn(InstallEvent) + Sync),
 ) -> Result<String> {
     let mut log = File::create(log_path)
         .with_context(|| format!("failed to create installer log {log_path:?}"))?;
@@ -444,7 +428,9 @@ fn drain_pipe(
     };
     let mut tail = Vec::new();
     let mut pending_line = Vec::new();
+    let mut skipping_overflow = false;
     let mut buffer = [0u8; 8192];
+    let inspect_lines = source_names.is_some() || emit_plain_stdout;
     loop {
         let read = pipe
             .read(&mut buffer)
@@ -455,42 +441,143 @@ fn drain_pipe(
         let chunk = &buffer[..read];
         log.write_all(chunk)
             .with_context(|| format!("failed to write installer log {log_path:?}"))?;
-        append_tail(&mut tail, chunk);
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            log_installer_chunk(&mut pending_line, chunk, stream, round);
+        if inspect_lines {
+            for_each_line(
+                &mut pending_line,
+                &mut skipping_overflow,
+                chunk,
+                &mut |line| {
+                    handle_pipe_line(
+                        line,
+                        stream,
+                        round,
+                        source_names,
+                        emit_plain_stdout,
+                        &mut tail,
+                        on_event,
+                    );
+                },
+            );
+        } else {
+            append_tail(&mut tail, chunk);
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                for_each_line(
+                    &mut pending_line,
+                    &mut skipping_overflow,
+                    chunk,
+                    &mut |line| {
+                        let text = String::from_utf8_lossy(line);
+                        let trimmed = text.trim_end();
+                        if !trimmed.is_empty() {
+                            tracing::debug!(round, stream, "{trimmed}");
+                        }
+                    },
+                );
+            }
         }
     }
-    if !pending_line.is_empty() && tracing::enabled!(tracing::Level::DEBUG) {
-        emit_installer_line(&pending_line, stream, round);
+    if !pending_line.is_empty() {
+        if inspect_lines {
+            handle_pipe_line(
+                &pending_line,
+                stream,
+                round,
+                source_names,
+                emit_plain_stdout,
+                &mut tail,
+                on_event,
+            );
+        } else if tracing::enabled!(tracing::Level::DEBUG) {
+            let text = String::from_utf8_lossy(&pending_line);
+            let trimmed = text.trim_end();
+            if !trimmed.is_empty() {
+                tracing::debug!(round, stream, "{trimmed}");
+            }
+        }
     }
     log.flush()
         .with_context(|| format!("failed to flush installer log {log_path:?}"))?;
     Ok(String::from_utf8_lossy(&tail).into_owned())
 }
 
-fn log_installer_chunk(pending: &mut Vec<u8>, chunk: &[u8], stream: &'static str, round: usize) {
+fn handle_pipe_line(
+    line: &[u8],
+    stream: &'static str,
+    round: usize,
+    source_names: Option<&SourceNameMap>,
+    emit_plain_stdout: bool,
+    tail: &mut Vec<u8>,
+    on_event: &(impl Fn(InstallEvent) + Sync),
+) {
+    let text = String::from_utf8_lossy(line);
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() {
+        return;
+    }
+    // Forge/NeoForge installers redirect System.err into stdout, so structured events
+    // must be recognized on both pipes before classifying plain stdout/tail lines.
+    if let Some(names) = source_names {
+        match injector::parse_event_line(trimmed.trim_start(), names) {
+            ParsedLine::Event(event) => {
+                tracing::debug!(round, stream, ?event, "injector event");
+                on_event(InstallEvent::Injector(event));
+                return;
+            }
+            ParsedLine::MalformedEvent(error) => {
+                tracing::warn!(
+                    round,
+                    stream,
+                    %error,
+                    line = trimmed,
+                    "ignoring malformed injector event"
+                );
+                append_tail_line(tail, trimmed.as_bytes());
+                return;
+            }
+            ParsedLine::Plain => {}
+        }
+    }
+    tracing::debug!(round, stream, "{trimmed}");
+    append_tail_line(tail, trimmed.as_bytes());
+    if emit_plain_stdout {
+        let cleaned = trimmed.trim();
+        if !cleaned.is_empty() {
+            on_event(InstallEvent::StdoutLine(cleaned.to_owned()));
+        }
+    }
+}
+
+fn for_each_line(
+    pending: &mut Vec<u8>,
+    skipping_overflow: &mut bool,
+    chunk: &[u8],
+    emit: &mut impl FnMut(&[u8]),
+) {
     for &byte in chunk {
         if byte == b'\n' || byte == b'\r' {
-            if !pending.is_empty() {
-                emit_installer_line(pending, stream, round);
+            if *skipping_overflow {
+                *skipping_overflow = false;
+                pending.clear();
+            } else if !pending.is_empty() {
+                emit(pending);
                 pending.clear();
             }
-        } else {
+        } else if !*skipping_overflow {
             pending.push(byte);
-            if pending.len() >= MAX_DEBUG_LINE_BYTES {
-                emit_installer_line(pending, stream, round);
+            if pending.len() >= MAX_LINE_BYTES {
+                emit(pending);
                 pending.clear();
+                *skipping_overflow = true;
             }
         }
     }
 }
 
-fn emit_installer_line(line: &[u8], stream: &'static str, round: usize) {
-    let text = String::from_utf8_lossy(line);
-    let trimmed = text.trim_end();
-    if !trimmed.is_empty() {
-        tracing::debug!(round, stream, "{trimmed}");
+fn append_tail_line(tail: &mut Vec<u8>, line: &[u8]) {
+    if !tail.is_empty() {
+        append_tail(tail, b"\n");
     }
+    append_tail(tail, line);
 }
 
 fn append_tail(tail: &mut Vec<u8>, chunk: &[u8]) {
@@ -567,10 +654,29 @@ fn remove_staging_dir(base_dir: &Path) -> Result<()> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{sync::Arc, time::Instant};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Instant,
+    };
 
     use super::*;
-    use crate::local::mc::server::config;
+    use crate::{
+        download::{DownloadOptions, DownloadSource, StaticForwarding},
+        local::mc::server::{config, loader_install::InjectorPlan},
+    };
+
+    struct DirectStub;
+    impl DownloadSource for DirectStub {
+        fn id(&self) -> &str {
+            "official"
+        }
+        fn translate(&self, original: &url::Url) -> Result<Vec<url::Url>> {
+            Ok(vec![original.clone()])
+        }
+        fn static_forwarding(&self) -> Result<Option<StaticForwarding>> {
+            Ok(Some(StaticForwarding::Direct))
+        }
+    }
 
     #[test]
     fn cancel_flag_kills_installer_process_tree_and_drop_cleans_staging() {
@@ -626,5 +732,85 @@ mod tests {
             !staging_base.exists(),
             "dropping StagingDir after cancellation must clean up {staging_base:?}"
         );
+    }
+
+    #[test]
+    fn streams_structured_events_and_stdout_while_filtering_events_from_stderr_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = StagingDir::create(dir.path(), Path::new("")).unwrap();
+        let fake_agent = dir.path().join("agent.jar");
+        fs::write(&fake_agent, b"agent").unwrap();
+        let staged_agent = staging.stage_agent_jar(&fake_agent).unwrap();
+
+        let script = dir.path().join("fake-java.sh");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+echo "Building Processors"
+echo '[mcloader-injector:event] {"type":"download","source":"official","url":"https://libraries.minecraft.net/from-stdout.jar","target":"https://libraries.minecraft.net/from-stdout.jar"}'
+echo '[mcloader-injector:event] {"type":"download","source":"official","url":"https://libraries.minecraft.net/from-stderr.jar","target":"https://libraries.minecraft.net/from-stderr.jar"}' >&2
+echo "Real java failure" >&2
+echo "Task: PATCH"
+"#,
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let draft = config::vanilla_server().unwrap();
+        let mut conf = config::decode_conf(&draft.template().unwrap()).unwrap();
+        conf.java.executable = Some(script.to_str().unwrap().to_owned());
+
+        let sources: Vec<Arc<dyn DownloadSource>> = vec![Arc::new(DirectStub)];
+        let spec = InjectorPlan::from_sources(&sources, DownloadOptions::default())
+            .unwrap()
+            .into_spec(staged_agent, true);
+
+        let recorded = Mutex::new(Vec::new());
+        let exec = run_installer_with_java(
+            dir.path(),
+            &draft.launch,
+            &conf,
+            "java",
+            &staging,
+            &[],
+            Some(&spec),
+            1,
+            None,
+            &|event| recorded.lock().unwrap().push(event),
+        )
+        .unwrap();
+
+        assert!(exec.status.success());
+        assert_eq!(exec.stderr_tail, "Real java failure");
+        assert_eq!(exec.stdout_tail, "Building Processors\nTask: PATCH");
+        assert!(
+            fs::read_to_string(&exec.stderr_log)
+                .unwrap()
+                .contains("[mcloader-injector:event]"),
+            "raw stderr log file should retain all lines for diagnostics"
+        );
+
+        let events = recorded.into_inner().unwrap();
+        assert!(events.contains(&InstallEvent::StdoutLine("Building Processors".into())));
+        assert!(events.contains(&InstallEvent::StdoutLine("Task: PATCH".into())));
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, InstallEvent::StdoutLine(line) if line.contains("[mcloader-injector:event]"))),
+            "redirected structured events on stdout must not leak as plain stdout lines"
+        );
+        assert!(events.contains(&InstallEvent::Injector(InjectorEvent::Download {
+            source: "official".into(),
+            url: "https://libraries.minecraft.net/from-stdout.jar".into(),
+            target: "https://libraries.minecraft.net/from-stdout.jar".into(),
+        })));
+        assert!(events.contains(&InstallEvent::Injector(InjectorEvent::Download {
+            source: "official".into(),
+            url: "https://libraries.minecraft.net/from-stderr.jar".into(),
+            target: "https://libraries.minecraft.net/from-stderr.jar".into(),
+        })));
     }
 }

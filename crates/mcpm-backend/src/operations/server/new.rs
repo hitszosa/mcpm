@@ -13,7 +13,7 @@ use mcpm_exec::{
     operation::{Operation, StreamSender, StreamingOutput},
 };
 use mcpm_lib::{
-    download::{self, DownloadConfig, Downloader, loader::LoaderFamily, mojang, sources},
+    download::{self, DownloadConfig, Downloader, mojang, sources},
     local::{
         codec::Codec,
         mc::server::{
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     info::{ServerInfo, StartCommand},
     init::git,
-    loader::{self, AddLoaderEvent, AddLoaderStage, LoaderRequest, PreparedLoader},
+    loader::{self, AddLoaderEvent, AddLoaderStage, InstallerActivity, LoaderRequest, PreparedLoader},
 };
 use crate::workspace::initialize::{self, LocalConfiguration, LocalInitialization};
 
@@ -102,7 +102,7 @@ impl Operation for New {
                                 release.id(),
                                 &request,
                                 &sender,
-                                map_loader_event(request.family),
+                                map_loader_event,
                             )
                             .await?,
                         ),
@@ -166,7 +166,7 @@ impl Operation for New {
                             prepared_plan,
                             backend_config.clone(),
                             &sender,
-                            map_loader_event(prepared_loader.family),
+                            map_loader_event,
                         )
                         .await
                         {
@@ -256,6 +256,7 @@ pub enum NewEvent {
         message: String,
         bytes: Option<(u64, Option<u64>)>,
     },
+    InstallerActivity(InstallerActivity),
     Notice(String),
     Publishing {
         message: String,
@@ -300,8 +301,8 @@ impl std::fmt::Debug for RconStatus {
     }
 }
 
-fn map_loader_event(family: LoaderFamily) -> impl Fn(AddLoaderEvent) -> Option<NewEvent> + Clone {
-    move |event| match event {
+fn map_loader_event(event: AddLoaderEvent) -> Option<NewEvent> {
+    match event {
         AddLoaderEvent::Stage {
             stage: AddLoaderStage::Publish,
             message,
@@ -318,10 +319,8 @@ fn map_loader_event(family: LoaderFamily) -> impl Fn(AddLoaderEvent) -> Option<N
             message,
             bytes: Some((received, total)),
         }),
-        AddLoaderEvent::InstallerAttempt { source, attempt } => Some(NewEvent::Progress {
-            message: format!("Running {family} installer (attempt {attempt} · {source})..."),
-            bytes: None,
-        }),
+        AddLoaderEvent::InstallerStarted { .. } => None,
+        AddLoaderEvent::InstallerActivity(activity) => Some(NewEvent::InstallerActivity(activity)),
         AddLoaderEvent::Notice(notice) => Some(NewEvent::Notice(notice)),
         AddLoaderEvent::Completed(_) => None,
     }
