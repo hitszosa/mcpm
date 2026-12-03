@@ -1,8 +1,27 @@
 //! Safe source-selection arguments forwarded intact to Host operations.
 
 use anyhow::{Result, ensure};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use mcpm_backend::operations::mods::source::Configuration;
+use mcpm_lib::source::ReleaseType;
+
+/// Shared release-channel CLI option for remote file listing and downloads.
+#[derive(Clone, Copy, ValueEnum, Debug)]
+pub(super) enum Channel {
+    Release,
+    Beta,
+    Alpha,
+}
+
+impl From<Channel> for ReleaseType {
+    fn from(value: Channel) -> Self {
+        match value {
+            Channel::Release => Self::Release,
+            Channel::Beta => Self::Beta,
+            Channel::Alpha => Self::Alpha,
+        }
+    }
+}
 
 #[derive(Args)]
 pub(in crate::commands) struct SourcesArgs {

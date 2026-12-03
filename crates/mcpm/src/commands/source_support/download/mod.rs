@@ -1,0 +1,476 @@
+//! Shared remote Mod download arguments, streaming execution, disambiguation, and presentation.
+
+use std::{collections::HashSet, io, path::PathBuf};
+
+use anyhow::{Context, Result, anyhow, ensure};
+use clap::Args;
+use mcpm_backend::operations::mods::source::{
+    Configuration,
+    download::{Download, DownloadItem, DownloadSpec, Event, FileSelector, Input, Target},
+    server::Context as ServerContext,
+};
+use mcpm_exec::service::Executor;
+use mcpm_lib::source::{FileQuery, validate_safe_filename};
+
+use super::{Channel, SourcesArgs};
+use crate::{
+    commands::{execution::Runtime, stdin},
+    display::style::text,
+    progress::Progress,
+    ssh::SshArgs,
+    terminal,
+};
+
+mod output;
+mod selector;
+
+/// Arguments shared by `mods source download` and `mods install`.
+#[derive(Args, Debug)]
+pub(in crate::commands) struct CommonArgs {
+    /// Targets as [source:]project[@version | @file:file_id]; redirected stdin appends one per line.
+    #[arg(
+        value_name = "[SOURCE:]PROJECT[@VERSION|@file:FILE_ID]",
+        num_args = 0..
+    )]
+    projects: Vec<DownloadSpec>,
+    #[command(flatten)]
+    sources: SourcesArgs,
+    /// Exact author-declared mod version to match (single target only; conflicts with --file-id).
+    #[arg(long, value_name = "VERSION", conflicts_with = "file_id")]
+    mod_version: Option<String>,
+    /// Exact platform file ID to download (single target only; conflicts with --mod-version).
+    #[arg(long, value_name = "FILE_ID", conflicts_with = "mod_version")]
+    file_id: Option<String>,
+    /// Filter files by release channel when no explicit file ID is specified.
+    #[arg(long, value_enum)]
+    release_type: Option<Channel>,
+    /// Replace existing destination files after verifying the downloaded bytes.
+    #[arg(short = 'f', long)]
+    force: bool,
+    /// Print TSV column names before the first result in Raw mode; ignored in Console.
+    #[arg(long)]
+    headers: bool,
+}
+
+struct PreparedCommon {
+    items: Vec<DownloadSpec>,
+    sources: Vec<Configuration>,
+    release_type: Option<Channel>,
+    force: bool,
+    headers: bool,
+}
+
+impl CommonArgs {
+    /// Validates local CLI arguments and redirected stdin before opening any SSH executor.
+    fn prepare(mut self) -> Result<PreparedCommon> {
+        for line in stdin::lines()? {
+            let trimmed = line.trim();
+            let spec: DownloadSpec = trimmed
+                .parse()
+                .with_context(|| format!("invalid target from stdin {trimmed:?}"))?;
+            self.projects.push(spec);
+        }
+        ensure!(
+            !self.projects.is_empty(),
+            "provide project IDs or slugs as arguments or one per stdin line"
+        );
+        match (self.mod_version, self.file_id) {
+            (Some(version), None) => {
+                ensure!(
+                    self.projects.len() == 1,
+                    "--mod-version requires exactly one target"
+                );
+                let item = &mut self.projects[0];
+                ensure!(
+                    item.selector == FileSelector::Latest,
+                    "cannot combine --mod-version with an inline @ selector in {:?}",
+                    item.raw
+                );
+                item.selector = FileSelector::Version(version);
+                item.validate()?;
+            }
+            (None, Some(file_id)) => {
+                ensure!(
+                    self.projects.len() == 1,
+                    "--file-id requires exactly one target"
+                );
+                let item = &mut self.projects[0];
+                ensure!(
+                    item.selector == FileSelector::Latest,
+                    "cannot combine --file-id with an inline @ selector in {:?}",
+                    item.raw
+                );
+                item.selector = FileSelector::FileId(file_id);
+                item.validate()?;
+            }
+            (None, None) => {}
+            (Some(_), Some(_)) => unreachable!("clap conflicts --mod-version with --file-id"),
+        }
+        let sources = self.sources.selected()?;
+        Ok(PreparedCommon {
+            items: self.projects,
+            sources,
+            release_type: self.release_type,
+            force: self.force,
+            headers: self.headers,
+        })
+    }
+}
+
+/// File or directory download options shared by standalone and server `mods source download`.
+#[derive(Args, Debug)]
+#[command(
+    after_help = format!("Modes: Console and Raw (--raw or redirected stdout); Remote supported through --ssh.\n\nEach target accepts [<source>:]<project>[@<version> | @file:<file_id>], where <project> is a platform Project ID or exact slug. Redirected stdin appends one target per line.\nBy default the newest compatible file is downloaded. Specify @<version> (or --mod-version) for exact author-declared version matching, or @file:<file_id> (or --file-id) to pin an exact publication.\nWhen an exact mod version matches multiple files, Console prompts to select one and Raw lists the candidates and fails.\nUse -o/--output to save a single target to an explicit file path, or -O/--output-dir to download into a directory (defaults to .).\nWithout --source/--sources, configured default sources are tried in order; explicit <source>: targets must belong to the selected sources.\nFiles are verified against upstream size and SHA-1/SHA-512 checksums on the execution host before publication.\n\nExamples:\n  {tools} mods source download sodium --game-version 1.21.1 --loader fabric -O ./downloads\n  {tools} mods source download sodium@mc1.21.1-0.6.0-fabric --game-version 1.21.1 --loader fabric -o ./sodium.jar\n  {tools} mods source download curseforge:238222@file:5846710 -O ./downloads\n  printf '%s\\n' sodium lithium | {tools} mods source download --game-version 1.21.1 --loader fabric -O ./downloads", tools = crate::program::roots().tools)
+)]
+pub(in crate::commands) struct DownloadArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+    /// Destination file path on the execution host (requires exactly one target).
+    #[arg(short = 'o', long, value_name = "FILE", conflicts_with = "output_dir")]
+    output: Option<PathBuf>,
+    /// Destination directory on the execution host; defaults to . when neither -o nor -O is set.
+    #[arg(short = 'O', long, value_name = "DIR", conflicts_with = "output")]
+    output_dir: Option<PathBuf>,
+    /// Filter files by Minecraft version when no explicit file ID is specified.
+    #[arg(long)]
+    game_version: Option<String>,
+    /// Match any loader, e.g. forge,fabric; repeat or separate with commas.
+    #[arg(long, visible_alias = "loaders", value_delimiter = ',')]
+    loader: Vec<String>,
+}
+
+enum OutputChoice {
+    File(PathBuf),
+    Directory(PathBuf),
+}
+
+impl OutputChoice {
+    fn into_target(self, server: Option<ServerContext>) -> Target {
+        match self {
+            Self::File(output_file) => Target::File {
+                output_file,
+                server,
+            },
+            Self::Directory(output_dir) => Target::Directory { output_dir, server },
+        }
+    }
+}
+
+impl DownloadArgs {
+    fn prepare(self) -> Result<(PreparedCommon, OutputChoice, FileQuery)> {
+        let common = self.common.prepare()?;
+        let output = match (self.output, self.output_dir) {
+            (Some(file), None) => {
+                ensure!(
+                    common.items.len() == 1,
+                    "-o/--output requires exactly one target"
+                );
+                OutputChoice::File(file)
+            }
+            (None, Some(dir)) => OutputChoice::Directory(dir),
+            (None, None) => OutputChoice::Directory(PathBuf::from(".")),
+            (Some(_), Some(_)) => unreachable!("clap conflicts -o with -O"),
+        };
+        let query = FileQuery {
+            version: None,
+            game_versions: self.game_version.into_iter().collect(),
+            loaders: self
+                .loader
+                .into_iter()
+                .map(|loader| loader.to_ascii_lowercase())
+                .collect(),
+            release_type: common.release_type.map(Into::into),
+            offset: 0,
+            limit: 1,
+        };
+        Ok((common, output, query))
+    }
+}
+
+/// Standalone `mcpm-tools mods source download`.
+pub(in crate::commands) fn run(args: DownloadArgs, ssh: SshArgs) -> Result<()> {
+    ssh.validate()?;
+    let (common, output, query) = args.prepare()?;
+    let runtime = Runtime::new()?;
+    runtime.block_on(async move {
+        let (executor, _, _) = ssh.create_executor(None).await?;
+        run_at(
+            common,
+            query,
+            output.into_target(None),
+            &executor,
+            "Downloaded",
+            "download",
+        )
+        .await
+    })
+}
+
+/// Server-scoped `mcpm mods source download`.
+pub(in crate::commands) fn run_server_download(
+    args: DownloadArgs,
+    server: PathBuf,
+    make_context: impl FnOnce(PathBuf) -> ServerContext,
+    ssh: SshArgs,
+) -> Result<()> {
+    ssh.validate()?;
+    let (common, output, query) = args.prepare()?;
+    let runtime = Runtime::new()?;
+    runtime.block_on(async move {
+        let (executor, path, _) = ssh.create_executor(Some(server)).await?;
+        let path = path.context("server mods source download requires a server path")?;
+        run_at(
+            common,
+            query,
+            output.into_target(Some(make_context(path))),
+            &executor,
+            "Downloaded",
+            "download",
+        )
+        .await
+    })
+}
+
+/// Server-scoped `mcpm mods install`, reusing `mod.source.download` with `Target::ServerMods`.
+pub(in crate::commands) fn run_server_install(
+    common: CommonArgs,
+    game_version: Option<String>,
+    filename: Option<String>,
+    server: PathBuf,
+    all_versions: bool,
+    ssh: SshArgs,
+) -> Result<()> {
+    ssh.validate()?;
+    let common = common.prepare()?;
+    if let Some(name) = &filename {
+        ensure!(common.items.len() == 1, "--name requires exactly one target");
+        validate_safe_filename(name)?;
+    }
+    let query = FileQuery {
+        version: None,
+        game_versions: game_version.into_iter().collect(),
+        loaders: Vec::new(),
+        release_type: common.release_type.map(Into::into),
+        offset: 0,
+        limit: 1,
+    };
+    let runtime = Runtime::new()?;
+    runtime.block_on(async move {
+        let (executor, path, _) = ssh.create_executor(Some(server)).await?;
+        let path = path.context("server mods install requires a server path")?;
+        run_at(
+            common,
+            query,
+            Target::ServerMods {
+                server: path,
+                default_version: !all_versions,
+                filename,
+            },
+            &executor,
+            "Installed",
+            "install",
+        )
+        .await
+    })
+}
+
+struct PassSummary {
+    succeeded: usize,
+    failed: usize,
+    ambiguous: Vec<selector::AmbiguousMatch>,
+    downloaded_filenames: HashSet<String>,
+}
+
+async fn run_at(
+    common: PreparedCommon,
+    query: FileQuery,
+    target: Target,
+    executor: &Executor,
+    verb_past: &str,
+    verb_noun: &str,
+) -> Result<()> {
+    let mut presenter = output::Presentation::new(io::stdout(), common.headers);
+    let first = run_pass(
+        executor,
+        Input {
+            sources: common.sources,
+            items: common.items.into_iter().map(DownloadItem::Spec).collect(),
+            query: query.clone(),
+            target: target.clone(),
+            overwrite: common.force,
+        },
+        &mut presenter,
+    )
+    .await?;
+
+    let mut succeeded = first.succeeded;
+    let mut failed = first.failed;
+    let mut downloaded_filenames = first.downloaded_filenames;
+
+    if !first.ambiguous.is_empty() {
+        if !terminal::stdout_is_tty() {
+            for item in &first.ambiguous {
+                crate::diagnostics::error(&selector::ambiguous_error(item));
+                failed += 1;
+            }
+        } else {
+            let directory_mode = matches!(
+                &target,
+                Target::Directory { .. } | Target::ServerMods { filename: None, .. }
+            );
+            let mut chosen_items = Vec::new();
+            for item in first.ambiguous {
+                match selector::select(&item)? {
+                    Some(index) => {
+                        let chosen = item.candidates.into_iter().nth(index).unwrap();
+                        if directory_mode && downloaded_filenames.contains(&chosen.filename) {
+                            crate::diagnostics::error(&anyhow!(
+                                "duplicate destination filename {:?} within the same download batch for {:?}",
+                                chosen.filename,
+                                item.input
+                            ));
+                            failed += 1;
+                            continue;
+                        }
+                        if directory_mode {
+                            downloaded_filenames.insert(chosen.filename.clone());
+                        }
+                        chosen_items.push(DownloadItem::Resolved {
+                            input: item.input,
+                            project_name: item.project_name,
+                            file: Box::new(chosen),
+                        });
+                    }
+                    None => {
+                        crate::diagnostics::error(&anyhow!(
+                            "selection cancelled for {:?}",
+                            item.input
+                        ));
+                        failed += 1;
+                    }
+                }
+            }
+            if !chosen_items.is_empty() {
+                let second = run_pass(
+                    executor,
+                    Input {
+                        sources: Vec::new(),
+                        items: chosen_items,
+                        query,
+                        target,
+                        overwrite: common.force,
+                    },
+                    &mut presenter,
+                )
+                .await?;
+                succeeded += second.succeeded;
+                failed += second.failed;
+            }
+        }
+    }
+
+    presenter.finish(verb_past, succeeded, failed)?;
+    ensure!(failed == 0, "{failed} mod {verb_noun}(s) failed");
+    Ok(())
+}
+
+async fn run_pass(
+    executor: &Executor,
+    input: Input,
+    presenter: &mut output::Presentation<io::Stdout>,
+) -> Result<PassSummary> {
+    let total = input.items.len();
+    let mut stream = executor.call::<Download>(input).await?;
+    let progress = Progress::new("Preparing mod download...", "Downloading mods");
+    let mut item_total = total;
+    let mut ambiguous = Vec::new();
+    let mut downloaded_filenames = HashSet::new();
+    let mut completion = None;
+
+    while let Some(event) = stream.next().await {
+        match event? {
+            Event::Prepared { total, .. } => {
+                item_total = total;
+            }
+            Event::Resolving {
+                index,
+                input,
+                source,
+            } => {
+                progress.phase(&format!(
+                    "[{}/{}] Resolving {} on {}...",
+                    index + 1,
+                    item_total,
+                    text(&input),
+                    source
+                ));
+            }
+            Event::TransferStarted {
+                index,
+                source,
+                filename,
+                total,
+            } => {
+                progress.start_bytes(&format!(
+                    "[{}/{}] {} ({})",
+                    index + 1,
+                    item_total,
+                    text(&filename),
+                    source
+                ));
+                progress.bytes(0, total);
+            }
+            Event::TransferProgress {
+                received, total, ..
+            } => {
+                progress.bytes(received, total);
+            }
+            Event::Verifying { index, filename } => {
+                progress.phase(&format!(
+                    "[{}/{}] Verifying {}...",
+                    index + 1,
+                    item_total,
+                    text(&filename)
+                ));
+            }
+            Event::ItemCompleted { record, .. } => {
+                downloaded_filenames.insert(record.filename.clone());
+                progress.suspend(|| presenter.record(&record))?;
+            }
+            Event::Ambiguous {
+                input,
+                source,
+                project_name,
+                version,
+                candidates,
+                ..
+            } => {
+                ambiguous.push(selector::AmbiguousMatch {
+                    input,
+                    source,
+                    project_name,
+                    version,
+                    candidates,
+                });
+            }
+            Event::ItemFailed { error, .. } => {
+                progress.report(error.as_inner());
+            }
+            Event::Done {
+                succeeded, failed, ..
+            } => {
+                completion = Some((succeeded, failed));
+            }
+        }
+    }
+    drop(progress);
+
+    let (succeeded, failed) =
+        completion.context("mod download stream ended without a completion summary")?;
+    Ok(PassSummary {
+        succeeded,
+        failed,
+        ambiguous,
+        downloaded_filenames,
+    })
+}

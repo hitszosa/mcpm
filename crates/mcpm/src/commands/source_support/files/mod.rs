@@ -3,11 +3,13 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use anyhow::{Context, Result, ensure};
-use clap::{Args, ValueEnum};
+use clap::Args;
 use mcpm_backend::operations::mods::source::{
     Configuration, files::Project, server::Context as ServerContext,
 };
-use mcpm_lib::source::{FilePage, FileQuery, ProjectFile, ReleaseType};
+use mcpm_lib::source::{FilePage, FileQuery, ProjectFile};
+
+use super::Channel;
 
 mod columns;
 mod output;
@@ -107,6 +109,7 @@ pub(in crate::commands) fn run_at(
     let mut selected_file = None;
     let mut output = io::stdout().lock();
     let query = FileQuery {
+        version: None,
         game_versions: args.game_version.into_iter().collect(),
         loaders: args.loader,
         release_type: args.release_type.map(Into::into),
@@ -176,21 +179,4 @@ fn other_files<'a>(
     page.files.iter().enumerate().filter(move |(_, file)| {
         selected.is_none_or(|selected| file.reference != selected.reference)
     })
-}
-
-#[derive(Clone, Copy, ValueEnum, Debug)]
-enum Channel {
-    Release,
-    Beta,
-    Alpha,
-}
-
-impl From<Channel> for ReleaseType {
-    fn from(value: Channel) -> Self {
-        match value {
-            Channel::Release => Self::Release,
-            Channel::Beta => Self::Beta,
-            Channel::Alpha => Self::Alpha,
-        }
-    }
 }

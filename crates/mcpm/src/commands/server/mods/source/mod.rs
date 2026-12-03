@@ -6,6 +6,7 @@ use crate::ssh::SshArgs;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
+mod download;
 mod files;
 mod identify;
 mod search;
@@ -23,6 +24,8 @@ enum SourceCommand {
     /// Browse compatible files by remote project ID or exact slug.
     #[command(visible_alias = "file")]
     Files(files::ServerFilesArgs),
+    /// Download compatible mod files using server version and loader defaults.
+    Download(download::ServerDownloadArgs),
     /// Identify selected server mods on a remote source.
     Identify(identify::IdentifyArgs),
 }
@@ -32,6 +35,7 @@ pub(super) fn run(args: SourceArgs, ssh: SshArgs) -> Result<()> {
     match args.command {
         SourceCommand::Search(args) => search::run(args, ssh),
         SourceCommand::Files(args) => files::run(args, ssh),
+        SourceCommand::Download(args) => download::run(args, ssh),
         SourceCommand::Identify(args) => identify::run(args, ssh),
     }
 }
