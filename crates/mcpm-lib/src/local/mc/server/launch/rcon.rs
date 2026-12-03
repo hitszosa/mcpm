@@ -1,7 +1,7 @@
 //! RCON configuration selection and bounded exchanges; properties grammar has one shared codec.
 
 use super::super::{DEFAULT_RCON_TIMEOUT, properties};
-use super::{LaunchPlan, network::TcpListeners};
+use super::{LaunchPlan, ProcessTree, network::TcpListeners};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::BytesMut;
 use mcpm_exec::error::CombinedError;
@@ -65,15 +65,15 @@ pub struct Connection {
     deadline: Duration,
 }
 impl Connection {
-    /// Refuse configured ports belonging to another process, even if credentials happen to match.
-    pub async fn connect_owned(settings: &Settings, java_pid: u32) -> Result<Self> {
-        Self::connect_owned_with_timeout(settings, java_pid, DEADLINE).await
+    /// Refuse configured ports belonging to another process tree, even if credentials happen to match.
+    pub async fn connect_owned(settings: &Settings, process: &ProcessTree) -> Result<Self> {
+        Self::connect_owned_with_timeout(settings, process, DEADLINE).await
     }
 
     /// Connects with an explicit timeout for handshake and subsequent RCON commands.
     pub async fn connect_owned_with_timeout(
         settings: &Settings,
-        java_pid: u32,
+        process: &ProcessTree,
         deadline: Duration,
     ) -> Result<Self> {
         timeout(deadline, async {
@@ -83,7 +83,8 @@ impl Connection {
             let mut failures = Vec::new();
             for address in addresses {
                 let attempt = async {
-                    tokio::task::spawn_blocking(move || verify_owner(address, java_pid)).await??;
+                    let before = process.clone();
+                    tokio::task::spawn_blocking(move || verify_owner(address, &before)).await??;
                     let stream = TcpStream::connect(address)
                         .await
                         .context("RCON connect failed")?;
@@ -105,7 +106,8 @@ impl Connection {
                         reset_budget,
                         deadline,
                     };
-                    tokio::task::spawn_blocking(move || verify_owner(address, java_pid)).await??;
+                    let after = process.clone();
+                    tokio::task::spawn_blocking(move || verify_owner(address, &after)).await??;
                     Ok::<_, anyhow::Error>(connection)
                 }
                 .await;
@@ -155,10 +157,13 @@ impl Connection {
             .context("RCON command exchange failed")
     }
 }
-fn verify_owner(address: SocketAddr, java_pid: u32) -> Result<()> {
-    TcpListeners::read()
-        .context("cannot establish RCON listener ownership")?
-        .verify_owner(address, java_pid)
+fn verify_owner(address: SocketAddr, process: &ProcessTree) -> Result<()> {
+    let listeners = TcpListeners::read().context("cannot establish RCON listener ownership")?;
+    let ownership = process
+        .snapshot()
+        .context("cannot establish RCON listener ownership")?;
+    listeners
+        .verify_owner(address, |pid| ownership.contains(pid))
         .context("cannot establish RCON listener ownership")
 }
 

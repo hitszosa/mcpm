@@ -75,7 +75,7 @@ impl Runtime {
                 else {
                     return;
                 };
-                let Some(pid) = self.shared.lock().unwrap().machine.probe(generation) else {
+                let Some(process) = self.shared.lock().unwrap().machine.probe(generation) else {
                     return;
                 };
                 if let Some(connection) = &active.connection {
@@ -85,9 +85,12 @@ impl Runtime {
                     }
                 } else if !active.ever_connected
                     && let Some(settings) = &active.rcon_settings
-                    && let Ok(connection) =
-                        rcon::Connection::connect_owned_with_timeout(settings, pid, self.rcon_timeout)
-                            .await
+                    && let Ok(connection) = rcon::Connection::connect_owned_with_timeout(
+                        settings,
+                        &process,
+                        self.rcon_timeout,
+                    )
+                    .await
                 {
                     let mut shared = self.shared.lock().unwrap();
                     if shared.machine.probe(generation).is_some() {
@@ -157,8 +160,11 @@ impl Runtime {
         let command = input.text.trim();
         let is_stop = command.strip_prefix('/').unwrap_or(command) == "stop";
         let action = self.transition(|machine| machine.command(is_stop && !input.require_rcon));
-        let (generation, pid) = match action {
-            CommandAction::Dispatch { generation, pid } => (generation, pid),
+        let (generation, process) = match action {
+            CommandAction::Dispatch {
+                generation,
+                process,
+            } => (generation, process),
             CommandAction::Cancelled(channel) => {
                 let result = CommandResult {
                     status: CommandStatus::Accepted,
@@ -233,8 +239,12 @@ impl Runtime {
             Some(connection) => Some(Ok(connection)),
             None => match &active.rcon_settings {
                 Some(settings) => Some(
-                    rcon::Connection::connect_owned_with_timeout(settings, pid, self.rcon_timeout)
-                        .await,
+                    rcon::Connection::connect_owned_with_timeout(
+                        settings,
+                        &process,
+                        self.rcon_timeout,
+                    )
+                    .await,
                 ),
                 None => None,
             },

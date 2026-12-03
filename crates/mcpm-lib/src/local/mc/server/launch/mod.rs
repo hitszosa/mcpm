@@ -18,7 +18,7 @@ pub use plan::{
 mod progress;
 pub use progress::{Event, Stage};
 mod process;
-pub use process::{JavaProcess, LaunchExit};
+pub use process::{JavaProcess, LaunchExit, ProcessOwnership, ProcessTree};
 pub mod network;
 pub mod rcon;
 
