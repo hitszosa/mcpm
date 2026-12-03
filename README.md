@@ -2,6 +2,32 @@
 
 [简体中文](README-zh.md)
 
+This project is a CLI/TUI tool aimed at providing the following capabilities:
+
+- ✅ Basic Minecraft Server operations and management
+  - ✅ Minecraft Server daemon with status monitoring and lifecycle management
+  - ✅ Highly configurable auto-restart policies
+  - ✅ Console frontend that can attach/detach at any time
+  - ✅ Dynamic command suggestions in the console frontend
+  - ✅ RCON-based command execution
+  - ✅ One-off temporary argument overrides
+- ⬜ Rapid Minecraft Server creation and configuration
+  - ✅ Configure Minecraft Server settings with structured configuration files (`conf.toml` & `launch.toml`)
+  - ✅ One-click configuration and automatic installation of [authlib-injector](https://github.com/yushijinhun/authlib-injector)
+  - ✅ One-click creation of a Minecraft server for a specified version with modloaders such as NeoForge
+  - ✅ One-click modloader installation on an existing vanilla server
+  - ⬜ Automated management for plugin servers such as Paper
+  - ⬜ Automated Velocity-based server network management panel
+- ⬜ Mod management
+  - ✅ Quickly inspect mod metadata for a server or any directory
+  - ✅ Dependency analysis, mod dependency graph construction, and static conflict checking
+  - ✅ Reverse lookup of CurseForge / Modrinth projects from local mods
+    - ⬜ Automated batch mod updates from CurseForge / Modrinth with conflict checking
+  - ✅ Version management, backup, and replacement for the mods directory
+  - ⬜ Automated mod downloading and installation
+  - ⬜ One-click installation of server packs from CurseForge / Modrinth modpacks
+  - ⬜ Automatic mod synchronization between server and client, including automated setup of a web service for auto-updating modpacks
+
 This project is still in early development.
 
 [Command reference](crates/mcpm/docs/README.md) · [Legacy developer guide — not yet migrated](crates/mcpm/docs/legacy/dev/README.md) · [Backend operations](crates/mcpm-backend/docs/README.md)

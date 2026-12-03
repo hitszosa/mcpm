@@ -2,6 +2,32 @@
 
 [English](README.md)
 
+该项目是一个命令行/TUI 工具，旨在提供以下能力：
+
+- ✅ Minecraft Server 的基本运维管理
+  - ✅ 支持状态监测和生命周期管理的 Minecraft Server 守护进程
+  - ✅ 高度可配置化的自动重启策略
+  - ✅ 可以随时 attach/detach 的控制台前端
+  - ✅ 控制台前端动态命令提示
+  - ✅ 基于 RCON 的命令执行
+  - ✅ 一次性临时参数覆盖
+- ⬜ Minecraft Server 的快速创建与配置
+  - ✅ 使用结构化配置文件（`conf.toml` & `launch.toml`）配置 Minecraft Server 参数
+  - ✅ 一键配置、自动安装 [authlib-injector](https://github.com/yushijinhun/authlib-injector)
+  - ✅ 一键创建指定版本的 Minecraft 服务器并安装 NeoForge 等 modloader
+  - ✅ 在已有原版服务器上一键安装 modloader
+  - ⬜ 支持 Paper 等插件端的自动管理
+  - ⬜ 支持基于 Velocity 的自动群组服管理面板
+- ⬜ mods 管理
+  - ✅ 快速浏览服务器或任意目录内的 mods 信息
+  - ✅ 依赖分析，构建 mods 依赖图，静态检查 mods 冲突
+  - ✅ 根据本地 mods 倒查 CurseForge / Modrinth 项目
+    - ⬜ 从 CurseForge / Modrinth 自动批量化更新 mods 并检查冲突
+  - ✅ mods 目录版本管理，备份替换
+  - ⬜ mods 自动下载和安装
+  - ⬜ 一键安装 CurseForge / Modrinth 整合包提供的 server pack
+  - ⬜ 在服务端/客户端之间自动同步 mods，并支持自动配置自动更新整合包的 Web 服务
+
 该项目仍在早期开发中。
 
 [命令手册](crates/mcpm/docs-zh/README.md) · [尚未迁移的开发手册](crates/mcpm/docs-zh/legacy/dev/README.md) · [Backend operation 文档](crates/mcpm-backend/docs-zh/README.md)
