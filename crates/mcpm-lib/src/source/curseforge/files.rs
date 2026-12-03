@@ -29,6 +29,12 @@ impl CurseForgeSource {
         query: &FileQuery,
     ) -> Result<FilePage> {
         let id = self.file_project_id(project)?;
+        if let Some(version) = &query.version {
+            return Err(UnsupportedVersionQueryError {
+                version: version.clone(),
+            }
+            .into());
+        }
         ensure!(query.limit > 0, "file limit must be positive");
         // The files endpoint returns newest publications first. Use native
         // pagination unless channel or version/loader alternatives need a matching offset.
@@ -237,5 +243,50 @@ fn release_type(value: u32) -> ReleaseType {
             tracing::debug!(release_type = other, "Unknown CurseForge release type");
             ReleaseType::Unknown
         }
+    }
+}
+
+/// CurseForge file listings do not expose a structured mod version field.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "CurseForge does not support querying mod files by mod version ({version:?}); specify a file ID instead"
+)]
+pub struct UnsupportedVersionQueryError {
+    pub version: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::{Source, SourceId};
+
+    #[tokio::test]
+    async fn curseforge_list_files_rejects_mod_version_filter_without_network() {
+        let source = CurseForgeSource::with_endpoint(
+            SourceId("curseforge".into()),
+            reqwest::Client::new(),
+            "https://example.invalid/v1/".parse().unwrap(),
+            None,
+        )
+        .unwrap();
+        let err = source
+            .list_files(
+                &ProjectRef {
+                    source: SourceId("curseforge".into()),
+                    id: ProjectId("238222".into()),
+                },
+                &FileQuery {
+                    version: Some("1.0.0".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<UnsupportedVersionQueryError>(),
+            Some(&UnsupportedVersionQueryError {
+                version: "1.0.0".into()
+            })
+        );
     }
 }

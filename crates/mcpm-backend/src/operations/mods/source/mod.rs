@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use configuration::Kind;
 use mcpm_lib::source::{Source, SourceId, curseforge::CurseForgeSource, modrinth::ModrinthSource};
 
+pub mod download;
 pub mod files;
 pub mod identify;
 pub mod search;

@@ -60,6 +60,14 @@ pub struct ProjectRef {
     pub id: ProjectId,
 }
 
+/// Project identity resolved from an ID or slug, carrying the display name when the
+/// resolution request already returned it without forcing extra metadata requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedProject {
+    pub reference: ProjectRef,
+    pub name: Option<String>,
+}
+
 /// An opaque, case-sensitive project identifier in a source's namespace.
 ///
 /// Sources normalize their native identifiers into strings. This is a platform

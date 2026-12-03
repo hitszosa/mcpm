@@ -67,6 +67,11 @@ impl Configuration {
         })
     }
 
+    /// Whether `id` is a recognized built-in source identity accepted in target prefixes.
+    pub(super) fn is_known_source_id(id: &str) -> bool {
+        matches!(id, "modrinth" | "curseforge")
+    }
+
     /// The single interpretation boundary shared by metadata and client creation.
     pub(super) fn kind(&self) -> Option<Kind<'_>> {
         match self.0.expose() {

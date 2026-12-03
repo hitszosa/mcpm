@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    FileMatch, FilePage, FileQuery, FileRef, FileSummary, Project, ProjectFile, ProjectRef,
-    SearchPage, SearchQuery, SummaryRequirements,
+    FileMatch, FilePage, FileQuery, FileRef, FileSummary, Project, ProjectFile, ProjectInfo,
+    ProjectRef, ResolvedProject, SearchPage, SearchQuery, SummaryRequirements,
 };
 
 /// A remote mod source with its own identifiers.
@@ -49,8 +49,22 @@ pub trait Source: Send + Sync {
     /// `self.id()`. A missing project is an implementation-specific error.
     async fn get_project(&self, project: &ProjectRef) -> Result<Project>;
 
+    /// Fetches lightweight project summary metadata without requiring full body descriptions.
+    async fn get_project_info(&self, project: &ProjectRef) -> Result<ProjectInfo> {
+        Ok(self.get_project(project).await?.info)
+    }
+
     /// Resolves a source-native project ID or exact slug to a canonical reference.
     async fn resolve_project(&self, id_or_slug: &str) -> Result<ProjectRef>;
+
+    /// Resolves a source-native project ID or exact slug, preserving the display name if
+    /// already returned by the provider during resolution.
+    async fn resolve_project_summary(&self, id_or_slug: &str) -> Result<ResolvedProject> {
+        Ok(ResolvedProject {
+            reference: self.resolve_project(id_or_slug).await?,
+            name: None,
+        })
+    }
 
     /// Lists installable files in descending publication time, filtering before
     /// pagination. The project must belong to this source. Unsupported filters

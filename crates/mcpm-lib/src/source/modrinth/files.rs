@@ -41,6 +41,9 @@ impl ModrinthSource {
     ) -> Result<FilePage> {
         self.check_project(project)?;
         ensure!(query.limit > 0, "file limit must be positive");
+        if let Some(version) = &query.version {
+            ensure!(!version.is_empty(), "Modrinth version filter cannot be empty");
+        }
         ensure!(
             query.loaders.iter().all(|loader| !loader.trim().is_empty()),
             "Modrinth loader filter cannot be empty"
@@ -61,11 +64,15 @@ impl ModrinthSource {
                 "Modrinth version belongs to a different project"
             );
             let kind = release_type(&version.version_type);
-            if (!query.game_versions.is_empty()
-                && !query
-                    .game_versions
-                    .iter()
-                    .any(|v| version.game_versions.contains(v)))
+            if query
+                .version
+                .as_deref()
+                .is_some_and(|target| version.version_number != target)
+                || (!query.game_versions.is_empty()
+                    && !query
+                        .game_versions
+                        .iter()
+                        .any(|v| version.game_versions.contains(v)))
                 || (!query.loaders.is_empty()
                     && !query
                         .loaders

@@ -8,8 +8,8 @@ use reqwest::{Client, header::USER_AGENT};
 use url::Url;
 
 use super::{
-    Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, SearchPage,
-    SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
+    Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, ResolvedProject,
+    SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
     config::DEFAULT_MODRINTH_PROJECT_URL,
 };
 use crate::config::DEFAULT_USER_AGENT;
@@ -214,6 +214,10 @@ impl Source for ModrinthSource {
     }
 
     async fn resolve_project(&self, id_or_slug: &str) -> Result<ProjectRef> {
+        Ok(self.resolve_project_summary(id_or_slug).await?.reference)
+    }
+
+    async fn resolve_project_summary(&self, id_or_slug: &str) -> Result<ResolvedProject> {
         check_path_segment(id_or_slug, "Modrinth project ID or slug")?;
         let response: api::Project = self
             .request_segments(&["project", id_or_slug])?
@@ -232,9 +236,12 @@ impl Source for ModrinthSource {
             response.project_type == "mod",
             "Modrinth project is not a mod"
         );
-        Ok(ProjectRef {
-            source: self.id.clone(),
-            id: ProjectId(response.id),
+        Ok(ResolvedProject {
+            reference: ProjectRef {
+                source: self.id.clone(),
+                id: ProjectId(response.id),
+            },
+            name: Some(response.title),
         })
     }
 
