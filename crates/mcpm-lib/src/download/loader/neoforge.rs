@@ -5,14 +5,51 @@
 //! and newest-first ordering.
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use url::Url;
 
 use super::{InstallerRelease, LoaderFamily, finalize_release};
 use crate::download::{
-    Downloader, Event, append_path_segments,
+    CatalogEndpoint, Downloader, Event, OfficialEndpoints, append_path_segments,
     catalog::NeoForgeVersionEntry,
-    sources::NEOFORGE_LEGACY_MC,
 };
+
+pub(crate) const NEOFORGE_LEGACY_MC: &str = "1.20.1";
+
+/// Canonical upstream endpoint and single decoder for NeoForge's version manifest.
+pub(crate) fn official_versions_endpoint(
+    endpoints: &OfficialEndpoints,
+) -> Result<CatalogEndpoint<Vec<NeoForgeVersionEntry>>> {
+    Ok(CatalogEndpoint {
+        url: Url::parse(&endpoints.neoforge_manifest)?,
+        decode: decode_neoforge_versions,
+    })
+}
+
+/// Normalizes a NeoForge version token into `(loader_version, maven_coord)` without
+/// assuming any prefix relationship between NeoForge and Minecraft versions.
+///
+/// Only the historical `1.20.1` (`net.neoforged:forge`) transition uses `1.20.1-<loader>`
+/// as its Maven coordinate while exposing `<loader>` as its canonical `loader_version`.
+pub(crate) fn normalize_neoforge_version(mc: &str, raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['/', '\\']) {
+        return None;
+    }
+    if mc == NEOFORGE_LEGACY_MC {
+        let prefix = format!("{NEOFORGE_LEGACY_MC}-");
+        if let Some(short) = trimmed.strip_prefix(&prefix) {
+            if short.is_empty() {
+                return None;
+            }
+            Some((short.to_owned(), trimmed.to_owned()))
+        } else {
+            Some((trimmed.to_owned(), format!("{prefix}{trimmed}")))
+        }
+    } else {
+        Some((trimmed.to_owned(), trimmed.to_owned()))
+    }
+}
 
 pub(super) async fn resolve(
     downloader: &Downloader,
@@ -21,7 +58,7 @@ pub(super) async fn resolve(
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<InstallerRelease> {
     let official_endpoints = downloader.official();
-    let official = official_endpoints.neoforge_versions_endpoint()?;
+    let official = official_versions_endpoint(official_endpoints)?;
     let (entry, jar_url) = downloader
         .query_catalog_with_progress(
             official,
@@ -97,6 +134,51 @@ fn installer_jar_url_from(
             "NeoForge Maven coordinate",
         )
     }
+}
+
+fn decode_neoforge_versions(bytes: &[u8]) -> Result<Vec<NeoForgeVersionEntry>> {
+    let manifest: ModrinthNeoManifest =
+        serde_json::from_slice(bytes).context("invalid Modrinth NeoForge version catalog")?;
+    let mut normalized = Vec::new();
+    for game_version in manifest.game_versions {
+        let mc_version = game_version.id.trim();
+        if mc_version.is_empty() {
+            continue;
+        }
+        for loader in game_version.loaders {
+            let Some((loader_version, maven_coord)) =
+                normalize_neoforge_version(mc_version, &loader.id)
+            else {
+                continue;
+            };
+            normalized.push(NeoForgeVersionEntry {
+                mc_version: mc_version.to_owned(),
+                loader_version,
+                maven_coord,
+                stable: Some(loader.stable),
+            });
+        }
+    }
+    Ok(normalized)
+}
+
+/// Strictly ignores `url` fields from Modrinth's NeoForge launcher-meta manifest.
+#[derive(Deserialize)]
+struct ModrinthNeoManifest {
+    #[serde(rename = "gameVersions")]
+    game_versions: Vec<ModrinthNeoGameVersion>,
+}
+
+#[derive(Deserialize)]
+struct ModrinthNeoGameVersion {
+    id: String,
+    loaders: Vec<ModrinthNeoLoader>,
+}
+
+#[derive(Deserialize)]
+struct ModrinthNeoLoader {
+    id: String,
+    stable: bool,
 }
 
 #[cfg(test)]

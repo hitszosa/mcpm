@@ -1,13 +1,35 @@
 //! Fabric loader and installer resolution and official Maven JAR URL construction.
 
 use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
 use url::Url;
 
 use super::{InstallerRelease, LoaderFamily, finalize_release};
 use crate::download::{
-    Downloader, Event, append_path_segments,
+    CatalogEndpoint, Downloader, Event, OfficialEndpoints, append_path_segments,
     catalog::{FabricInstallerEntry, FabricLoaderEntry},
 };
+
+/// Canonical upstream endpoint and single decoder for Fabric loader versions for `mc`.
+pub(crate) fn official_loaders_endpoint(
+    endpoints: &OfficialEndpoints,
+    mc: &str,
+) -> Result<CatalogEndpoint<Vec<FabricLoaderEntry>>> {
+    Ok(CatalogEndpoint {
+        url: append_path_segments(&endpoints.fabric_loaders, &[mc], "Minecraft version")?,
+        decode: decode_fabric_loaders,
+    })
+}
+
+/// Canonical upstream endpoint and single decoder for Fabric installer versions.
+pub(crate) fn official_installers_endpoint(
+    endpoints: &OfficialEndpoints,
+) -> Result<CatalogEndpoint<Vec<FabricInstallerEntry>>> {
+    Ok(CatalogEndpoint {
+        url: Url::parse(&endpoints.fabric_installers)?,
+        decode: decode_fabric_installers,
+    })
+}
 
 pub(super) async fn resolve(
     downloader: &Downloader,
@@ -16,7 +38,7 @@ pub(super) async fn resolve(
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<InstallerRelease> {
     let fabric_maven = downloader.official().fabric_maven.as_str();
-    let loaders_official = downloader.official().fabric_loaders_endpoint(mc)?;
+    let loaders_official = official_loaders_endpoint(downloader.official(), mc)?;
     let loader = downloader
         .query_catalog_with_progress(
             loaders_official,
@@ -26,7 +48,7 @@ pub(super) async fn resolve(
         )
         .await?;
 
-    let installers_official = downloader.official().fabric_installers_endpoint()?;
+    let installers_official = official_installers_endpoint(downloader.official())?;
     let jar_url = downloader
         .query_catalog_with_progress(
             installers_official,
@@ -126,6 +148,51 @@ fn installer_jar_url_from(fabric_maven: &str, maven_coord: &str) -> Result<Url> 
     segments.push(&file_name);
     append_path_segments(fabric_maven, &segments, "Fabric Maven coordinate")
         .with_context(|| format!("invalid Fabric installer Maven coordinate: {maven_coord:?}"))
+}
+
+fn decode_fabric_loaders(bytes: &[u8]) -> Result<Vec<FabricLoaderEntry>> {
+    let records: Vec<FabricLoaderRecord> =
+        serde_json::from_slice(bytes).context("invalid Fabric loader catalog")?;
+    Ok(records
+        .into_iter()
+        .filter(|record| !record.loader.version.trim().is_empty())
+        .map(|record| FabricLoaderEntry {
+            version: record.loader.version,
+            stable: record.loader.stable,
+        })
+        .collect())
+}
+
+fn decode_fabric_installers(bytes: &[u8]) -> Result<Vec<FabricInstallerEntry>> {
+    let records: Vec<FabricInstallerRecord> =
+        serde_json::from_slice(bytes).context("invalid Fabric installer catalog")?;
+    Ok(records
+        .into_iter()
+        .filter(|record| !record.version.trim().is_empty() && !record.maven.trim().is_empty())
+        .map(|record| FabricInstallerEntry {
+            version: record.version,
+            maven_coord: record.maven,
+            stable: record.stable,
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct FabricLoaderRecord {
+    loader: FabricLoaderMeta,
+}
+
+#[derive(Deserialize)]
+struct FabricLoaderMeta {
+    version: String,
+    stable: bool,
+}
+
+#[derive(Deserialize)]
+struct FabricInstallerRecord {
+    version: String,
+    maven: String,
+    stable: bool,
 }
 
 #[cfg(test)]

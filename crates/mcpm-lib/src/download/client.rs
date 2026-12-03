@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use bytes::Bytes;
 use mcpm_exec::error::CombinedError;
 use reqwest::{Client, Response};
@@ -16,9 +16,9 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use super::{
-    Catalog, CatalogEndpoint, DownloadRequest, DownloadSource, Event, RequestKind,
+    Catalog, CatalogEndpoint, DownloadRequest, DownloadSource, Event, OfficialEndpoints,
+    RequestKind,
     integrity::{Verifier, validate_url},
-    sources::OfficialEndpoints,
 };
 use crate::config::DEFAULT_USER_AGENT;
 
@@ -27,6 +27,7 @@ use crate::config::DEFAULT_USER_AGENT;
 pub struct Downloader {
     client: Client,
     sources: Vec<Arc<dyn DownloadSource>>,
+    options: DownloadOptions,
     official: OfficialEndpoints,
 }
 
@@ -68,8 +69,14 @@ impl Downloader {
         Ok(Self {
             client,
             sources,
+            options,
             official,
         })
+    }
+
+    /// Network timeout limits associated with this downloader.
+    pub fn options(&self) -> DownloadOptions {
+        self.options
     }
 
     /// Canonical official upstream endpoints associated with this downloader.
@@ -124,18 +131,45 @@ impl Downloader {
         destination: &Path,
         progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
     ) -> Result<DownloadOutcome> {
-        ensure!(
-            destination.file_name().is_some(),
-            "download destination must name a file"
-        );
+        self.download_to_with_options(request, destination, false, progress)
+            .await
+    }
+
+    /// Downloads through the verified staging path, optionally replacing an existing regular file
+    /// only after full size and checksum verification succeeds.
+    pub async fn download_to_with_options(
+        &self,
+        request: &DownloadRequest,
+        destination: &Path,
+        overwrite: bool,
+        progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
+    ) -> Result<DownloadOutcome> {
+        if destination.file_name().is_none() {
+            return Err(LocalDownloadError::new("download destination must name a file").into());
+        }
         match tokio::fs::symlink_metadata(destination).await {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("failed to inspect download destination {destination:?}")
-                });
+                return Err(LocalDownloadError::with_source(
+                    format!("failed to inspect download destination {destination:?}"),
+                    error.into(),
+                )
+                .into());
             }
-            Ok(_) => bail!("download destination already exists: {destination:?}"),
+            Ok(metadata) => {
+                if !overwrite {
+                    return Err(LocalDownloadError::new(format!(
+                        "download destination already exists: {destination:?}"
+                    ))
+                    .into());
+                }
+                if metadata.is_dir() {
+                    return Err(LocalDownloadError::new(format!(
+                        "download destination is a directory: {destination:?}"
+                    ))
+                    .into());
+                }
+            }
         }
         let parent = destination
             .parent()
@@ -148,14 +182,29 @@ impl Downloader {
                 progress,
                 |url| async move {
                     let temporary = tempfile::NamedTempFile::new_in(parent)
-                        .context("failed to create temporary download file")
-                        .map_err(AttemptError::Local)?;
+                        .map_err(|error| {
+                            AttemptError::Local(
+                                LocalDownloadError::with_source(
+                                    "failed to create temporary download file",
+                                    error.into(),
+                                )
+                                .into(),
+                            )
+                        })?;
                     let (file, staged) = temporary.into_parts();
                     let mut file = tokio::fs::File::from_std(file);
                     let mut response = self.response(url).await.map_err(AttemptError::Remote)?;
                     let url = response.url().clone();
                     let total = request.size().or_else(|| response.content_length());
-                    progress(Event::Bytes { received: 0, total }).map_err(AttemptError::Local)?;
+                    progress(Event::Bytes { received: 0, total }).map_err(|error| {
+                        AttemptError::Local(
+                            LocalDownloadError::with_source(
+                                "download progress observer failed",
+                                error,
+                            )
+                            .into(),
+                        )
+                    })?;
                     let mut verifier = Verifier::new(request);
                     while let Some(chunk) = response
                         .chunk()
@@ -164,33 +213,69 @@ impl Downloader {
                         .map_err(AttemptError::Remote)?
                     {
                         verifier.update(&chunk).map_err(AttemptError::Remote)?;
-                        file.write_all(&chunk)
-                            .await
-                            .context("failed to write temporary download file")
-                            .map_err(AttemptError::Local)?;
+                        file.write_all(&chunk).await.map_err(|error| {
+                            AttemptError::Local(
+                                LocalDownloadError::with_source(
+                                    "failed to write temporary download file",
+                                    error.into(),
+                                )
+                                .into(),
+                            )
+                        })?;
                         progress(Event::Bytes {
                             received: verifier.received(),
                             total,
                         })
-                        .map_err(AttemptError::Local)?;
+                        .map_err(|error| {
+                            AttemptError::Local(
+                                LocalDownloadError::with_source(
+                                    "download progress observer failed",
+                                    error,
+                                )
+                                .into(),
+                            )
+                        })?;
                     }
-                    progress(Event::Verifying).map_err(AttemptError::Local)?;
+                    progress(Event::Verifying).map_err(|error| {
+                        AttemptError::Local(
+                            LocalDownloadError::with_source(
+                                "download progress observer failed",
+                                error,
+                            )
+                            .into(),
+                        )
+                    })?;
                     let size = verifier.finish().map_err(AttemptError::Remote)?;
-                    file.flush()
-                        .await
-                        .context("failed to flush temporary download file")
-                        .map_err(AttemptError::Local)?;
+                    file.flush().await.map_err(|error| {
+                        AttemptError::Local(
+                            LocalDownloadError::with_source(
+                                "failed to flush temporary download file",
+                                error.into(),
+                            )
+                            .into(),
+                        )
+                    })?;
                     drop(file);
                     Ok((staged, size, url))
                 },
             )
             .await?;
-        staged
-            .persist_noclobber(destination)
-            .map_err(|error| error.error)
-            .with_context(|| format!("failed to publish download to {destination:?}"))?;
+        let publish = if overwrite {
+            staged.persist(destination)
+        } else {
+            staged.persist_noclobber(destination)
+        };
+        publish.map_err(|error| {
+            LocalDownloadError::with_source(
+                format!("failed to publish download to {destination:?}"),
+                error.error.into(),
+            )
+        })?;
         progress(Event::Completed {
             kind: RequestKind::File,
+        })
+        .map_err(|error| {
+            LocalDownloadError::with_source("download progress observer failed", error)
         })?;
         Ok(DownloadOutcome {
             destination: destination.to_owned(),
@@ -375,6 +460,9 @@ impl Downloader {
                 progress(Event::AttemptStarted {
                     kind,
                     source: source.id(),
+                })
+                .map_err(|error| {
+                    LocalDownloadError::with_source("download progress observer failed", error)
                 })?;
                 match attempt(url.clone()).await {
                     Ok(value) => return Ok(value),
@@ -388,6 +476,11 @@ impl Downloader {
                             kind,
                             source: source.id(),
                         }) {
+                            let observer = LocalDownloadError::with_source(
+                                "download progress observer failed",
+                                observer,
+                            )
+                            .into();
                             return Err(CombinedError::new(error, observer).into());
                         }
                         errors.push(error);
@@ -418,7 +511,7 @@ fn finish_attempts(original: &Url, errors: Vec<anyhow::Error>) -> anyhow::Error 
 
 /// Network limits shared by metadata and file requests. Timeouts apply to
 /// connection establishment and each response read, not the total file duration.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DownloadOptions {
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
@@ -453,6 +546,31 @@ pub struct DownloadOutcome {
     pub destination: PathBuf,
     pub url: Url,
     pub size: u64,
+}
+
+/// Local destination, filesystem, or progress-observer failure that must not trigger remote fallback.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct LocalDownloadError {
+    message: String,
+    #[source]
+    source: Option<anyhow::Error>,
+}
+
+impl LocalDownloadError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    fn with_source(message: impl Into<String>, source: anyhow::Error) -> Self {
+        Self {
+            message: message.into(),
+            source: Some(source),
+        }
+    }
 }
 
 enum AttemptError {

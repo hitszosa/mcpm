@@ -5,11 +5,16 @@ use std::{collections::HashSet, time::Duration};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{DownloadOptions, sources::MirrorsConfig};
+use super::DownloadOptions;
 use crate::{
     config::{ensure_version, positive_duration},
     local::codec::Codec,
 };
+
+mod endpoints;
+pub use endpoints::OfficialEndpoints;
+mod mirrors;
+pub use mirrors::{MirrorCatalogConfig, MirrorDefinition, MirrorsConfig};
 
 /// Download policy configuration file schema (`backend/download.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

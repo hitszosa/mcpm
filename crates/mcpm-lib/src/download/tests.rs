@@ -101,6 +101,9 @@ fn observer_failure_during_transfer_aborts_without_fallback_or_publication() {
             )
             .unwrap_err();
         assert!(mcpm_exec::error::contains::<ConsumerFailed>(error.as_ref()));
+        assert!(mcpm_exec::error::contains::<LocalDownloadError>(
+            error.as_ref()
+        ));
         if fail_on_notification {
             assert!(mcpm_exec::error::contains::<ChecksumMismatch>(error.as_ref()));
         }
@@ -116,10 +119,12 @@ fn observer_failure_during_transfer_aborts_without_fallback_or_publication() {
 }
 
 #[test]
-fn mapping_table_rejects_duplicates_and_sorts_longest_prefix_first() {
+fn mapping_table_rejects_empty_duplicates_and_sorts_longest_prefix_first() {
     let mapping = |original: &str, mirror: &str| {
         UrlMapping::new(original.parse().unwrap(), mirror.parse().unwrap()).unwrap()
     };
+
+    assert!(MappingTable::new(vec![]).is_err());
 
     let err = MappingTable::new(vec![
         mapping("https://example.invalid/maven/", "https://m1.invalid/maven/"),
@@ -155,7 +160,13 @@ fn mapping_table_rejects_duplicates_and_sorts_longest_prefix_first() {
 }
 
 #[test]
-fn mapped_source_deduplicates_prefixes_and_empty_returns_none() {
+fn static_forwarding_distinguishes_direct_layered_tables_and_unmapped() {
+    let official = sources::OfficialSource::default();
+    assert_eq!(
+        official.static_forwarding().unwrap(),
+        Some(StaticForwarding::Direct)
+    );
+
     let mapped = MappedSource::new(
         "mirror",
         vec![
@@ -177,14 +188,19 @@ fn mapped_source_deduplicates_prefixes_and_empty_returns_none() {
         ],
     )
     .unwrap();
-    let table = mapped.mapping_table().unwrap().unwrap();
-    let pairs: Vec<(&str, &str)> = table
-        .entries()
-        .iter()
-        .map(|entry| (entry.original().as_str(), entry.mirror().as_str()))
-        .collect();
+    let Some(StaticForwarding::Tables(tables)) = mapped.static_forwarding().unwrap() else {
+        panic!("expected StaticForwarding::Tables");
+    };
+    assert_eq!(tables.len(), 2);
+    fn pairs(table: &MappingTable) -> Vec<(&str, &str)> {
+        table
+            .entries()
+            .iter()
+            .map(|entry| (entry.original().as_str(), entry.mirror().as_str()))
+            .collect()
+    }
     assert_eq!(
-        pairs,
+        pairs(&tables[0]),
         vec![
             (
                 "https://example.invalid/maven/",
@@ -193,9 +209,23 @@ fn mapped_source_deduplicates_prefixes_and_empty_returns_none() {
             ("https://example.invalid/", "https://primary.invalid/root/"),
         ]
     );
+    // Layer 2 retains the longer prefix so `/maven/` continues to shadow `/` across layers.
+    assert_eq!(
+        pairs(&tables[1]),
+        vec![
+            (
+                "https://example.invalid/maven/",
+                "https://primary.invalid/maven/",
+            ),
+            (
+                "https://example.invalid/",
+                "https://secondary.invalid/root/",
+            ),
+        ]
+    );
 
     let empty_mapped = MappedSource::new("empty", vec![]).unwrap();
-    assert!(empty_mapped.mapping_table().unwrap().is_none());
+    assert!(empty_mapped.static_forwarding().unwrap().is_none());
 }
 
 #[test]
@@ -1041,4 +1071,69 @@ impl Fixture {
         });
         Self { downloader, thread }
     }
+}
+
+#[test]
+fn overwrite_replaces_only_after_verification_and_rejects_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("agent.jar");
+    std::fs::write(&target, b"old-bytes").unwrap();
+
+    // Without overwrite, an existing target fails immediately as a local error.
+    let fixture = Fixture::new(vec![]);
+    let error = runtime()
+        .block_on(
+            fixture
+                .downloader
+                .download_to_with_options(&request(), &target, false, &|_| Ok(())),
+        )
+        .unwrap_err();
+    assert!(mcpm_exec::error::contains::<LocalDownloadError>(
+        error.as_ref()
+    ));
+    assert_eq!(std::fs::read(&target).unwrap(), b"old-bytes");
+    fixture.thread.join().unwrap();
+
+    // With overwrite, verification failure preserves the pre-existing file untouched.
+    let fixture = Fixture::new(vec![(b"broken", true), (b"broken", true)]);
+    let error = runtime()
+        .block_on(
+            fixture
+                .downloader
+                .download_to_with_options(&request(), &target, true, &|_| Ok(())),
+        )
+        .unwrap_err();
+    assert!(!mcpm_exec::error::contains::<LocalDownloadError>(
+        error.as_ref()
+    ));
+    assert_eq!(std::fs::read(&target).unwrap(), b"old-bytes");
+    fixture.thread.join().unwrap();
+
+    // With overwrite and verified bytes, the target is replaced atomically.
+    let fixture = Fixture::new(vec![(b"agent", true)]);
+    runtime()
+        .block_on(
+            fixture
+                .downloader
+                .download_to_with_options(&request(), &target, true, &|_| Ok(())),
+        )
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"agent");
+    fixture.thread.join().unwrap();
+
+    // Even with overwrite, a directory destination is rejected as a local error.
+    let dir = root.path().join("as-dir");
+    std::fs::create_dir(&dir).unwrap();
+    let fixture = Fixture::new(vec![]);
+    let error = runtime()
+        .block_on(
+            fixture
+                .downloader
+                .download_to_with_options(&request(), &dir, true, &|_| Ok(())),
+        )
+        .unwrap_err();
+    assert!(mcpm_exec::error::contains::<LocalDownloadError>(
+        error.as_ref()
+    ));
+    fixture.thread.join().unwrap();
 }

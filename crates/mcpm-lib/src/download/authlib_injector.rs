@@ -7,11 +7,39 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use url::Url;
 
 use super::{
-    Checksum, ChecksumAlgorithm, DownloadOutcome, DownloadRequest, Downloader, Event,
+    CatalogEndpoint, Checksum, ChecksumAlgorithm, DownloadOutcome, DownloadRequest, Downloader,
+    Event, OfficialEndpoints,
     catalog::AuthlibBuildInfo,
 };
+
+/// Canonical upstream endpoint and single decoder for authlib-injector's latest release JSON.
+pub(crate) fn official_latest_endpoint(
+    endpoints: &OfficialEndpoints,
+) -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
+    Ok(CatalogEndpoint {
+        url: Url::parse(&endpoints.authlib_latest)?,
+        decode: decode_authlib_build,
+    })
+}
+
+/// Canonical upstream endpoint and single decoder for a specific authlib-injector build JSON.
+pub(crate) fn official_build_endpoint(
+    endpoints: &OfficialEndpoints,
+    build: u64,
+) -> Result<CatalogEndpoint<AuthlibBuildInfo>> {
+    let mut root = endpoints.authlib_artifact_root.clone();
+    if !root.ends_with('/') {
+        root.push('/');
+    }
+    Ok(CatalogEndpoint {
+        url: Url::parse(&root)?.join(&format!("{build}.json"))?,
+        decode: decode_authlib_build,
+    })
+}
 
 /// Resolves the latest build reported by the first successful configured source.
 /// A mirror may lag behind upstream; this does not merge version catalogs.
@@ -24,7 +52,7 @@ pub async fn latest_with_progress(
     downloader: &Downloader,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<Release> {
-    let official = downloader.official().authlib_latest_endpoint()?;
+    let official = official_latest_endpoint(downloader.official())?;
     downloader
         .query_catalog_with_progress(
             official,
@@ -38,7 +66,7 @@ pub async fn latest_with_progress(
 /// Resolves one exact build. A response for a different build is rejected within
 /// the request attempt so another configured source can be tried.
 pub async fn build(downloader: &Downloader, build_number: u64) -> Result<Release> {
-    let official = downloader.official().authlib_build_endpoint(build_number)?;
+    let official = official_build_endpoint(downloader.official(), build_number)?;
     downloader
         .query_catalog(
             official,
@@ -127,4 +155,31 @@ impl Release {
             request: DownloadRequest::new(url, None, vec![checksum])?,
         })
     }
+}
+
+fn decode_authlib_build(bytes: &[u8]) -> Result<AuthlibBuildInfo> {
+    let metadata: AuthlibMetadata =
+        serde_json::from_slice(bytes).context("invalid authlib-injector release JSON")?;
+    Ok(AuthlibBuildInfo {
+        build_number: metadata.build_number,
+        version: metadata.version,
+        release_time: metadata.release_time,
+        download_url: metadata.download_url,
+        sha256: metadata.checksums.sha256,
+    })
+}
+
+#[derive(Deserialize)]
+struct AuthlibMetadata {
+    build_number: u64,
+    version: String,
+    #[serde(default)]
+    release_time: Option<String>,
+    download_url: Url,
+    checksums: AuthlibChecksums,
+}
+
+#[derive(Deserialize)]
+struct AuthlibChecksums {
+    sha256: String,
 }

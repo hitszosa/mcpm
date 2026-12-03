@@ -8,10 +8,21 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::{
-    Checksum, ChecksumAlgorithm, DownloadOutcome, DownloadRequest, Downloader, Event,
+    CatalogEndpoint, Checksum, ChecksumAlgorithm, DownloadOutcome, DownloadRequest, Downloader,
+    Event, OfficialEndpoints,
     catalog::{MinecraftVersionEntry, MinecraftVersionList},
 };
 use crate::local::codec::Codec;
+
+/// Canonical upstream endpoint and single decoder for Mojang's version manifest.
+pub(crate) fn official_versions_endpoint(
+    endpoints: &OfficialEndpoints,
+) -> Result<CatalogEndpoint<MinecraftVersionList>> {
+    Ok(CatalogEndpoint {
+        url: Url::parse(&endpoints.mojang_manifest)?,
+        decode: decode_minecraft_versions,
+    })
+}
 
 /// Resolves an exact version, latest release, or latest snapshot through configured sources.
 /// Selection and validation happen inside each attempt so a lagging mirror can fall back.
@@ -21,7 +32,7 @@ pub async fn resolve_server(
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<ServerRelease> {
     ensure!(!version.trim().is_empty(), "Minecraft version is empty");
-    let official = downloader.official().minecraft_versions_endpoint()?;
+    let official = official_versions_endpoint(downloader.official())?;
     let selected = downloader
         .query_catalog_with_progress(
             official,
@@ -209,5 +220,45 @@ struct Artifact {
 struct JavaVersion {
     #[serde(rename = "majorVersion")]
     major_version: u32,
+}
+
+fn decode_minecraft_versions(bytes: &[u8]) -> Result<MinecraftVersionList> {
+    let manifest: MojangManifest =
+        serde_json::from_slice(bytes).context("invalid Mojang version catalog")?;
+    Ok(MinecraftVersionList {
+        latest_release: manifest.latest.release,
+        latest_snapshot: manifest.latest.snapshot,
+        entries: manifest
+            .versions
+            .into_iter()
+            .map(|entry| MinecraftVersionEntry {
+                id: entry.id,
+                url: entry.url,
+                sha1: entry.sha1,
+                release_time: entry.release_time,
+            })
+            .collect(),
+    })
+}
+
+#[derive(Deserialize)]
+struct MojangManifest {
+    latest: MojangLatest,
+    versions: Vec<MojangVersion>,
+}
+
+#[derive(Deserialize)]
+struct MojangLatest {
+    release: String,
+    snapshot: String,
+}
+
+#[derive(Deserialize)]
+struct MojangVersion {
+    id: String,
+    url: Url,
+    sha1: Option<String>,
+    #[serde(rename = "releaseTime")]
+    release_time: DateTime<FixedOffset>,
 }
 

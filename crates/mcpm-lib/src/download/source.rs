@@ -1,4 +1,4 @@
-//! Download-source contract and static URL-prefix mapping types without transport behavior.
+//! Download-source contract and static URL-forwarding types without transport behavior.
 
 use std::collections::HashSet;
 
@@ -22,12 +22,12 @@ pub trait DownloadSource: Send + Sync {
         Ok(None)
     }
 
-    /// Expresses this source as an ordered static prefix rewrite table when possible.
+    /// Expresses this source's static URL-forwarding capability when possible.
     ///
-    /// - `Ok(None)`: cannot be expressed as a static prefix table.
-    /// - `Ok(Some(empty))`: explicit direct source with no prefix rewrites.
-    /// - `Ok(Some(entries))`: ordered prefix rewrite rules (longest path prefix first).
-    fn mapping_table(&self) -> Result<Option<MappingTable>> {
+    /// - `Ok(None)`: dynamic or unmapped source; cannot be exported as static rules.
+    /// - `Ok(Some(StaticForwarding::Direct))`: forwards original URLs unmodified.
+    /// - `Ok(Some(StaticForwarding::Tables(tables)))`: ordered non-empty prefix-rewrite tables.
+    fn static_forwarding(&self) -> Result<Option<StaticForwarding>> {
         Ok(None)
     }
 
@@ -38,7 +38,32 @@ pub trait DownloadSource: Send + Sync {
     }
 }
 
-/// Ordered static URL-prefix rewrite rules with unique original prefixes, sorted
+/// Pure static URL-forwarding capability exported by a [`DownloadSource`].
+///
+/// Expresses direct pass-through vs. static prefix rewriting explicitly so callers never
+/// overload an empty mapping table to guess whether a source represents direct upstream access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StaticForwarding {
+    /// Passes every HTTP(S) URL unmodified to its original upstream address.
+    Direct,
+    /// Rewrites matching directory prefixes using one or more ordered non-empty
+    /// longest-prefix-first tables, preserving multi-target priority of
+    /// [`DownloadSource::translate`].
+    Tables(Vec<MappingTable>),
+}
+
+impl StaticForwarding {
+    /// Constructs a validated multi-layer static table descriptor (guaranteed non-empty).
+    pub fn tables(tables: Vec<MappingTable>) -> Result<Self> {
+        ensure!(
+            !tables.is_empty(),
+            "static forwarding tables must contain at least one mapping table"
+        );
+        Ok(Self::Tables(tables))
+    }
+}
+
+/// Non-empty ordered static URL-prefix rewrite rules with unique original prefixes, sorted
 /// stably by original path length descending (longest path prefix first).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappingTable {
@@ -46,13 +71,12 @@ pub struct MappingTable {
 }
 
 impl MappingTable {
-    pub fn empty() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
+    /// Creates a validated, non-empty mapping table sorted longest-prefix-first.
     pub fn new(mut entries: Vec<UrlMapping>) -> Result<Self> {
+        ensure!(
+            !entries.is_empty(),
+            "mapping table must contain at least one URL prefix rule"
+        );
         {
             let mut seen = HashSet::with_capacity(entries.len());
             for entry in &entries {
@@ -63,12 +87,8 @@ impl MappingTable {
                 );
             }
         }
-        entries.sort_by(|a, b| b.original().path().len().cmp(&a.original().path().len()));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.original().path().len()));
         Ok(Self { entries })
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 
     pub fn entries(&self) -> &[UrlMapping] {

@@ -17,9 +17,9 @@ use url::Url;
 
 use super::{Checksum, ChecksumAlgorithm, DownloadOutcome, DownloadRequest, Downloader, Event};
 
-mod fabric;
-mod forge;
-mod neoforge;
+pub(crate) mod fabric;
+pub(crate) mod forge;
+pub(crate) mod neoforge;
 
 /// Supported mod loader families whose installers can be resolved and downloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
