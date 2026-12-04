@@ -27,7 +27,8 @@ Commands follow the categorized sections shown by `mcpm-tools mods --help`:
 
 | Command | Purpose | Documentation |
 | --- | --- | --- |
-| `dep-graph` | Build directory dependency graphs, verify snapshots, or view a mod's dependency tree. | [Dependency graph (legacy)](../legacy/mod/dep-graph.md) |
+| `check` | Check mod dependencies, conflicts, and duplicate top-level mods in a directory. | [Mod dependency check](check.md) |
+| `dep-graph` | Build directory dependency graphs, view dependency trees, or summarize saved snapshots. | [Mod dependency graph](dep-graph.md) |
 
 ### Remote Sources
 
@@ -71,7 +72,7 @@ When no positional arguments, explicit selectors, non-empty stdin lines, or `-a`
 
 ### Loader selection
 
-`list`, `info`, `deps`, `cache`, and `dep-graph build` accept loader filters:
+`list`, `info`, `deps`, `cache`, `check`, and `dep-graph` (`build` / live `view`) accept loader filters:
 
 | Option | Description |
 | --- | --- |
@@ -92,7 +93,7 @@ Supported values are `forge`, `neoforge`, and `fabric`. Omitting both options at
 
 ### Read-only metadata cache
 
-`list`, `info`, and `deps` query cached loader metadata in `~/.mcpm/cache/mods` in read-only mode by default, reusing hits and parsing archives directly on misses. Read-only queries never import files or modify cached entries.
+`list`, `info`, `deps`, `check`, and `dep-graph` (`build` / live `view`) query cached loader metadata in `~/.mcpm/cache/mods` in read-only mode by default, reusing hits and parsing archives directly on misses. Read-only queries never import files or modify cached entries.
 
 | Option | Description |
 | --- | --- |

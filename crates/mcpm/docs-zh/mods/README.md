@@ -27,7 +27,8 @@ mcpm-tools mods [OPTIONS] <COMMAND>
 
 | 命令 | 说明 | 文档 |
 | --- | --- | --- |
-| `dep-graph` | 构建目录依赖图、校验快照或查看单个 Mod 的依赖树。 | [依赖图（旧文档）](../legacy/mod/dep-graph.md) |
+| `check` | 检查目录中的 Mod 依赖关系、冲突声明与重复顶层 Mod。 | [Mod 依赖检查](check.md) |
+| `dep-graph` | 构建目录依赖图、查看依赖树或统计已保存快照的结构信息。 | [Mod 依赖图](dep-graph.md) |
 
 ### 远程来源（Remote Sources）
 
@@ -71,7 +72,7 @@ mcpm-tools --ssh 'ssh user@host' --raw mods info -d /srv/mods -a
 
 ### Loader 选择
 
-`list`、`info`、`deps`、`cache` 与 `dep-graph build` 支持限制参与识别的加载器：
+`list`、`info`、`deps`、`cache`、`check` 与 `dep-graph`（`build` / 实时 `view`）支持限制参与识别的加载器：
 
 | 选项 | 说明 |
 | --- | --- |
@@ -92,7 +93,7 @@ mcpm-tools --ssh 'ssh user@host' --raw mods info -d /srv/mods -a
 
 ### 只读元数据缓存
 
-`list`、`info` 与 `deps` 默认以只读方式查询 `~/.mcpm/cache/mods` 中的已缓存加载器元数据，命中时直接复用，未命中时读取原文件解析。只读查询不会向缓存写入新文件或修改已有缓存项。
+`list`、`info`、`deps`、`check` 与 `dep-graph`（`build` / 实时 `view`）默认以只读方式查询 `~/.mcpm/cache/mods` 中的已缓存加载器元数据，命中时直接复用，未命中时读取原文件解析。只读查询不会向缓存写入新文件或修改已有缓存项。
 
 | 选项 | 说明 |
 | --- | --- |

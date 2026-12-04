@@ -17,7 +17,7 @@ mod logs;
 pub(crate) mod mods;
 mod new;
 mod shim_support;
-mod stash;
+pub(crate) mod stash;
 mod status;
 mod stop;
 mod wait;

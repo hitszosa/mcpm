@@ -144,7 +144,8 @@ mod tests {
             command(program, ColorChoice::Never).debug_assert();
         }
 
-        let mcpm = command(Program::Mcpm, ColorChoice::Never);
+        let mut mcpm = command(Program::Mcpm, ColorChoice::Never);
+        mcpm.build();
         assert_help_groups(&mcpm, crate::commands::server::HELP_GROUPS, "mcpm");
 
         let server_mods = mcpm
@@ -156,7 +157,22 @@ mod tests {
             "mcpm mods",
         );
 
-        let tools = command(Program::McpmTools, ColorChoice::Never);
+        let server_stash = mcpm
+            .find_subcommand_mut("stash")
+            .expect("mcpm must expose stash subcommand");
+        assert_help_groups(
+            server_stash,
+            crate::commands::server::stash::HELP_GROUPS,
+            "mcpm stash",
+        );
+        let stash_help = server_stash.render_long_help().to_string();
+        assert!(stash_help.contains("Snapshots:"));
+        assert!(stash_help.contains("Inspection:"));
+        assert!(stash_help.contains("Scope:"));
+        assert!(stash_help.contains("Modes:"));
+
+        let mut tools = command(Program::McpmTools, ColorChoice::Never);
+        tools.build();
         let tools_mods = tools
             .find_subcommand("mods")
             .expect("mcpm-tools must expose mods subcommand");
@@ -164,6 +180,15 @@ mod tests {
             tools_mods,
             crate::commands::mods::HELP_GROUPS,
             "mcpm-tools mods",
+        );
+
+        let tools_cache = tools
+            .find_subcommand("cache")
+            .expect("mcpm-tools must expose cache subcommand");
+        assert_help_groups(
+            tools_cache,
+            crate::commands::cache::HELP_GROUPS,
+            "mcpm-tools cache",
         );
     }
 

@@ -55,7 +55,7 @@ pub(super) fn run(args: StashArgs, ssh: SshArgs) -> Result<()> {
 }
 
 /// Canonical categorized subcommand layout for `stash`.
-pub(super) const HELP_GROUPS: &[(&str, &[&str])] = &[
+pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Snapshots", &["create", "switch", "rename", "delete"]),
     ("Inspection", &["status", "list", "info", "verify"]),
     ("Other", &["help"]),
@@ -154,49 +154,4 @@ struct Context {
     path: PathBuf,
     headers: bool,
     executor: Executor,
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    use clap::ColorChoice;
-
-    use super::*;
-
-    #[test]
-    fn help_groups_cover_all_stash_subcommands_and_preserve_after_help() {
-        let mut command = crate::cli::command(crate::program::Program::Mcpm, ColorChoice::Never);
-        command.build();
-        let stash = command
-            .find_subcommand_mut("stash")
-            .expect("mcpm must define stash subcommand");
-        let actual: HashSet<&str> = stash
-            .get_subcommands()
-            .map(clap::Command::get_name)
-            .filter(|name| *name != "help")
-            .collect();
-        let mut grouped = HashSet::new();
-        for (_, names) in HELP_GROUPS {
-            for &name in *names {
-                if name == "help" {
-                    continue;
-                }
-                assert!(
-                    grouped.insert(name),
-                    "duplicate stash subcommand {name:?} in HELP_GROUPS"
-                );
-            }
-        }
-        assert_eq!(
-            grouped, actual,
-            "stash HELP_GROUPS must match all visible stash subcommands exactly"
-        );
-
-        let rendered = stash.render_long_help().to_string();
-        assert!(rendered.contains("Snapshots:"));
-        assert!(rendered.contains("Inspection:"));
-        assert!(rendered.contains("Scope:"));
-        assert!(rendered.contains("Modes:"));
-    }
 }

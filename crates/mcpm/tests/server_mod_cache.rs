@@ -155,7 +155,7 @@ fn caching_reuses_objects_completes_loader_metadata_and_queries_remain_read_only
         CachedIdentification::Missing
     ));
     let before = fs::read(entry.digest_path()).unwrap();
-    for command in ["info", "list"] {
+    for command in ["info", "list", "deps"] {
         let observed = run(
             root.path(),
             &["server", "mods", command, "--server", "fabric", "--all"],
@@ -170,7 +170,7 @@ fn caching_reuses_objects_completes_loader_metadata_and_queries_remain_read_only
         b"invalid cache metadata",
     )
     .unwrap();
-    for command in ["info", "list"] {
+    for command in ["info", "list", "deps"] {
         let failed = run(
             root.path(),
             &["server", "mods", command, "--server", "fabric", "--all"],
