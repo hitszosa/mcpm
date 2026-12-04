@@ -19,7 +19,6 @@ pub fn registry() -> Result<Registry> {
     registry.register::<server::info::Info>()?;
     registry.register::<server::upgrade::PrepareUpgrade>()?;
     registry.register::<server::upgrade::ApplyUpgrade>()?;
-    registry.register::<server::shim::Prepare>()?;
     registry.register::<server::shim::Launch>()?;
     registry.register::<server::shim::Inspect>()?;
     registry.register::<server::shim::FullStatus>()?;
