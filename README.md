@@ -1,6 +1,20 @@
-# mc package manager
+<div align="center">
 
-[简体中文](README-zh.md)
+# mcpm
+
+### mc package manager — CLI/TUI Minecraft Server & Mod Manager
+
+[![CI](https://img.shields.io/github/actions/workflow/status/hitszosa/mcpm/build.yml?branch=main&label=CI&style=flat-square)](https://github.com/hitszosa/mcpm/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/hitszosa/mcpm?include_prereleases&sort=semver&label=release&color=2563EB&style=flat-square)](https://github.com/hitszosa/mcpm/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-10B981?style=flat-square)](#installation)
+[![Rust](https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=flat-square)](./Cargo.toml)
+[![License: GPL-3.0](https://img.shields.io/github/license/hitszosa/mcpm?style=flat-square)](./LICENSE)
+
+[简体中文](./README-zh.md) · [Installation](#installation) · [Command Reference](./crates/mcpm/docs/README.md) · [Backend Operations](./crates/mcpm-backend/docs/README.md) · [Legacy Dev Guide](./crates/mcpm/docs/legacy/dev/README.md)
+
+</div>
+
+---
 
 This project is a CLI/TUI tool aimed at providing the following capabilities:
 
@@ -28,11 +42,8 @@ This project is a CLI/TUI tool aimed at providing the following capabilities:
   - ⬜ One-click installation of server packs from CurseForge / Modrinth modpacks
   - ⬜ Automatic mod synchronization between server and client, including automated setup of a web service for auto-updating modpacks
 
-This project is still in early development.
-
-[Command reference](crates/mcpm/docs/README.md) · [Legacy developer guide — not yet migrated](crates/mcpm/docs/legacy/dev/README.md) · [Backend operations](crates/mcpm-backend/docs/README.md)
-
-The command reference is currently difficult to read and will be improved over time.
+> [!NOTE]
+> This project is still in early development. The command reference is currently difficult to read and will be improved over time.
 
 ## Installation
 
