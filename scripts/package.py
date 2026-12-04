@@ -54,7 +54,7 @@ def package(binary_dir, output_dir, asset, target, tag=None):
             actual = subprocess.check_output([str(binary), '-V'], text=True).strip()
             if build_version is None:
                 match = re.fullmatch(
-                    rf'{re.escape(name)} ({re.escape(version)}(?:\.(?:[0-9a-f]{{6}}(?:\.modified)?|unknown))?)',
+                    rf'{re.escape(name)} ({re.escape(version)}(?:\+(?:[0-9a-f]{{6}}(?:\.modified)?|unknown))?)',
                     actual,
                 )
                 if match is None:

@@ -153,7 +153,7 @@ cp "$MCPM_TEST_RELEASES/$relative" "$destination"
             result = self.run_installer(version, success=False)
             self.assertIn('v0.1.0-rc1', result.stderr)
             self.assertNotIn('Downloading', result.stdout)
-        for version in ['v0.1.0', 'v0.1.0-rc2', 'v0.1.0-rc1.1', 'v0.1.1-dev.1', 'v1.0.0', 'v0.1.0-rc1+build.1']:
+        for version in ['v0.1.0', 'v0.1.0-rc2', 'v0.1.0-rc1.1', 'v0.1.1-dev.1', 'v0.1.4', 'v0.1.4+abcdef.modified', 'v1.0.0', 'v0.1.0-rc1+build.1']:
             self.archive(version)
             self.run_installer(version)
 
