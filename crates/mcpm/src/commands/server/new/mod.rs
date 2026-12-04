@@ -1,19 +1,17 @@
 //! Creates a vanilla server (optionally installing a mod loader immediately after) through
 //! `server.new`; EULA interaction and presentation stay on the frontend.
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use mcpm_backend::operations::server::new::{New, NewEvent, NewInput, Prepared, RconOptions};
-use mcpm_rich::rich;
 
 use super::loader_spec::LoaderSpec;
 use crate::{
     cli::source::SourceArgs,
     commands::{CommandOutcome, execution::Runtime},
-    display::{console::ConsoleWriter, rich::block, style::OutputStyle},
-    progress::Progress,
+    display::server::loader::LoaderProgress,
     ssh::SshArgs,
 };
 
@@ -162,7 +160,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             rcon,
         })
         .await?;
-    let progress = Progress::new(
+    let mut progress = LoaderProgress::new(
         if loader.is_some() {
             "Creating server and installing loader..."
         } else {
@@ -170,8 +168,6 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
         },
         "Creating server",
     );
-    let mut in_bytes = false;
-    let mut previous_bytes = 0;
     let mut result = None;
     let mut publishing = false;
     let mut publishing_interrupt_notified = false;
@@ -184,17 +180,9 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                 if publishing {
                     if !publishing_interrupt_notified {
                         publishing_interrupt_notified = true;
-                        progress.suspend(|| {
-                            let mut stderr = io::stderr().lock();
-                            let mut writer = ConsoleWriter::new(&mut stderr);
-                            let _ = block(
-                                &mut writer,
-                                &rich!(
-                                    "[Notice:](warning) Publication is already in progress; waiting for atomic commit to finish..."
-                                ),
-                                &OutputStyle::stderr(),
-                            );
-                        });
+                        progress.notice(
+                            "Publication is already in progress; waiting for atomic commit to finish...",
+                        );
                     }
                     ctrl_c.set(tokio::signal::ctrl_c());
                     continue;
@@ -212,34 +200,21 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                 match event? {
                     NewEvent::Progress { message, bytes } => match bytes {
                         Some((received, total)) => {
-                            if !in_bytes || received < previous_bytes || received == 0 {
-                                progress.start_bytes(&message);
-                            }
-                            progress.set_message(&message);
-                            progress.bytes(received, total);
-                            previous_bytes = received;
-                            in_bytes = true;
+                            progress.bytes(&message, received, total);
                         }
                         None => {
                             progress.phase(&message);
-                            in_bytes = false;
                         }
                     },
+                    NewEvent::InstallerActivity(activity) => {
+                        progress.activity(&activity);
+                    }
                     NewEvent::Notice(notice) => {
-                        progress.suspend(|| {
-                            let mut stderr = io::stderr().lock();
-                            let mut writer = ConsoleWriter::new(&mut stderr);
-                            let _ = block(
-                                &mut writer,
-                                &rich!("[Notice:](warning) {notice}"),
-                                &OutputStyle::stderr(),
-                            );
-                        });
+                        progress.notice(&notice);
                     }
                     NewEvent::Publishing { message } => {
                         publishing = true;
                         progress.phase(&message);
-                        in_bytes = false;
                     }
                     NewEvent::Installed(installed) => result = Some(*installed),
                     NewEvent::Prepared(_) => {
@@ -270,7 +245,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
 
 /// Resolve and freeze exact Minecraft (and optional loader) artifacts before EULA consent.
 async fn prepare(executor: &mcpm_exec::service::Executor, input: NewInput) -> Result<Prepared> {
-    let progress = Progress::new(
+    let mut progress = LoaderProgress::new(
         "Checking Minecraft version...",
         "Resolving server version",
     );
@@ -281,16 +256,9 @@ async fn prepare(executor: &mcpm_exec::service::Executor, input: NewInput) -> Re
             NewEvent::Progress { message, .. } | NewEvent::Publishing { message } => {
                 progress.phase(&message);
             }
+            NewEvent::InstallerActivity(_) => {}
             NewEvent::Notice(notice) => {
-                progress.suspend(|| {
-                    let mut stderr = io::stderr().lock();
-                    let mut writer = ConsoleWriter::new(&mut stderr);
-                    let _ = block(
-                        &mut writer,
-                        &rich!("[Notice:](warning) {notice}"),
-                        &OutputStyle::stderr(),
-                    );
-                });
+                progress.notice(&notice);
             }
             NewEvent::Prepared(value) => prepared = Some(*value),
             NewEvent::Installed(_) => bail!("server preparation unexpectedly installed a server"),

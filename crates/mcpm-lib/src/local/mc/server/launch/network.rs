@@ -8,7 +8,7 @@ use thiserror::Error;
 
 /// IPv4 and IPv6 TCP listeners from one OS enumeration. Queries do not rescan the host.
 pub struct TcpListeners {
-    listeners: Vec<(SocketAddr, Option<u32>)>,
+    listeners: Vec<(SocketAddr, Vec<u32>)>,
 }
 
 impl TcpListeners {
@@ -25,10 +25,10 @@ impl TcpListeners {
             if let ProtocolSocketInfo::Tcp(tcp) = socket.protocol_socket_info
                 && tcp.state == TcpState::Listen
             {
-                listeners.push((
-                    SocketAddr::new(tcp.local_addr, tcp.local_port),
-                    exclusive_owner(&socket.associated_pids),
-                ));
+                let mut pids = socket.associated_pids;
+                pids.sort_unstable();
+                pids.dedup();
+                listeners.push((SocketAddr::new(tcp.local_addr, tcp.local_port), pids));
             }
         }
         listeners.sort_unstable();
@@ -36,36 +36,61 @@ impl TcpListeners {
         Ok(Self { listeners })
     }
 
-    /// Returns the local endpoints of sockets exclusively attributed to `pid`, sorted and deduplicated.
-    pub fn owned_by(&self, pid: u32) -> impl Iterator<Item = SocketAddr> + '_ {
-        self.listeners
-            .iter()
-            .filter_map(move |&(address, owner)| (owner == Some(pid)).then_some(address))
+    /// Returns the local endpoints of sockets exclusively attributed to PIDs accepted by `is_owned`,
+    /// sorted and deduplicated.
+    pub fn owned_by<'a, F>(&'a self, is_owned: F) -> impl Iterator<Item = SocketAddr> + 'a
+    where
+        F: Fn(u32) -> bool + 'a,
+    {
+        let mut last = None;
+        self.listeners.iter().filter_map(move |(address, pids)| {
+            if is_exclusively_owned(pids, &is_owned) && last != Some(*address) {
+                last = Some(*address);
+                Some(*address)
+            } else {
+                None
+            }
+        })
     }
 
     /// Filters those owned listeners by local port.
-    pub fn owned_on_port(&self, pid: u32, port: u16) -> impl Iterator<Item = SocketAddr> + '_ {
-        self.owned_by(pid)
+    pub fn owned_on_port<'a, F>(
+        &'a self,
+        port: u16,
+        is_owned: F,
+    ) -> impl Iterator<Item = SocketAddr> + 'a
+    where
+        F: Fn(u32) -> bool + 'a,
+    {
+        self.owned_by(is_owned)
             .filter(move |address| address.port() == port)
     }
 
     /// Filters those owned listeners by any target, including matching wildcard bindings.
-    pub fn owned_matching<'a>(
+    pub fn owned_matching<'a, F>(
         &'a self,
-        pid: u32,
         targets: &'a [SocketAddr],
-    ) -> impl Iterator<Item = SocketAddr> + 'a {
-        self.owned_by(pid)
+        is_owned: F,
+    ) -> impl Iterator<Item = SocketAddr> + 'a
+    where
+        F: Fn(u32) -> bool + 'a,
+    {
+        self.owned_by(is_owned)
             .filter(move |&local| targets.iter().any(|&target| matches_target(local, target)))
     }
 
-    /// Requires at least one match and rejects any matching listener not exclusively owned by `pid`.
-    /// Unlike [`Self::owned_matching`], this fails closed on conflicting or missing ownership.
-    pub fn verify_owner(&self, target: SocketAddr, pid: u32) -> Result<(), ListenerOwnershipError> {
+    /// Requires at least one match and rejects any matching listener not exclusively owned by
+    /// PIDs accepted by `is_owned`. Unlike [`Self::owned_matching`], this fails closed on
+    /// conflicting or missing ownership.
+    pub fn verify_owner(
+        &self,
+        target: SocketAddr,
+        is_owned: impl Fn(u32) -> bool,
+    ) -> Result<(), ListenerOwnershipError> {
         let mut found = false;
-        for &(local, owner) in &self.listeners {
-            if matches_target(local, target) {
-                if owner != Some(pid) {
+        for (local, pids) in &self.listeners {
+            if matches_target(*local, target) {
+                if !is_exclusively_owned(pids, &is_owned) {
                     return Err(ListenerOwnershipError::NotExclusive);
                 }
                 found = true;
@@ -78,18 +103,17 @@ impl TcpListeners {
     }
 }
 
-/// Reasons a target address cannot be attributed exclusively to a process.
+/// Reasons a target address cannot be attributed exclusively to an owned process tree.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ListenerOwnershipError {
-    #[error("matching TCP listener is not exclusively owned by this process")]
+    #[error("matching TCP listener is not exclusively owned by this process tree")]
     NotExclusive,
-    #[error("this process does not yet own a matching TCP listener")]
+    #[error("this process tree does not yet own a matching TCP listener")]
     NotListening,
 }
 
-fn exclusive_owner(pids: &[u32]) -> Option<u32> {
-    let (&first, rest) = pids.split_first()?;
-    rest.iter().all(|&pid| pid == first).then_some(first)
+fn is_exclusively_owned(pids: &[u32], is_owned: &impl Fn(u32) -> bool) -> bool {
+    !pids.is_empty() && pids.iter().all(|&pid| is_owned(pid))
 }
 
 fn matches_target(local: SocketAddr, target: SocketAddr) -> bool {
@@ -113,44 +137,51 @@ mod tests {
     fn strict_ownership_checks_every_matching_listener_including_wildcards() -> Result<()> {
         let target = "127.0.0.1:25575".parse()?;
         let dual_stack = "[::127.0.0.1]:25575".parse()?;
+        let owned = |pid| matches!(pid, 42 | 43);
         let mut snapshot = TcpListeners {
-            listeners: vec![(dual_stack, exclusive_owner(&[42, 42]))],
+            listeners: vec![(dual_stack, vec![42, 43])],
         };
-        assert_eq!(snapshot.verify_owner(target, 42), Ok(()));
+        assert_eq!(snapshot.verify_owner(target, owned), Ok(()));
         let unrelated = "127.0.0.2:25575".parse()?;
         assert_eq!(
-            snapshot.verify_owner(unrelated, 42),
+            snapshot.verify_owner(unrelated, owned),
             Err(ListenerOwnershipError::NotListening)
         );
 
+        // Two sockets owned by different PIDs in the same process tree deduplicate cleanly.
+        snapshot.listeners.push((dual_stack, vec![43]));
+        assert_eq!(snapshot.verify_owner(target, owned), Ok(()));
+        assert!(snapshot.owned_by(owned).eq([dual_stack]));
+        snapshot.listeners.pop();
+
         let wildcard = "0.0.0.0:25575".parse()?;
-        for pids in [&[][..], &[42, 43], &[43]] {
-            snapshot.listeners.insert(0, (wildcard, exclusive_owner(pids)));
+        for pids in [vec![], vec![42, 44], vec![44]] {
+            snapshot.listeners.insert(0, (wildcard, pids));
             assert_eq!(
-                snapshot.verify_owner(target, 42),
+                snapshot.verify_owner(target, owned),
                 Err(ListenerOwnershipError::NotExclusive)
             );
-            assert!(snapshot.owned_matching(42, &[target]).eq([dual_stack]));
+            assert!(snapshot.owned_matching(&[target], owned).eq([dual_stack]));
             snapshot.listeners.remove(0);
         }
 
         let target_v6 = "[::1]:25575".parse()?;
         let wildcard_v6 = "[::]:25575".parse()?;
         let v4_only = TcpListeners {
-            listeners: vec![(wildcard, Some(42))],
+            listeners: vec![(wildcard, vec![43])],
         };
-        assert_eq!(v4_only.verify_owner(target, 42), Ok(()));
+        assert_eq!(v4_only.verify_owner(target, owned), Ok(()));
         assert_eq!(
-            v4_only.verify_owner(target_v6, 42),
+            v4_only.verify_owner(target_v6, owned),
             Err(ListenerOwnershipError::NotListening)
         );
-        assert!(v4_only.owned_matching(42, &[target_v6]).next().is_none());
+        assert!(v4_only.owned_matching(&[target_v6], owned).next().is_none());
 
         let v6_any = TcpListeners {
-            listeners: vec![(wildcard_v6, Some(42))],
+            listeners: vec![(wildcard_v6, vec![43])],
         };
-        assert_eq!(v6_any.verify_owner(target, 42), Ok(()));
-        assert_eq!(v6_any.verify_owner(target_v6, 42), Ok(()));
+        assert_eq!(v6_any.verify_owner(target, owned), Ok(()));
+        assert_eq!(v6_any.verify_owner(target_v6, owned), Ok(()));
         Ok(())
     }
 }

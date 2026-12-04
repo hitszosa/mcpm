@@ -6,6 +6,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 
 #[derive(Debug)]
 pub(crate) struct Progress {
+    display: MultiProgress,
     bar: ProgressBar,
     task: &'static str,
     _logs: crate::logging::ProgressGuard,
@@ -24,12 +25,13 @@ impl Progress {
             ProgressDrawTarget::hidden()
         });
         let bar = display.add(bar);
-        let logs = crate::logging::attach_progress(Some(display));
+        let logs = crate::logging::attach_progress(Some(display.clone()));
         if crate::terminal::stderr_is_tty() {
             bar.enable_steady_tick(Duration::from_millis(100));
             bar.tick();
         }
         Self {
+            display,
             bar,
             task,
             _logs: logs,
@@ -86,6 +88,22 @@ impl Progress {
         self.bar.force_draw();
     }
 
+    /// Appends a plain single-line status bar beneath the main progress bar.
+    pub(crate) fn add_line(&self) -> ProgressBar {
+        self.display.add(plain_line_bar())
+    }
+
+    /// Inserts a plain single-line status bar immediately before `before`.
+    pub(crate) fn insert_line_before(&self, before: &ProgressBar) -> ProgressBar {
+        self.display.insert_before(before, plain_line_bar())
+    }
+
+    /// Clears and detaches a previously added sub-line bar from this progress group.
+    pub(crate) fn remove_line(&self, line: &ProgressBar) {
+        line.finish_and_clear();
+        self.display.remove(line);
+    }
+
     pub(crate) fn set_position(&self, position: usize) {
         self.bar.set_position(position as u64);
     }
@@ -95,7 +113,7 @@ impl Progress {
     }
 
     pub(crate) fn suspend<T>(&self, output: impl FnOnce() -> T) -> T {
-        self.bar.suspend(output)
+        self.display.suspend(output)
     }
 
     pub(crate) fn report(&self, error: &anyhow::Error) {
@@ -107,5 +125,12 @@ impl Progress {
 impl Drop for Progress {
     fn drop(&mut self) {
         self.bar.finish_and_clear();
+        let _ = self.display.clear();
     }
+}
+
+fn plain_line_bar() -> ProgressBar {
+    ProgressBar::hidden().with_style(
+        ProgressStyle::with_template("{msg}").expect("plain line template must be valid"),
+    )
 }

@@ -6,10 +6,12 @@ use mcpm_backend::operations::server::init::InitRconRequest;
 use mcpm_lib::local::mc::server::properties::{DEFAULT_RCON_PORT, parse_rcon_port};
 use mcpm_rich::rich;
 
-use super::terminal_input;
-use crate::display::{
-    rich::{Choice, line, prompt as format_prompt},
-    style::OutputStyle,
+use crate::{
+    commands::terminal_input,
+    display::{
+        rich::{Choice, line, prompt as format_prompt},
+        style::OutputStyle,
+    },
 };
 
 /// Prompts the user on the controlling terminal to enable (or disable incomplete) RCON settings.

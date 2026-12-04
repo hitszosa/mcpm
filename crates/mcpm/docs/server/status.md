@@ -99,7 +99,7 @@ Edits to `server.properties` made while Java is running take effect on the next 
 
 ### TCP listener observation
 
-When queried, mcpm reads OS TCP listening sockets owned by the current Java PID on the target host and matches them against the planned game port and the configured RCON endpoint:
+When queried, mcpm reads OS TCP listening sockets owned by the current managed Java process tree on the target host and matches them against the planned game port and the configured RCON endpoint:
 
 - **Matching sockets found**: shows `listening <addresses>`.
 - **No matching sockets**: shows `not listening`.

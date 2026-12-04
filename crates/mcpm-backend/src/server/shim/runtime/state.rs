@@ -3,18 +3,22 @@
 use super::{Channel, ExitReason, PlannedGamePortInfo, RconStatus, ServerStatus, State};
 use mcpm_lib::local::mc::{
     log::ServerStatusEvent,
-    server::{launch::LaunchExit, properties::RconEndpointConfig, restart::RestartDecision},
+    server::{
+        launch::{LaunchExit, ProcessTree},
+        properties::RconEndpointConfig,
+        restart::RestartDecision,
+    },
 };
 use std::time::{Duration, Instant};
 
-pub(super) struct StateMachine {
-    phase: Phase,
+pub(super) struct StateMachine<P = ProcessTree> {
+    phase: Phase<P>,
     pipe_drain_timeout: Duration,
 }
 
-impl StateMachine {
+impl<P: Clone> StateMachine<P> {
     pub(super) fn with_pipe_drain_timeout(
-        generation: Generation,
+        generation: Generation<P>,
         rcon_ready: bool,
         pipe_drain_timeout: Duration,
     ) -> Self {
@@ -24,7 +28,7 @@ impl StateMachine {
         }
     }
 
-    pub(super) fn generation(&self) -> Option<&Generation> {
+    pub(super) fn generation(&self) -> Option<&Generation<P>> {
         match &self.phase {
             Phase::Alive(alive) => Some(&alive.generation),
             _ => None,
@@ -113,14 +117,14 @@ impl StateMachine {
         Transition::new((), next != current)
     }
 
-    /// Returns the live Java PID while RCON probing is permitted for `generation`.
-    pub(super) fn probe(&self, generation: u64) -> Option<u32> {
+    /// Returns the live Java process handle while RCON probing is permitted for `generation`.
+    pub(super) fn probe(&self, generation: u64) -> Option<P> {
         match &self.phase {
             Phase::Alive(alive)
                 if alive.generation.id == generation
                     && matches!(alive.presentation.activity, Activity::Running) =>
             {
-                Some(alive.generation.pid)
+                Some(alive.generation.process.clone())
             }
             _ => None,
         }
@@ -161,13 +165,13 @@ impl StateMachine {
         Transition::new((), changed)
     }
 
-    pub(super) fn command(&mut self, allow_cancel: bool) -> Transition<CommandAction> {
+    pub(super) fn command(&mut self, allow_cancel: bool) -> Transition<CommandAction<P>> {
         let (channel, cancellation) = match &mut self.phase {
             Phase::Alive(alive) => {
                 let generation = &alive.generation;
                 return Transition::silent(CommandAction::Dispatch {
                     generation: generation.id,
-                    pid: generation.pid,
+                    process: generation.process.clone(),
                 });
             }
             Phase::Draining(DrainingState {
@@ -358,7 +362,11 @@ impl StateMachine {
         }
     }
 
-    pub(super) fn respawn(&mut self, generation: Generation, rcon_ready: bool) -> Transition<bool> {
+    pub(super) fn respawn(
+        &mut self,
+        generation: Generation<P>,
+        rcon_ready: bool,
+    ) -> Transition<bool> {
         let Phase::Restarting(restarting) = &self.phase else {
             unreachable!("only a scheduled restart can respawn");
         };
@@ -391,33 +399,33 @@ impl StateMachine {
     }
 }
 
-pub(super) struct Generation {
+pub(super) struct Generation<P = ProcessTree> {
     id: u64,
-    pid: u32,
+    process: P,
     started_at: Instant,
     planned_game_port: Option<PlannedGamePortInfo>,
     rcon_config: RconEndpointConfig,
 }
 
-impl Generation {
+impl<P> Generation<P> {
     pub(super) fn new(
         id: u64,
-        pid: u32,
+        process: P,
         started_at: Instant,
         planned_game_port: Option<PlannedGamePortInfo>,
         rcon_config: RconEndpointConfig,
     ) -> Self {
         Self {
             id,
-            pid,
+            process,
             started_at,
             planned_game_port,
             rcon_config,
         }
     }
 
-    pub(super) fn pid(&self) -> u32 {
-        self.pid
+    pub(super) fn process(&self) -> &P {
+        &self.process
     }
 
     pub(super) fn uptime_ms(&self, now: Instant) -> u64 {
@@ -429,8 +437,8 @@ impl Generation {
     }
 }
 
-enum Phase {
-    Alive(AliveState),
+enum Phase<P> {
+    Alive(AliveState<P>),
     Draining(DrainingState),
     Restarting(RestartingState),
     Exited {
@@ -439,13 +447,13 @@ enum Phase {
     },
 }
 
-struct AliveState {
-    generation: Generation,
+struct AliveState<P> {
+    generation: Generation<P>,
     presentation: Presentation,
 }
 
-impl AliveState {
-    fn new(generation: Generation, rcon_ready: bool) -> Self {
+impl<P> AliveState<P> {
+    fn new(generation: Generation<P>, rcon_ready: bool) -> Self {
         Self {
             generation,
             presentation: Presentation {
@@ -600,8 +608,8 @@ pub(super) enum Work {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum CommandAction {
-    Dispatch { generation: u64, pid: u32 },
+pub(super) enum CommandAction<P = ProcessTree> {
+    Dispatch { generation: u64, process: P },
     Cancelled(Channel),
     Unavailable { channel: Channel, restarting: bool },
 }
@@ -639,7 +647,7 @@ mod tests {
     use crate::operations::server::shim::PlannedPortSource;
     use std::num::NonZeroU16;
 
-    fn generation(id: u64, started_at: Instant, port: u16) -> Generation {
+    fn generation(id: u64, started_at: Instant, port: u16) -> Generation<u32> {
         Generation::new(
             id,
             700 + id as u32,
@@ -670,7 +678,7 @@ mod tests {
 
     const TEST_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-    fn machine(generation: Generation, rcon_ready: bool) -> StateMachine {
+    fn machine(generation: Generation<u32>, rcon_ready: bool) -> StateMachine<u32> {
         StateMachine::with_pipe_drain_timeout(generation, rcon_ready, TEST_PIPE_DRAIN_TIMEOUT)
     }
 
@@ -727,7 +735,7 @@ mod tests {
         );
         assert!(transition.action && transition.changed);
         let live = machine.generation().unwrap();
-        assert_eq!((live.id, live.pid, live.started_at), (1, 701, next));
+        assert_eq!((live.id, *live.process(), live.started_at), (1, 701, next));
         assert!(matches!(live.endpoints(), (
             Some(PlannedGamePortInfo { port, source: PlannedPortSource::Properties }),
             RconEndpointConfig::Configured { port: 25571, .. }

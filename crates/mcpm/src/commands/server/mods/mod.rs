@@ -12,6 +12,7 @@ mod graph_input;
 mod info;
 mod input;
 mod inspection;
+mod install;
 mod list;
 mod source;
 
@@ -37,7 +38,9 @@ enum ModsCommand {
     Deps(deps::DepsArgs),
     /// Compute file size and digests for selected server mod archives (Console, Raw).
     Digest(digest::DigestArgs),
-    /// Search remote sources, browse compatible files, and identify server mods.
+    /// Install remote mods directly into the server's mods directory (Console, Raw).
+    Install(install::InstallArgs),
+    /// Search remote sources, browse or download compatible files, and identify server mods.
     Source(source::SourceArgs),
 }
 
@@ -50,6 +53,7 @@ pub(super) fn run(args: ModsArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
         ModsCommand::Info(args) => info::run(args, ssh),
         ModsCommand::Deps(args) => deps::run(args, ssh),
         ModsCommand::Digest(args) => digest::run(args, ssh),
+        ModsCommand::Install(args) => install::run(args, ssh),
         ModsCommand::Source(args) => source::run(args, ssh),
     }
 }

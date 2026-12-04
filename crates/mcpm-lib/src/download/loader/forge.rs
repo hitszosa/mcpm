@@ -1,15 +1,43 @@
 //! Forge installer version resolution, dual-format matching, and official Maven URL construction.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use url::Url;
 
 use super::{InstallerRelease, LoaderFamily, finalize_release, parse_numeric_segments};
 use crate::download::{
-    Downloader, Event, append_path_segments,
+    CatalogEndpoint, Downloader, Event, OfficialEndpoints, append_path_segments,
     catalog::{ForgePromotions, ForgeVersionEntry},
 };
+
+/// Canonical upstream endpoint and single decoder for Forge's Maven version metadata.
+pub(crate) fn official_versions_endpoint(
+    endpoints: &OfficialEndpoints,
+) -> Result<CatalogEndpoint<Vec<ForgeVersionEntry>>> {
+    Ok(CatalogEndpoint {
+        url: append_path_segments(
+            &endpoints.forge_maven,
+            &["maven-metadata.xml"],
+            "Forge metadata",
+        )?,
+        decode: decode_forge_versions,
+    })
+}
+
+/// Canonical upstream endpoint and single decoder for Forge's `promotions_slim.json`.
+pub(crate) fn official_promotions_endpoint(
+    endpoints: &OfficialEndpoints,
+) -> Result<CatalogEndpoint<ForgePromotions>> {
+    Ok(CatalogEndpoint {
+        url: Url::parse(&endpoints.forge_promotions)?,
+        decode: decode_forge_promotions,
+    })
+}
 
 struct ResolvedForgeEntry {
     loader_version: String,
@@ -26,7 +54,7 @@ pub(super) async fn resolve(
     let promoted = match requested {
         Some(_) => None,
         None => {
-            let promos_official = downloader.official().forge_promotions_endpoint()?;
+            let promos_official = official_promotions_endpoint(downloader.official())?;
             let observer_failed = AtomicBool::new(false);
             let promo_progress = |event: Event<'_>| {
                 let result = progress(event);
@@ -58,7 +86,7 @@ pub(super) async fn resolve(
         }
     };
 
-    let versions_official = downloader.official().forge_versions_endpoint()?;
+    let versions_official = official_versions_endpoint(downloader.official())?;
     let (entry, jar_url) = downloader
         .query_catalog_with_progress(
             versions_official,
@@ -213,6 +241,66 @@ fn installer_jar_url_from(forge_maven: &str, maven_coord: &str) -> Result<Url> {
         &[maven_coord, &format!("forge-{maven_coord}-installer.jar")],
         "Forge Maven coordinate",
     )
+}
+
+fn decode_forge_versions(bytes: &[u8]) -> Result<Vec<ForgeVersionEntry>> {
+    Ok(parse_maven_versions(bytes, "Forge")?
+        .into_iter()
+        .filter(|raw| !raw.contains(['/', '\\']))
+        .map(|maven_coord| ForgeVersionEntry {
+            maven_coord,
+            mc_version: None,
+            loader_version: None,
+        })
+        .collect())
+}
+
+fn decode_forge_promotions(bytes: &[u8]) -> Result<ForgePromotions> {
+    let document: ForgePromotionsDoc =
+        serde_json::from_slice(bytes).context("invalid Forge promotions_slim.json")?;
+    let mut recommended = HashMap::new();
+    let mut latest = HashMap::new();
+    for (key, version) in document.promos {
+        if version.trim().is_empty() {
+            continue;
+        }
+        if let Some(mc) = key.strip_suffix("-recommended")
+            && !mc.is_empty()
+        {
+            recommended.insert(mc.to_owned(), version);
+        } else if let Some(mc) = key.strip_suffix("-latest")
+            && !mc.is_empty()
+        {
+            latest.insert(mc.to_owned(), version);
+        }
+    }
+    Ok(ForgePromotions {
+        recommended,
+        latest,
+    })
+}
+
+fn parse_maven_versions(bytes: &[u8], label: &str) -> Result<Vec<String>> {
+    let xml = std::str::from_utf8(bytes)
+        .with_context(|| format!("{label} maven-metadata.xml is not valid UTF-8"))?;
+    let document = roxmltree::Document::parse(xml)
+        .with_context(|| format!("invalid {label} maven-metadata.xml"))?;
+    let versions = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "versions")
+        .with_context(|| format!("missing <versions> in {label} maven-metadata.xml"))?;
+    Ok(versions
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "version")
+        .filter_map(|node| node.text().map(str::trim))
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct ForgePromotionsDoc {
+    promos: HashMap<String, String>,
 }
 
 #[cfg(test)]

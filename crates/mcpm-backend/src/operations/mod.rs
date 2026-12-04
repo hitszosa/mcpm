@@ -56,6 +56,7 @@ pub fn registry() -> Result<Registry> {
     registry.register::<mods::deps::Deps>()?;
     registry.register::<mods::source::search::Search>()?;
     registry.register::<mods::source::files::Files>()?;
+    registry.register::<mods::source::download::Download>()?;
     registry.register::<mods::source::identify::Identify>()?;
     registry.register::<mods::cache::Cache>()?;
     registry.register::<cache::refresh::Meta>()?;

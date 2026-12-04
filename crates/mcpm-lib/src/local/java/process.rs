@@ -3,9 +3,11 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    fmt,
     io::Write,
     path::Path,
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    sync::{Arc, Weak},
 };
 
 use anyhow::{Context, Result};
@@ -21,13 +23,96 @@ pub struct ProcessSpec<'a> {
     pub argument_file: bool,
 }
 
+/// Live, read-only handle to the OS process tree owned by a [`ManagedProcess`].
+///
+/// Cloning is cheap and never extends the lifetime of the underlying OS job handle.
+#[derive(Clone)]
+pub struct ProcessTree {
+    root_pid: u32,
+    #[cfg(unix)]
+    alive: Weak<()>,
+    #[cfg(windows)]
+    job: Weak<platform::Job>,
+}
+
+impl ProcessTree {
+    /// PID of the directly spawned root child process.
+    pub fn root_pid(&self) -> u32 {
+        self.root_pid
+    }
+
+    /// Captures an ownership view for matching OS process IDs.
+    ///
+    /// On Windows this snapshots the Job Object's current process list; on Unix it validates
+    /// current process-group membership while the owning [`ManagedProcess`] stays alive.
+    /// Once the owning [`ManagedProcess`] is reaped or dropped, all checks return `false`.
+    pub fn snapshot(&self) -> Result<ProcessOwnership> {
+        #[cfg(unix)]
+        {
+            Ok(ProcessOwnership {
+                root_pid: self.root_pid,
+                alive: self.alive.clone(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let Some(job) = self.job.upgrade() else {
+                return Ok(ProcessOwnership { pids: Vec::new() });
+            };
+            Ok(ProcessOwnership {
+                pids: job.process_ids()?,
+            })
+        }
+    }
+}
+
+impl fmt::Debug for ProcessTree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProcessTree")
+            .field("root_pid", &self.root_pid)
+            .finish()
+    }
+}
+
+/// Ownership view produced by [`ProcessTree::snapshot`].
+pub struct ProcessOwnership {
+    #[cfg(unix)]
+    root_pid: u32,
+    #[cfg(unix)]
+    alive: Weak<()>,
+    #[cfg(windows)]
+    pids: Vec<u32>,
+}
+
+impl ProcessOwnership {
+    /// Returns whether `pid` belongs to the managed process tree.
+    pub fn contains(&self, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            // Verify liveness before and after `getpgid` so a concurrently reaped and recycled
+            // root PID can never match.
+            if self.alive.upgrade().is_none() {
+                return false;
+            }
+            let matched = platform::in_process_group(pid, self.root_pid);
+            matched && self.alive.upgrade().is_some()
+        }
+        #[cfg(windows)]
+        {
+            self.pids.binary_search(&pid).is_ok()
+        }
+    }
+}
+
 /// Owns a spawned Java process tree and any temporary `@argfile` resource.
 pub struct ManagedProcess {
     child: Child,
     reaped: bool,
     _argument_file: Option<tempfile::NamedTempFile>,
+    #[cfg(unix)]
+    alive: Option<Arc<()>>,
     #[cfg(windows)]
-    job: platform::Job,
+    job: Arc<platform::Job>,
 }
 
 impl ManagedProcess {
@@ -51,6 +136,10 @@ impl ManagedProcess {
             None
         };
         platform::configure(&mut command);
+        // Create and configure the Windows Job before spawning so only AssignProcessToJobObject
+        // runs after CreateProcess returns.
+        #[cfg(windows)]
+        let job = Arc::new(platform::Job::create()?);
         let child = command
             .spawn()
             .map_err(|source| executable::map_spawn_error(source, spec.executable, spec.directory))
@@ -63,18 +152,17 @@ impl ManagedProcess {
         #[cfg(windows)]
         let mut child = child;
         #[cfg(windows)]
-        let job = match platform::Job::assign(&child) {
-            Ok(job) => job,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        };
+        if let Err(error) = job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         Ok(Self {
             child,
             reaped: false,
             _argument_file: argument_file,
+            #[cfg(unix)]
+            alive: Some(Arc::new(())),
             #[cfg(windows)]
             job,
         })
@@ -83,6 +171,17 @@ impl ManagedProcess {
     /// Identity of the owned child process.
     pub fn id(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Read-only handle for checking whether an OS PID belongs to this managed process tree.
+    pub fn process_tree(&self) -> ProcessTree {
+        ProcessTree {
+            root_pid: self.child.id(),
+            #[cfg(unix)]
+            alive: self.alive.as_ref().map_or_else(Weak::new, Arc::downgrade),
+            #[cfg(windows)]
+            job: Arc::downgrade(&self.job),
+        }
     }
 
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {
@@ -102,6 +201,10 @@ impl ManagedProcess {
             return Ok(None);
         };
         self.reaped = true;
+        #[cfg(unix)]
+        {
+            self.alive = None;
+        }
         Ok(Some(status))
     }
 
@@ -109,6 +212,10 @@ impl ManagedProcess {
     pub fn wait(&mut self) -> Result<ExitStatus> {
         let status = self.child.wait().context("failed to wait for Java")?;
         self.reaped = true;
+        #[cfg(unix)]
+        {
+            self.alive = None;
+        }
         Ok(status)
     }
 
@@ -129,6 +236,11 @@ impl ManagedProcess {
 
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            // Release liveness before reaping so a recycled root PID cannot match concurrent probes.
+            self.alive = None;
+        }
         if !self.reaped {
             let _ = self.kill();
             let _ = self.child.wait();
@@ -178,22 +290,34 @@ mod platform {
         }
         Ok(())
     }
+
+    pub(super) fn in_process_group(pid: u32, expected_group: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            return false;
+        }
+        let pgid = unsafe { libc::getpgid(pid) };
+        pgid >= 0 && pgid as u32 == expected_group
+    }
 }
 
 #[cfg(windows)]
 mod platform {
     use super::*;
     use std::{
-        mem::{size_of, zeroed},
+        mem::{align_of, offset_of, size_of, zeroed},
         os::windows::{io::AsRawHandle, process::CommandExt},
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{CloseHandle, ERROR_MORE_DATA, HANDLE},
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject, TerminateJobObject,
+                JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
+                QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
             },
             Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW},
         },
@@ -205,15 +329,14 @@ mod platform {
 
     pub(super) struct Job(HANDLE);
     unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
 
     impl Job {
-        pub(super) fn assign(child: &Child) -> Result<Self> {
+        pub(super) fn create() -> Result<Self> {
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            anyhow::ensure!(
-                !handle.is_null(),
-                "failed to create Java job: {}",
-                std::io::Error::last_os_error()
-            );
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error()).context("failed to create Java job");
+            }
             let job = Self(handle);
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -229,11 +352,89 @@ mod platform {
                 return Err(std::io::Error::last_os_error())
                     .context("failed to configure Java job");
             }
-            if unsafe { AssignProcessToJobObject(handle, child.as_raw_handle()) } == 0 {
+            Ok(job)
+        }
+
+        pub(super) fn assign(&self, child: &Child) -> Result<()> {
+            if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) } == 0 {
                 return Err(std::io::Error::last_os_error())
                     .context("failed to assign Java to job");
             }
-            Ok(job)
+            Ok(())
+        }
+
+        pub(super) fn process_ids(&self) -> Result<Vec<u32>> {
+            const {
+                assert!(align_of::<usize>() >= align_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>());
+                assert!(
+                    offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+                        .is_multiple_of(align_of::<usize>())
+                );
+            }
+            let header_bytes = offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList);
+            let mut capacity = 16usize;
+            for _ in 0..8 {
+                let words = header_bytes.div_ceil(size_of::<usize>()) + capacity;
+                let mut buffer = vec![0usize; words];
+                let buffer_bytes = buffer.len() * size_of::<usize>();
+                let mut returned = 0u32;
+                let ok = unsafe {
+                    QueryInformationJobObject(
+                        self.0,
+                        JobObjectBasicProcessIdList,
+                        buffer.as_mut_ptr().cast(),
+                        u32::try_from(buffer_bytes)
+                            .context("Java job process list buffer exceeded u32")?,
+                        &mut returned,
+                    )
+                };
+                if ok == 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() == Some(ERROR_MORE_DATA as i32) {
+                        let assigned = unsafe {
+                            (*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>())
+                                .NumberOfAssignedProcesses
+                        } as usize;
+                        capacity = assigned.max(capacity * 2);
+                        continue;
+                    }
+                    return Err(error).context("failed to query Java job processes");
+                }
+                let (assigned, count) = unsafe {
+                    let header = &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>();
+                    (
+                        header.NumberOfAssignedProcesses as usize,
+                        header.NumberOfProcessIdsInList as usize,
+                    )
+                };
+                if assigned > count {
+                    capacity = assigned.max(capacity * 2);
+                    continue;
+                }
+                anyhow::ensure!(
+                    header_bytes.saturating_add(count.saturating_mul(size_of::<usize>()))
+                        <= buffer_bytes,
+                    "Java job process list count {count} exceeded buffer capacity"
+                );
+                // Derive from `buffer.as_ptr()` rather than `&header.ProcessIdList` to keep
+                // full buffer provenance across all `count` entries.
+                let list_ptr = unsafe {
+                    buffer
+                        .as_ptr()
+                        .cast::<u8>()
+                        .add(header_bytes)
+                        .cast::<usize>()
+                };
+                let raw_pids = unsafe { std::slice::from_raw_parts(list_ptr, count) };
+                let mut pids: Vec<u32> = raw_pids
+                    .iter()
+                    .filter_map(|&pid| u32::try_from(pid).ok())
+                    .collect();
+                pids.sort_unstable();
+                pids.dedup();
+                return Ok(pids);
+            }
+            anyhow::bail!("Java job process list kept growing while querying")
         }
 
         pub(super) fn kill(&self) -> Result<()> {
@@ -251,5 +452,72 @@ mod platform {
                 CloseHandle(self.0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+
+    #[test]
+    fn process_tree_tracks_wrapper_descendants_and_fails_closed_after_drop() -> Result<()> {
+        let dir = std::env::temp_dir();
+        let environment: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+        #[cfg(unix)]
+        let (executable, arguments) = (
+            Path::new("/bin/sh"),
+            vec!["-c".to_owned(), "sleep 30 & echo $!; wait".to_owned()],
+        );
+        #[cfg(windows)]
+        let (executable, arguments) = (
+            Path::new("powershell.exe"),
+            vec![
+                "-NoProfile".to_owned(),
+                "-Command".to_owned(),
+                "$p = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 30' -PassThru -WindowStyle Hidden; Write-Output $p.Id; Wait-Process -Id $p.Id".to_owned(),
+            ],
+        );
+
+        let mut process = ManagedProcess::spawn(ProcessSpec {
+            executable,
+            directory: &dir,
+            environment: &environment,
+            arguments: &arguments,
+            argument_file: false,
+        })?;
+        let root_pid = process.id();
+        let tree = process.process_tree();
+        assert_eq!(tree.root_pid(), root_pid);
+
+        let mut stdout = BufReader::new(process.take_stdout().context("missing stdout")?);
+        let mut line = String::new();
+        stdout.read_line(&mut line)?;
+        let child_pid: u32 = line
+            .trim()
+            .parse()
+            .with_context(|| format!("expected descendant pid, got {line:?}"))?;
+        assert_ne!(child_pid, root_pid);
+
+        let live = tree.snapshot()?;
+        assert!(
+            live.contains(root_pid),
+            "root pid {root_pid} should be owned"
+        );
+        assert!(
+            live.contains(child_pid),
+            "descendant pid {child_pid} should be owned"
+        );
+        assert!(
+            !live.contains(std::process::id()),
+            "parent test pid must not be owned"
+        );
+        assert!(!live.contains(0), "pid 0 must not be owned");
+
+        drop(process);
+        let after_drop = tree.snapshot()?;
+        assert!(!after_drop.contains(root_pid));
+        assert!(!after_drop.contains(child_pid));
+        Ok(())
     }
 }

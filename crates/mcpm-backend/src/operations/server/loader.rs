@@ -3,7 +3,8 @@
 //!
 //! Coordinates read-only preflight (with pending-journal recovery on detection), upstream
 //! installer resolution, incremental `.mcpm/.gitignore` updates, isolated staging execution
-//! with pre-commit cancellation, exclusive lock publication via [`loader_install::publish_locked`],
+//! with multi-source `mcloader-injector` v0.1.1 fallback and structured event streaming,
+//! pre-commit cancellation, exclusive lock publication via [`loader_install::publish_locked`],
 //! and post-commit [`ServerInfo`] inspection without creating an empty `mods/` directory.
 
 use std::{
@@ -19,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use mcpm_exec::operation::{Operation, StreamSender, StreamingOutput};
 use mcpm_lib::{
     download::{
-        self, DownloadConfig, Downloader, MappingTable,
+        self, DownloadConfig, Downloader,
         loader::{self, LoaderFamily},
         sources,
     },
@@ -28,8 +29,8 @@ use mcpm_lib::{
         mc::server::{
             MinecraftServer, MinecraftServerError, config, launch,
             loader_install::{
-                self, InstallRequest, InstallerFailed, MirrorAgentSpec, PendingPublication,
-                PreflightSnapshot, StagingDir,
+                self, InjectorEvent, InjectorPlan, InstallEvent, InstallRequest, InstallerFailed,
+                MirrorAgentSpec, PendingPublication, PreflightSnapshot, StagingDir,
             },
         },
     },
@@ -38,6 +39,8 @@ use serde::{Deserialize, Serialize};
 
 use super::info::{ServerInfo, StartCommand};
 use crate::{server::shim, workspace};
+
+const INSTALLER_EVENT_CHANNEL_CAPACITY: usize = 128;
 
 /// Streaming operation converting an existing v4 Vanilla server into a Modded server in place.
 pub struct AddLoader;
@@ -108,7 +111,7 @@ pub(super) struct PreparedLoader {
     pub loader_version: String,
 }
 
-/// Stable streaming event contract for direct and mirror-injected installer execution.
+/// Streaming event contract for multi-source instrumented installer execution.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum AddLoaderEvent {
     Stage {
@@ -120,10 +123,10 @@ pub enum AddLoaderEvent {
         received: u64,
         total: Option<u64>,
     },
-    InstallerAttempt {
-        source: String,
-        attempt: usize,
+    InstallerStarted {
+        sources: Vec<String>,
     },
+    InstallerActivity(InstallerActivity),
     Notice(String),
     Completed(Box<ServerInfo>),
 }
@@ -140,17 +143,25 @@ pub enum AddLoaderStage {
     Publish,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct InstallerSourcePlan {
-    source_id: String,
-    table: MappingTable,
-    notice: Option<String>,
-}
-
-impl InstallerSourcePlan {
-    fn uses_mirror_agent(&self) -> bool {
-        !self.table.is_empty()
-    }
+/// Live installer activity streamed during the [`AddLoaderStage::Install`] stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallerActivity {
+    Download {
+        source: String,
+        url: String,
+        target: String,
+    },
+    Fallback {
+        from: String,
+        to: String,
+        url: String,
+        target: String,
+        reason: String,
+    },
+    Stdout {
+        line: String,
+    },
 }
 
 /// Ensures the blocking installer cancellation flag is flipped synchronously if the async
@@ -175,25 +186,22 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Validated installer source selection and optional verified Host mirror agent path.
+/// Validated multi-source installer plan and verified Host mirror agent path.
 pub(super) struct PreparedInstallerPlan {
-    source_plan: InstallerSourcePlan,
-    host_agent_jar: Option<PathBuf>,
+    injector_plan: InjectorPlan,
+    host_agent_jar: PathBuf,
 }
 
-/// Validates installer source compatibility and bundled mirror-agent integrity (when needed)
-/// on a blocking thread before doing any network or disk work.
+/// Validates installer static-forwarding sources and bundled `mcloader-injector-agent.jar`
+/// integrity on a blocking thread before performing any network or disk work.
 pub(super) async fn prepare_installer_plan(
     downloader: &Downloader,
 ) -> Result<PreparedInstallerPlan> {
-    let source_plan = select_installer_source(downloader)?;
-    let host_agent_jar = if source_plan.uses_mirror_agent() {
-        Some(tokio::task::spawn_blocking(crate::artifacts::loader_injector_agent).await??)
-    } else {
-        None
-    };
+    let injector_plan = InjectorPlan::from_sources(downloader.sources(), downloader.options())?;
+    let host_agent_jar =
+        tokio::task::spawn_blocking(crate::artifacts::loader_injector_agent).await??;
     Ok(PreparedInstallerPlan {
-        source_plan,
+        injector_plan,
         host_agent_jar,
     })
 }
@@ -256,7 +264,7 @@ where
 }
 
 /// Executes the complete 6-stage loader installation pipeline onto an existing v4 Vanilla
-/// server directory, forwarding progress and notices through `map_event`.
+/// server directory, forwarding progress, notices, and live installer activities through `map_event`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn install_on_existing_server<E, F>(
     path: PathBuf,
@@ -284,28 +292,31 @@ where
     )
     .await?;
 
-    let (source_plan, host_agent_jar, snapshot) = match prepared_plan {
+    let (injector_plan, host_agent_jar, snapshot) = match prepared_plan {
         Some(plan) => {
             let snapshot = tokio::task::spawn_blocking(move || preflight_host(&path)).await??;
-            (plan.source_plan, plan.host_agent_jar, snapshot)
+            (plan.injector_plan, plan.host_agent_jar, snapshot)
         }
         None => {
-            let source_plan = select_installer_source(downloader)?;
-            let needs_agent = source_plan.uses_mirror_agent();
+            let injector_plan =
+                InjectorPlan::from_sources(downloader.sources(), downloader.options())?;
             let (host_agent_jar, snapshot) =
-                tokio::task::spawn_blocking(move || -> Result<(Option<PathBuf>, PreflightSnapshot)> {
-                    let agent = if needs_agent {
-                        Some(crate::artifacts::loader_injector_agent()?)
-                    } else {
-                        None
-                    };
+                tokio::task::spawn_blocking(move || -> Result<(PathBuf, PreflightSnapshot)> {
                     let snapshot = preflight_host(&path)?;
+                    let agent = crate::artifacts::loader_injector_agent()?;
                     Ok((agent, snapshot))
                 })
                 .await??;
-            (source_plan, host_agent_jar, snapshot)
+            (injector_plan, host_agent_jar, snapshot)
         }
     };
+
+    let active_sources: Vec<String> = injector_plan
+        .source_ids()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let skipped_notice = format_skipped_sources_notice(&injector_plan);
 
     // Stage 2: resolve fixed InstallerRelease upstream (still zero disk writes).
     send_mapped(
@@ -353,17 +364,11 @@ where
     let (staging, mirror_agent) = {
         let root = snapshot.root.clone();
         let wd_rel = snapshot.working_directory_rel.clone();
-        let table = source_plan.table;
-        tokio::task::spawn_blocking(move || -> Result<(StagingDir, Option<MirrorAgentSpec>)> {
+        tokio::task::spawn_blocking(move || -> Result<(StagingDir, MirrorAgentSpec)> {
             workspace::ensure_gitignore(&root)?;
             let staging = StagingDir::create(&root, &wd_rel)?;
-            let mirror_agent = match host_agent_jar {
-                Some(agent_source) => {
-                    let agent_jar = staging.stage_agent_jar(&agent_source)?;
-                    Some(MirrorAgentSpec { agent_jar, table })
-                }
-                None => None,
-            };
+            let agent_jar = staging.stage_agent_jar(&host_agent_jar)?;
+            let mirror_agent = injector_plan.into_spec(agent_jar, true);
             Ok((staging, mirror_agent))
         })
         .await??
@@ -414,17 +419,16 @@ where
         .await?;
     }
 
-    if let Some(notice) = source_plan.notice {
+    if let Some(notice) = skipped_notice {
         send_mapped(sender, &map_event, AddLoaderEvent::Notice(notice)).await?;
     }
 
-    let source_id = source_plan.source_id;
+    let sources_summary = active_sources.join(" -> ");
     send_mapped(
         sender,
         &map_event,
-        AddLoaderEvent::InstallerAttempt {
-            source: source_id.clone(),
-            attempt: 1,
+        AddLoaderEvent::InstallerStarted {
+            sources: active_sources.clone(),
         },
     )
     .await?;
@@ -433,7 +437,7 @@ where
         &map_event,
         AddLoaderEvent::Stage {
             stage: AddLoaderStage::Install,
-            message: format!("Running {installer_label} · {source_id}..."),
+            message: format!("Running {installer_label} · {sources_summary}..."),
         },
     )
     .await?;
@@ -451,21 +455,83 @@ where
         }
     });
 
-    let (verify_tx, verify_rx) = tokio::sync::oneshot::channel::<()>();
-    let verify_forwarder = tokio::spawn({
+    enum StructuredEvent {
+        Injector(InjectorEvent),
+        Verifying,
+    }
+
+    let (structured_tx, mut structured_rx) =
+        tokio::sync::mpsc::channel::<StructuredEvent>(INSTALLER_EVENT_CHANNEL_CAPACITY);
+    let (stdout_tx, mut stdout_rx) = tokio::sync::watch::channel::<Option<String>>(None);
+    let event_forwarder = tokio::spawn({
         let sender = sender.clone();
         let map_event = map_event.clone();
         async move {
-            if verify_rx.await.is_ok() {
-                let _ = send_mapped(
-                    &sender,
-                    &map_event,
-                    AddLoaderEvent::Stage {
-                        stage: AddLoaderStage::Verify,
-                        message: "Verifying staged loader installation...".to_owned(),
-                    },
-                )
-                .await;
+            let mut structured_closed = false;
+            let mut stdout_closed = false;
+            while !structured_closed || !stdout_closed {
+                tokio::select! {
+                    biased;
+                    maybe = structured_rx.recv(), if !structured_closed => {
+                        let Some(event) = maybe else {
+                            structured_closed = true;
+                            continue;
+                        };
+                        let mapped_event = match event {
+                            StructuredEvent::Injector(InjectorEvent::Download {
+                                source,
+                                url,
+                                target,
+                            }) => AddLoaderEvent::InstallerActivity(InstallerActivity::Download {
+                                source,
+                                url,
+                                target,
+                            }),
+                            StructuredEvent::Injector(InjectorEvent::Fallback {
+                                from,
+                                to,
+                                url,
+                                target,
+                                reason,
+                            }) => AddLoaderEvent::InstallerActivity(InstallerActivity::Fallback {
+                                from,
+                                to,
+                                url,
+                                target,
+                                reason,
+                            }),
+                            StructuredEvent::Verifying => {
+                                // Stop forwarding late stdout lines once Verify begins.
+                                stdout_closed = true;
+                                AddLoaderEvent::Stage {
+                                    stage: AddLoaderStage::Verify,
+                                    message: "Verifying staged loader installation...".to_owned(),
+                                }
+                            }
+                        };
+                        if send_mapped(&sender, &map_event, mapped_event).await.is_err() {
+                            break;
+                        }
+                    }
+                    changed = stdout_rx.changed(), if !stdout_closed => {
+                        if changed.is_err() {
+                            stdout_closed = true;
+                            continue;
+                        }
+                        let line = stdout_rx.borrow_and_update().clone();
+                        if let Some(line) = line
+                            && send_mapped(
+                                &sender,
+                                &map_event,
+                                AddLoaderEvent::InstallerActivity(InstallerActivity::Stdout { line }),
+                            )
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
             }
         }
     });
@@ -483,22 +549,35 @@ where
                 family,
                 loader_version: &loader_version,
                 force,
-                agent: mirror_agent.as_ref(),
+                agent: Some(&mirror_agent),
                 round: 1,
                 cancel: Some(cancel.as_ref()),
             },
             &default_java,
-            || {
-                let _ = verify_tx.send(());
+            &|event| match event {
+                // Never block subprocess reader threads on slow remote streams.
+                InstallEvent::Injector(injector_event) => {
+                    let _ = structured_tx.try_send(StructuredEvent::Injector(injector_event));
+                }
+                // Latest-only coalescing ensures stdout bursts never starve download/fallback events.
+                InstallEvent::StdoutLine(line) => {
+                    stdout_tx.send_replace(Some(line));
+                }
+                // Emitted after the installer process has exited; safe to deliver in order.
+                InstallEvent::Verifying => {
+                    let _ = structured_tx.blocking_send(StructuredEvent::Verifying);
+                }
             },
         );
+        drop(structured_tx);
+        drop(stdout_tx);
         (snapshot, staging, result)
     })
     .await?;
 
     cancel_guard.disarm();
     cancel_watcher.abort();
-    let _ = verify_forwarder.await;
+    let _ = event_forwarder.await;
     let (snapshot, staging, staged_result) = stage_result;
     let staged = staged_result
         .map_err(|error| {
@@ -506,9 +585,12 @@ where
                 .chain()
                 .any(|cause| cause.downcast_ref::<InstallerFailed>().is_some())
             {
-                error.context(format!(
-                    "loader installer failed using download source '{source_id}'"
-                ))
+                let label = if active_sources.len() == 1 {
+                    format!("download source '{}'", active_sources[0])
+                } else {
+                    format!("download sources '{}'", active_sources.join(", "))
+                };
+                error.context(format!("loader installer failed using {label}"))
             } else {
                 error
             }
@@ -564,6 +646,18 @@ where
     Ok(server_info)
 }
 
+fn format_skipped_sources_notice(plan: &InjectorPlan) -> Option<String> {
+    let skipped = plan.skipped_sources();
+    if skipped.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Skipping dynamic download source(s) ({}) without static URL forwarding for installer internal downloads; using {}.",
+        skipped.join(", "),
+        plan.source_ids().join(" -> "),
+    ))
+}
+
 async fn send_mapped<E, F>(
     sender: &StreamSender<E>,
     map_event: &F,
@@ -603,38 +697,6 @@ fn preflight_host(path: &Path) -> Result<PreflightSnapshot> {
         }
         Err(error) => Err(error),
     }
-}
-
-/// Selects the first configured source exporting a static [`MappingTable`] (non-empty for
-/// mirror injection, empty for direct execution). Sources returning `None` are skipped with a
-/// notice; if no configured source supports static mapping or direct execution, fails explicitly.
-fn select_installer_source(downloader: &Downloader) -> Result<InstallerSourcePlan> {
-    if downloader.sources().is_empty() {
-        bail!("no download sources are configured for loader installation");
-    }
-    let mut skipped_dynamic = Vec::new();
-    for source in downloader.sources() {
-        if let Some(table) = source.mapping_table()? {
-            let notice = (!skipped_dynamic.is_empty()).then(|| {
-                format!(
-                    "Skipping dynamic download source(s) ({}) without a static prefix mapping table for installer internal downloads; using '{}'.",
-                    skipped_dynamic.join(", "),
-                    source.id(),
-                )
-            });
-            return Ok(InstallerSourcePlan {
-                source_id: source.id().to_owned(),
-                table,
-                notice,
-            });
-        }
-        skipped_dynamic.push(source.id().to_owned());
-    }
-
-    bail!(
-        "none of the configured download sources ({}) can provide a static prefix mapping table or direct connection for loader installers",
-        skipped_dynamic.join(", ")
-    );
 }
 
 #[derive(Clone)]
@@ -752,35 +814,41 @@ mod tests {
     }
 
     #[test]
-    fn installer_source_selection_skips_dynamic_sources_and_rejects_unusable_lists() {
-        use std::sync::Arc;
+    fn installer_plan_collects_all_static_sources_and_skips_dynamic_ones() {
         use mcpm_lib::download::{
             DownloadSource,
-            sources::{MappedSource, OfficialSource},
+            sources::{MappedSource, OfficialSource, bmclapi},
         };
 
-        let dynamic = |id| Arc::new(MappedSource::new(id, vec![]).unwrap()) as Arc<dyn DownloadSource>;
+        let dynamic =
+            |id| Arc::new(MappedSource::new(id, vec![]).unwrap()) as Arc<dyn DownloadSource>;
         let official = || Arc::new(OfficialSource::default()) as Arc<dyn DownloadSource>;
+        let mirror = || Arc::new(bmclapi().unwrap()) as Arc<dyn DownloadSource>;
 
-        let all_dynamic =
-            Downloader::new(vec![dynamic("dyn-a"), dynamic("dyn-b")], DownloadOptions::default())
-                .unwrap();
-        let error = select_installer_source(&all_dynamic).unwrap_err();
+        let all_dynamic = Downloader::new(
+            vec![dynamic("dyn-a"), dynamic("dyn-b")],
+            DownloadOptions::default(),
+        )
+        .unwrap();
+        let error =
+            InjectorPlan::from_sources(all_dynamic.sources(), all_dynamic.options()).unwrap_err();
         assert!(error.to_string().contains("dyn-a, dyn-b"));
 
-        let mixed =
-            Downloader::new(vec![dynamic("dyn-a"), official()], DownloadOptions::default())
-                .unwrap();
-        let plan = select_installer_source(&mixed).unwrap();
-        assert_eq!(plan.source_id, "official");
-        assert!(!plan.uses_mirror_agent());
-        let notice = plan.notice.expect("skipping a dynamic source emits a notice");
-        assert!(notice.contains("dyn-a") && notice.contains("official"));
+        let mixed = Downloader::new(
+            vec![dynamic("dyn-a"), mirror(), official()],
+            DownloadOptions::default(),
+        )
+        .unwrap();
+        let plan = InjectorPlan::from_sources(mixed.sources(), mixed.options()).unwrap();
+        assert_eq!(plan.source_ids(), vec!["bmclapi", "official"]);
+        let notice =
+            format_skipped_sources_notice(&plan).expect("skipping a dynamic source emits a notice");
+        assert!(notice.contains("dyn-a") && notice.contains("bmclapi -> official"));
 
         let direct = Downloader::new(vec![official()], DownloadOptions::default()).unwrap();
-        let plan = select_installer_source(&direct).unwrap();
-        assert_eq!(plan.source_id, "official");
-        assert!(plan.notice.is_none());
+        let plan = InjectorPlan::from_sources(direct.sources(), direct.options()).unwrap();
+        assert_eq!(plan.source_ids(), vec!["official"]);
+        assert!(format_skipped_sources_notice(&plan).is_none());
     }
 
     #[tokio::test]
@@ -805,13 +873,17 @@ mod tests {
         })
         .await
         .unwrap();
-        let mut saw_error = false;
+        let mut error_message = None;
         while let Some(item) = stream.next().await {
-            if item.is_err() {
-                saw_error = true;
+            if let Err(err) = item {
+                error_message = Some(format!("{err:#}"));
             }
         }
-        assert!(saw_error);
+        let message = error_message.expect("modded server must be rejected");
+        assert!(
+            message.to_ascii_lowercase().contains("vanilla"),
+            "expected vanilla eligibility error before agent check, got: {message}"
+        );
         assert!(!modded.path().join(".mcpm/server.lock").exists());
         assert!(!modded.path().join(".mcpm/.gitignore").exists());
         assert!(!modded.path().join(".mcpm/loader-install").exists());
@@ -847,7 +919,8 @@ mod tests {
         fs::write(pending.path().join(".mcpm/server.json"), b"corrupt-new-meta").unwrap();
         let err = preflight_host(pending.path()).unwrap_err();
         assert!(
-            format!("{err:#}").contains("recovered an interrupted previous configuration publication"),
+            format!("{err:#}")
+                .contains("recovered an interrupted previous configuration publication"),
             "unexpected error: {err:#}"
         );
         assert!(!pending.path().join(".mcpm/launch-publication.json").exists());

@@ -5,6 +5,8 @@ use crate::local::java::process::{ManagedProcess, ProcessSpec};
 use anyhow::{Context, Result};
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
 
+pub use crate::local::java::process::{ProcessOwnership, ProcessTree};
+
 /// A process result, not an operation failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LaunchExit {
@@ -39,9 +41,14 @@ impl JavaProcess {
         Ok(Self { inner })
     }
 
-    /// Identity of the owned child, for local endpoint ownership checks, never discovery killing.
+    /// Identity of the directly spawned child process, never for discovery killing.
     pub fn id(&self) -> u32 {
         self.inner.id()
+    }
+
+    /// Read-only handle to the owned Java process tree (including wrapper descendants).
+    pub fn process_tree(&self) -> ProcessTree {
+        self.inner.process_tree()
     }
 
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {

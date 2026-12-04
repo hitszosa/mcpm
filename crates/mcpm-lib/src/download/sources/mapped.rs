@@ -1,11 +1,11 @@
 //! Boundary-aware URL-prefix mappings for compatible mirrors and custom endpoints.
 
-use std::{collections::HashSet, fmt, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use anyhow::{Result, ensure};
 use url::Url;
 
-use crate::download::{Catalog, DownloadSource, MappingTable, UrlMapping};
+use crate::download::{Catalog, DownloadSource, MappingTable, StaticForwarding, UrlMapping};
 
 /// A named source with ordered mappings; equally specific mappings may provide
 /// multiple addresses. Only mappings with the longest matching path apply.
@@ -81,18 +81,41 @@ impl DownloadSource for MappedSource {
         Ok((originals.len() == 1).then(|| originals.remove(0)))
     }
 
-    fn mapping_table(&self) -> Result<Option<MappingTable>> {
+    fn static_forwarding(&self) -> Result<Option<StaticForwarding>> {
         if self.mappings.is_empty() {
             return Ok(None);
         }
-        let mut seen = HashSet::with_capacity(self.mappings.len());
-        let mut primary = Vec::with_capacity(self.mappings.len());
+
+        // Group ordered deduplicated mirror targets per unique original prefix so every
+        // target declared for a prefix is preserved in `translate()` order.
+        let mut prefix_order: Vec<&Url> = Vec::new();
+        let mut grouped: HashMap<&Url, Vec<&UrlMapping>> = HashMap::new();
         for mapping in &self.mappings {
-            if seen.insert(mapping.original()) {
-                primary.push(mapping.clone());
+            let group = grouped.entry(mapping.original()).or_insert_with(|| {
+                prefix_order.push(mapping.original());
+                Vec::new()
+            });
+            if !group.iter().any(|existing| existing.mirror() == mapping.mirror()) {
+                group.push(mapping);
             }
         }
-        Ok(Some(MappingTable::new(primary)?))
+
+        // Emit `layer_count` complete tables so longer prefixes shadow shorter multi-target
+        // prefixes identically across every layer (matching `translate()`'s longest-prefix rule).
+        let layer_count = grouped.values().map(Vec::len).max().unwrap_or(0);
+        let mut tables = Vec::with_capacity(layer_count);
+        for layer in 0..layer_count {
+            let entries = prefix_order
+                .iter()
+                .map(|prefix| {
+                    let group = &grouped[prefix];
+                    group[layer.min(group.len() - 1)].clone()
+                })
+                .collect();
+            tables.push(MappingTable::new(entries)?);
+        }
+
+        Ok(Some(StaticForwarding::tables(tables)?))
     }
 
     fn catalog(&self) -> Option<&dyn Catalog> {

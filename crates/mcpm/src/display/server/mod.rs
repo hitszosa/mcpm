@@ -4,6 +4,7 @@ pub(crate) mod attach;
 pub(crate) mod control;
 pub(crate) mod exec;
 pub(crate) mod launch;
+pub(crate) mod loader;
 pub(crate) mod log;
 pub(crate) mod logs;
 pub(crate) mod status;

@@ -14,7 +14,7 @@ mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
 | `-s`, `--server <PATH>` | 已登记的原版服务端目录，默认 `.`。 |
 | `-L`, `--loader-version <VERSION>` | 精确加载器版本，与内联 `:<version>` 互斥。省略时选择当前 Minecraft 版本的推荐或最新版本。 |
 | `--source <SOURCE1,SOURCE2,...>` | 按顺序使用的下载源：`bmclapi`、`official`。可重复传入或逗号分隔，替换默认的 `bmclapi,official`。 |
-| `--source-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。作用于元数据与 installer JAR 下载。 |
+| `--source-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。作用于元数据、installer JAR 与 installer 内部多源下载。 |
 | `-f`, `--force` | 替换冲突的非原版运行时文件（如已有库文件或旧版 Fabric 启动属性）。 |
 | `--full-command` | 安装后显示完整启动命令。 |
 
@@ -52,14 +52,14 @@ mcpm --ssh 'ssh user@host' add-loader fabric --server /srv/minecraft
 ## 下载源与镜像
 
 - **元数据与 installer JAR**：按 `--source` 顺序依次尝试并应用 `--source-timeout`。若所有配置源均无法提供 `.sha1` 校验和（例如仅用 `--source bmclapi`），mcpm 会在 stderr 发出警告并跳过校验继续下载。
-- **installer 内部下载**：使用 `--source` 中首个兼容源：
-  - 镜像源（如 `bmclapi`）通过随 `mcpm` / `mcpmd` 分发的镜像代理注入 URL 改写规则；若代理文件缺失或损坏，可运行 `mcpm-tools debug validate` 检查或重新安装。
-  - 直连源（`official`）直接运行 installer，不挂载代理。
-  - installer 内部下载失败时不会自动切换其他源；镜像缺少文件时可使用 `--source official` 重试。
+- **installer 内部下载**：通过随 `mcpm` / `mcpmd` 分发的代理按 `--source` 中所有兼容源的顺序执行：
+  - 单个文件遇到连接错误、超时、HTTP `4xx`/`5xx` 或传输截断时，自动回退到下一个已配置源。
+  - 直连源（`official`）同样以直通模式经代理运行，以统一上报实时下载文件步骤。
+  - 若代理文件缺失或损坏，可运行 `mcpm-tools debug validate` 检查或重新安装。
 
 ## 输出与执行位置
 
-- **Console**：显示更新后的服务端摘要（与 `info`、`init`、`new` 一致，支持 `--full-command`）。进度、警告和错误输出到 stderr。
+- **Console**：交互终端上运行 installer 时，在主进度条下方显示 4 行动态日志（前 3 行为最近下载与切源回退的文件，第 4 行以暗色显示最新 stdout 日志行）。完成后显示更新后的服务端摘要（与 `info`、`init`、`new` 一致，支持 `--full-command`）。进度、警告和错误输出到 stderr。
 - **Raw**（`--raw` 或 stdout 重定向）：输出 6 列服务端快照 TSV（`name`、`path`、`mc_version`、`loader`、`loader_version`、`command`）。远端目标前置 `remote_path`、脱敏后的 `remote_ssh` 和 `remote_mcpmd` 3 列。
 
 默认在本机执行，目标为 Remote workspace 或传入 `--ssh` 时经远端 `mcpmd` 执行。通用选项与输出模式见 [README](../README.md)。

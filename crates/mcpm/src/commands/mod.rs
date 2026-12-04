@@ -13,6 +13,7 @@ pub(crate) mod server;
 mod source_support;
 mod stdin;
 mod supports;
+mod terminal_input;
 
 use anyhow::Result;
 

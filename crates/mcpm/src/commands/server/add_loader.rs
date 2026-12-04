@@ -1,8 +1,8 @@
 //! Installs a mod loader onto an existing registered v4 Vanilla server via `server.loader.add`.
 //!
 //! Keeps all version resolution, installer execution, verification, and publication on the
-//! selected Host while rendering streaming progress, notices, and Console/Raw server snapshots
-//! on the local terminal.
+//! selected Host while rendering streaming progress, live 4-line installer activity, notices,
+//! and Console/Raw server snapshots on the local terminal.
 
 use std::{
     io::{self, Write},
@@ -22,8 +22,9 @@ use super::loader_spec::LoaderSpec;
 use crate::{
     cli::source::SourceArgs,
     commands::execution::Runtime,
-    display::{console::ConsoleWriter, rich::block, style::OutputStyle},
-    progress::Progress,
+    display::{
+        console::ConsoleWriter, rich::block, server::loader::LoaderProgress, style::OutputStyle,
+    },
     server::RemoteInfo,
     ssh::SshArgs,
     terminal,
@@ -51,11 +52,8 @@ fn after_help() -> clap::builder::StyledStr {
     help.blank();
     help.heading("Sources");
     help.blank();
-    help.line("  Metadata and installer JAR downloads follow --source in order.");
-    help.line(&format!(
-        "  Installer internal downloads use the first compatible source (mirror acceleration enabled); retry with {} if a mirror is missing files.",
-        bold("--source official")
-    ));
+    help.line("  Metadata, installer JAR, and installer internal downloads follow --source in order.");
+    help.line("  Internal installer files automatically fall back to the next configured source on failure.");
     help.blank();
     help.heading("Modes");
     help.blank();
@@ -115,9 +113,8 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
         })
         .await?;
 
-    let progress = Progress::new(&format!("Preparing {family} installation..."), "Adding loader");
-    let mut in_bytes = false;
-    let mut previous_bytes = 0;
+    let mut progress =
+        LoaderProgress::new(&format!("Preparing {family} installation..."), "Adding loader");
     let mut completed = None;
     let mut publishing = false;
     let mut publishing_interrupt_notified = false;
@@ -130,17 +127,9 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
                 if publishing {
                     if !publishing_interrupt_notified {
                         publishing_interrupt_notified = true;
-                        progress.suspend(|| {
-                            let mut stderr = io::stderr().lock();
-                            let mut writer = ConsoleWriter::new(&mut stderr);
-                            let _ = block(
-                                &mut writer,
-                                &rich!(
-                                    "[Notice:](warning) Publication is already in progress; waiting for atomic commit to finish..."
-                                ),
-                                &OutputStyle::stderr(),
-                            );
-                        });
+                        progress.notice(
+                            "Publication is already in progress; waiting for atomic commit to finish...",
+                        );
                     }
                     ctrl_c.set(tokio::signal::ctrl_c());
                     continue;
@@ -162,37 +151,20 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
                             publishing = true;
                         }
                         progress.phase(&message);
-                        in_bytes = false;
                     }
                     AddLoaderEvent::DownloadProgress {
                         message,
                         received,
                         total,
                     } => {
-                        if !in_bytes || received < previous_bytes || received == 0 {
-                            progress.start_bytes(&message);
-                        }
-                        progress.set_message(&message);
-                        progress.bytes(received, total);
-                        previous_bytes = received;
-                        in_bytes = true;
+                        progress.bytes(&message, received, total);
                     }
-                    AddLoaderEvent::InstallerAttempt { source, attempt } => {
-                        progress.phase(&format!(
-                            "Running {family} installer (attempt {attempt} · {source})..."
-                        ));
-                        in_bytes = false;
+                    AddLoaderEvent::InstallerStarted { .. } => {}
+                    AddLoaderEvent::InstallerActivity(activity) => {
+                        progress.activity(&activity);
                     }
                     AddLoaderEvent::Notice(notice) => {
-                        progress.suspend(|| {
-                            let mut stderr = io::stderr().lock();
-                            let mut writer = ConsoleWriter::new(&mut stderr);
-                            let _ = block(
-                                &mut writer,
-                                &rich!("[Notice:](warning) {notice}"),
-                                &OutputStyle::stderr(),
-                            );
-                        });
+                        progress.notice(&notice);
                     }
                     AddLoaderEvent::Completed(server) => {
                         completed = Some(*server);

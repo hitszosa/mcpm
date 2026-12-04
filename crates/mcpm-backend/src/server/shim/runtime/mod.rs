@@ -474,7 +474,7 @@ fn spawn(
     let rcon_ready = rcon_settings.is_some();
     let generation = Generation::new(
         id,
-        java.id(),
+        java.process_tree(),
         started_at,
         planned_game_port,
         rcon_config,

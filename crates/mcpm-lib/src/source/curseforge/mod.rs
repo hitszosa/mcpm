@@ -11,14 +11,15 @@ use reqwest::{
 use url::Url;
 
 use super::{
-    Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, SearchPage,
-    SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
+    Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, ResolvedProject,
+    SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
 };
 use crate::config::DEFAULT_USER_AGENT;
 
 mod api;
 mod catalog;
 mod files;
+pub use files::UnsupportedVersionQueryError;
 mod identify;
 mod metadata;
 
@@ -194,6 +195,34 @@ impl CurseForgeSource {
             website_url: optional_url(project.links.website_url)?,
         })
     }
+
+    async fn fetch_raw_project(&self, project: &ProjectRef) -> Result<(u32, api::Project)> {
+        ensure!(
+            project.source == self.id,
+            "project reference does not belong to this CurseForge source"
+        );
+        let id: u32 = project
+            .id
+            .0
+            .parse()
+            .context("invalid CurseForge project ID")?;
+        ensure!(id > 0, "CurseForge project ID must be positive");
+        let response: api::Response<api::Project> = self
+            .request(&format!("mods/{id}"))?
+            .send()
+            .await
+            .context("CurseForge project request failed")?
+            .error_for_status()
+            .context("CurseForge project HTTP error")?
+            .json()
+            .await
+            .context("invalid CurseForge project response")?;
+        ensure!(
+            response.data.id == id,
+            "CurseForge returned a different project"
+        );
+        Ok((id, response.data))
+    }
 }
 
 #[async_trait]
@@ -314,14 +343,21 @@ impl Source for CurseForgeSource {
     }
 
     async fn resolve_project(&self, id_or_slug: &str) -> Result<ProjectRef> {
+        Ok(self.resolve_project_summary(id_or_slug).await?.reference)
+    }
+
+    async fn resolve_project_summary(&self, id_or_slug: &str) -> Result<ResolvedProject> {
         if id_or_slug.bytes().all(|c| c.is_ascii_digit()) && !id_or_slug.is_empty() {
             let id: u32 = id_or_slug
                 .parse()
                 .context("invalid CurseForge project ID")?;
             ensure!(id > 0, "CurseForge project ID must be positive");
-            return Ok(ProjectRef {
-                source: self.id.clone(),
-                id: ProjectId(id.to_string()),
+            return Ok(ResolvedProject {
+                reference: ProjectRef {
+                    source: self.id.clone(),
+                    id: ProjectId(id.to_string()),
+                },
+                name: None,
             });
         }
         ensure!(
@@ -346,41 +382,27 @@ impl Source for CurseForgeSource {
             .into_iter()
             .find(|p| p.slug == id_or_slug)
             .context("CurseForge project slug not found")?;
-        Ok(self.project_info(project)?.reference)
+        let info = self.project_info(project)?;
+        Ok(ResolvedProject {
+            reference: info.reference,
+            name: Some(info.name),
+        })
+    }
+
+    async fn get_project_info(&self, project: &ProjectRef) -> Result<ProjectInfo> {
+        let (_, data) = self.fetch_raw_project(project).await?;
+        self.project_info(data)
     }
 
     async fn get_project(&self, project: &ProjectRef) -> Result<Project> {
-        ensure!(
-            project.source == self.id,
-            "project reference does not belong to this CurseForge source"
-        );
-        let id: u32 = project
-            .id
-            .0
-            .parse()
-            .context("invalid CurseForge project ID")?;
-        ensure!(id > 0, "CurseForge project ID must be positive");
-        let response: api::Response<api::Project> = self
-            .request(&format!("mods/{id}"))?
-            .send()
-            .await
-            .context("CurseForge project request failed")?
-            .error_for_status()
-            .context("CurseForge project HTTP error")?
-            .json()
-            .await
-            .context("invalid CurseForge project response")?;
-        ensure!(
-            response.data.id == id,
-            "CurseForge returned a different project"
-        );
+        let (id, data) = self.fetch_raw_project(project).await?;
         let links = ProjectLinks {
-            source_code: optional_url(response.data.links.source_url.clone())?,
-            issues: optional_url(response.data.links.issues_url.clone())?,
-            wiki: optional_url(response.data.links.wiki_url.clone())?,
+            source_code: optional_url(data.links.source_url.clone())?,
+            issues: optional_url(data.links.issues_url.clone())?,
+            wiki: optional_url(data.links.wiki_url.clone())?,
             discord: None,
         };
-        let info = self.project_info(response.data)?;
+        let info = self.project_info(data)?;
         let description: api::Response<String> = self
             .request(&format!("mods/{id}/description"))?
             .send()

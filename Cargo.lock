@@ -1613,6 +1613,7 @@ name = "mcpm-backend"
 version = "0.1.0-rc3"
 dependencies = [
  "anyhow",
+ "async-trait",
  "blake3",
  "libc",
  "mcpm-exec",

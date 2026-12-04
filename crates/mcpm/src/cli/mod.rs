@@ -76,7 +76,7 @@ fn parse_root<R: Root>(matches: &ArgMatches) -> Invocation {
 }
 
 #[derive(Parser, Debug)]
-#[command(version = crate::build_info::VERSION, long_version = crate::build_info::LONG_VERSION)]
+#[command(version = crate::build_info::VERSION, long_version = crate::build_info::long_version())]
 struct Cli<R: Args> {
     #[command(flatten)]
     common: CommonArgs,

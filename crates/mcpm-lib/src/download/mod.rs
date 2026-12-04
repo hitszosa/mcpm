@@ -17,13 +17,16 @@ pub mod sources;
 pub use catalog::{Catalog, CatalogEndpoint};
 
 mod client;
-pub use client::{DownloadOptions, DownloadOutcome, Downloader};
+pub use client::{DownloadOptions, DownloadOutcome, Downloader, LocalDownloadError};
 mod config;
-pub use config::{DownloadConfig, DownloadPolicyConfig};
+pub use config::{
+    DownloadConfig, DownloadPolicyConfig, MirrorCatalogConfig, MirrorDefinition, MirrorsConfig,
+    OfficialEndpoints,
+};
 mod integrity;
 pub use integrity::{Checksum, ChecksumAlgorithm, ChecksumMismatch, DownloadRequest, SizeMismatch};
 mod source;
-pub use source::{DownloadSource, MappingTable, UrlMapping};
+pub use source::{DownloadSource, MappingTable, StaticForwarding, UrlMapping};
 mod progress;
 pub use progress::{Event, RequestKind};
 
