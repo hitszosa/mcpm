@@ -1,4 +1,4 @@
-//! Host-routed launch preparation followed by independent shim launch and optional attachment.
+//! Host-routed streaming launch with independent shim startup and optional attachment.
 
 use crate::{commands::CommandOutcome, ssh::SshArgs};
 use anyhow::{Context, Result, ensure};
@@ -395,36 +395,42 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     let runtime = crate::commands::execution::Runtime::new()?;
     runtime.block_on(async move {
         let (executor, server, _) = ssh.create_executor(Some(args.target.server)).await?;
-        let mut events = executor.call::<shim::Prepare>(shim::PrepareInput {
-            server: server.context("launch requires a server path")?, overrides,
-            auth_jar_policy: args.auth.auth_jar_policy.map(Into::into),
-        }).await?;
+        let mut events = executor
+            .call::<shim::Launch>(shim::LaunchInput {
+                server: server.context("launch requires a server path")?,
+                overrides,
+                auth_jar_policy: args.auth.auth_jar_policy.map(Into::into),
+                communication: args.execution.communication.map(Into::into),
+                launch_request_id: uuid::Uuid::new_v4().to_string(),
+            })
+            .await?;
         let mut progress = crate::display::server::launch::LaunchProgress::default();
-        let mut prepared = None;
+        let mut starting = false;
+        let mut launched = None;
         let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
         loop {
             tokio::select! {
-                signal = &mut interrupt => { signal?; return Ok(CommandOutcome::Exited(130)); }
+                signal = &mut interrupt, if !starting => {
+                    signal?;
+                    return Ok(CommandOutcome::Exited(130));
+                }
                 event = events.next() => match event {
-                    Some(Ok(shim::PrepareEvent::Progress { message, bytes })) => progress.host_event(&message, bytes),
-                    Some(Ok(shim::PrepareEvent::Prepared(plan))) => prepared = Some(plan),
+                    Some(Ok(shim::LaunchEvent::Progress { message, bytes })) => {
+                        progress.host_event(&message, bytes);
+                    }
+                    Some(Ok(shim::LaunchEvent::Starting)) => {
+                        starting = true;
+                        progress.starting();
+                    }
+                    Some(Ok(shim::LaunchEvent::Launched(value))) => launched = Some(value),
                     Some(Err(error)) => return Err(error),
                     None => break,
                 }
             }
         }
-        let prepared = prepared.context("launch preparation ended without a plan")?;
-        progress.starting();
         drop(progress);
-        let launched = executor.call::<shim::Launch>(shim::LaunchInput {
-            server: prepared.server,
-            plan: prepared.plan,
-            restart: prepared.restart,
-            argument_port: prepared.argument_port,
-            communication: args.execution.communication.map(Into::into),
-            launch_request_id: uuid::Uuid::new_v4().to_string(),
-        }).await?;
+        let launched = launched.context("launch ended without a shim handle")?;
         if args.execution.detach {
             if let Some(wait_target) = args.execution.wait {
                 match super::shim_support::wait_until(
