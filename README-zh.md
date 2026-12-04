@@ -1,6 +1,20 @@
-# mc package manager
+<div align="center">
 
-[English](README.md)
+# mcpm
+
+### mc package manager — 命令行 / TUI Minecraft 服务器与 Mod 管理工具
+
+[![CI](https://img.shields.io/github/actions/workflow/status/hitszosa/mcpm/build.yml?branch=main&label=CI&style=flat-square)](https://github.com/hitszosa/mcpm/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/hitszosa/mcpm?include_prereleases&sort=semver&label=release&color=2563EB&style=flat-square)](https://github.com/hitszosa/mcpm/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-10B981?style=flat-square)](#安装)
+[![Rust](https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=flat-square)](./Cargo.toml)
+[![License: GPL-3.0](https://img.shields.io/github/license/hitszosa/mcpm?style=flat-square)](./LICENSE)
+
+[English](./README.md) · [安装](#安装) · [命令手册](./crates/mcpm/docs-zh/README.md) · [Backend operation 文档](./crates/mcpm-backend/docs-zh/README.md) · [旧版开发手册](./crates/mcpm/docs-zh/legacy/dev/README.md)
+
+</div>
+
+---
 
 该项目是一个命令行/TUI 工具，旨在提供以下能力：
 
@@ -28,11 +42,8 @@
   - ⬜ 一键安装 CurseForge / Modrinth 整合包提供的 server pack
   - ⬜ 在服务端/客户端之间自动同步 mods，并支持自动配置自动更新整合包的 Web 服务
 
-该项目仍在早期开发中。
-
-[命令手册](crates/mcpm/docs-zh/README.md) · [尚未迁移的开发手册](crates/mcpm/docs-zh/legacy/dev/README.md) · [Backend operation 文档](crates/mcpm-backend/docs-zh/README.md)
-
-命令手册目前可读性较差，会择时完善。
+> [!NOTE]
+> 该项目仍在早期开发中。命令手册目前可读性较差，会择时完善。
 
 ## 安装
 
