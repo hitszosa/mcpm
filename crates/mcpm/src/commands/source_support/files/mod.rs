@@ -71,8 +71,6 @@ fn after_help() -> clap::builder::StyledStr {
 #[derive(Args)]
 #[command(after_help = after_help())]
 pub(in crate::commands) struct FilesArgs {
-    #[command(flatten, next_help_heading = "Query options")]
-    sources: SourcesArgs,
     #[arg(
         value_name = "[SOURCE:]PROJECT",
         num_args = 0..,
@@ -81,6 +79,8 @@ pub(in crate::commands) struct FilesArgs {
         ))
     )]
     projects: Vec<ProjectTarget>,
+    #[command(flatten, next_help_heading = "Query options")]
+    sources: SourcesArgs,
     /// Pin this file above the list, regardless of filters or page (one project only).
     #[arg(long, value_name = "FILE_ID", help_heading = "Query options")]
     selected: Option<String>,

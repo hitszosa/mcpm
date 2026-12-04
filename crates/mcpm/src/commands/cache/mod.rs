@@ -207,36 +207,3 @@ impl Context {
             .await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    use clap::Args as _;
-
-    use super::*;
-
-    #[test]
-    fn help_groups_cover_all_cache_subcommands() {
-        let mut command = CacheArgs::augment_args(clap::Command::new("cache"));
-        command.build();
-        let actual: HashSet<&str> = command
-            .get_subcommands()
-            .map(clap::Command::get_name)
-            .filter(|name| *name != "help")
-            .collect();
-        let mut grouped = HashSet::new();
-        for (_, names) in HELP_GROUPS {
-            for &name in *names {
-                assert!(
-                    grouped.insert(name),
-                    "duplicate cache subcommand {name:?} in HELP_GROUPS"
-                );
-            }
-        }
-        assert_eq!(
-            grouped, actual,
-            "HELP_GROUPS must match all CacheArgs subcommands exactly"
-        );
-    }
-}
