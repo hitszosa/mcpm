@@ -1,4 +1,4 @@
-//! Candidate and target matching shared by graph rule filtering and display colors.
+//! Candidate and target matching shared by problem analysis, graph rule filtering, and view trees.
 
 use mcpm_lib::local::{
     mcmod::{

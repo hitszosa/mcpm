@@ -5,6 +5,7 @@ use clap::{Args, Subcommand};
 
 mod backup;
 mod cache;
+mod check;
 mod dep_graph;
 mod deps;
 mod digest;
@@ -25,7 +26,9 @@ enum ModsCommand {
     Backup(backup::BackupArgs),
     /// Store selected mod files and identification metadata (Console, Raw).
     Cache(cache::CacheArgs),
-    /// Build and export local mod dependency graphs.
+    /// Check mod dependencies and duplicate top-level mods in a directory (Console, Raw).
+    Check(check::CheckArgs),
+    /// Build, view, and summarize mod dependency graphs.
     DepGraph(dep_graph::DepGraphArgs),
     /// Show direct dependency declarations (Console, Raw; Remote supported).
     Deps(deps::DepsArgs),
@@ -39,9 +42,13 @@ enum ModsCommand {
     Source(source::SourceArgs),
 }
 
-pub(crate) fn run(args: ModsArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
-    match args.command {
+pub(crate) fn run(
+    args: ModsArgs,
+    ssh: crate::ssh::SshArgs,
+) -> Result<crate::commands::CommandOutcome> {
+    let result = match args.command {
         ModsCommand::Cache(args) => cache::run(args, ssh),
+        ModsCommand::Check(args) => return check::run(args, ssh),
         ModsCommand::Backup(args) => backup::run(args, ssh),
         ModsCommand::DepGraph(args) => dep_graph::run(args, ssh),
         ModsCommand::Deps(args) => deps::run(args, ssh),
@@ -49,5 +56,6 @@ pub(crate) fn run(args: ModsArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
         ModsCommand::Info(args) => info::run(args, ssh),
         ModsCommand::List(list) => list::run(list, ssh),
         ModsCommand::Source(args) => source::run(args, ssh),
-    }
+    };
+    result.map(|()| crate::commands::CommandOutcome::Completed)
 }

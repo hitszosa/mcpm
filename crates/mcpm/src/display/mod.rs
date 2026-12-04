@@ -5,6 +5,7 @@ pub(crate) mod build_info;
 pub(crate) mod cache;
 pub(crate) mod console;
 pub(crate) mod crash_report;
+pub(crate) mod dep_graph;
 pub(crate) mod dependency;
 pub(crate) mod digest;
 pub(crate) mod error;

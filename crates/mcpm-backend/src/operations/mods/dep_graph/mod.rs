@@ -1,6 +1,8 @@
 //! Host graph construction and caller-side inspection using the existing graph codec.
 
+mod matching;
 mod model;
+mod problems;
 pub mod view;
 use crate::operations::stream::blocking_stream;
 use anyhow::{Context, Result};
@@ -14,6 +16,8 @@ use mcpm_lib::local::mcmod::{
     },
 };
 pub use model::*;
+pub(crate) use problems::collect_problems;
+pub use problems::{CandidateState, ProblemKind, ProblemRecord};
 use std::{collections::HashSet, fs::File, io::Write};
 pub use view::filter::{FilterInput, IgnoreSelector, Rule};
 
@@ -72,21 +76,38 @@ impl Operation for Build {
                 }
             }
             let identification_failures = graph.identification_failures().len();
-            let problems = view::build(
-                &graph,
-                ViewInput {
-                    filter: FilterInput {
-                        problem: true,
+            let issues = collect_problems(&graph);
+            let problems = if input.include_problems {
+                view::build(
+                    &graph,
+                    ViewInput {
+                        filter: FilterInput {
+                            problem: true,
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
-                    ..Default::default()
-                },
-            )?;
+                )?
+            } else {
+                ViewOutput {
+                    trees: Vec::new(),
+                    identification_failures,
+                    reverse: false,
+                }
+            };
+            let view = input
+                .view
+                .map(|args| view::build(&graph, args))
+                .transpose()?;
             let mut snapshot = Vec::new();
-            storage::write_json(&graph, &mut snapshot)?;
+            if input.include_snapshot {
+                storage::write_json(&graph, &mut snapshot)?;
+            }
             sender.send(BuildEvent::Finished(BuildOutput {
                 snapshot,
                 problems,
+                issues,
+                view,
                 identification_failures,
             }))
         }))
@@ -113,7 +134,7 @@ impl Operation for Inspect {
             };
             match input.action {
                 InspectAction::View(args) => Ok(InspectOutput::View(view::build(&graph, args)?)),
-                InspectAction::Test => {
+                InspectAction::Stats => {
                     let mut result = Statistics {
                         identification_failures: graph.identification_failures().len(),
                         ..Default::default()
@@ -137,7 +158,7 @@ impl Operation for Inspect {
                             }
                         }
                     }
-                    Ok(InspectOutput::Test(result))
+                    Ok(InspectOutput::Stats(result))
                 }
             }
         })

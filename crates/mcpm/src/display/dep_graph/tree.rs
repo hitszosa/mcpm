@@ -1,4 +1,4 @@
-//! Terminal-only dependency tree labels, colors, branches and indentation.
+//! Dependency tree labels, colors, branches, and indentation for Console and view output.
 
 use crate::{
     display::{
@@ -16,7 +16,8 @@ use mcpm_rich::Role;
 use owo_colors::Style;
 use std::io::Write;
 
-pub(super) fn write_graph(view: &ViewOutput, output: &mut impl Write) -> Result<usize> {
+/// Writes rendered dependency trees and returns the number of trees written.
+pub(crate) fn write_graph(view: &ViewOutput, output: &mut impl Write) -> Result<usize> {
     let style = OutputStyle::new();
     let mut ancestors = Vec::new();
     for (tree_index, tree) in view.trees.iter().enumerate() {
@@ -68,6 +69,7 @@ pub(super) fn write_graph(view: &ViewOutput, output: &mut impl Write) -> Result<
         .context("failed to flush dependency graph view")?;
     Ok(view.trees.len())
 }
+
 fn label(entry: &TreeLabel, style: &OutputStyle, reverse: bool) -> String {
     match entry {
         TreeLabel::Candidate {
@@ -140,6 +142,7 @@ fn label(entry: &TreeLabel, style: &OutputStyle, reverse: bool) -> String {
         }
     }
 }
+
 fn format_kind(kind: DependencyKind, style: &OutputStyle) -> String {
     let (label, paint) = match kind {
         DependencyKind::Required => ("required", Style::new()),
@@ -151,6 +154,7 @@ fn format_kind(kind: DependencyKind, style: &OutputStyle) -> String {
     };
     style.paint(label, paint)
 }
+
 fn candidate_suffix(
     candidate: &CandidateView,
     state: Option<(DependencyKind, MatchState)>,
@@ -166,6 +170,7 @@ fn candidate_suffix(
     };
     paint_candidate(value, state, style)
 }
+
 fn candidate_label(
     candidate: &CandidateView,
     state: Option<(DependencyKind, MatchState)>,
@@ -181,6 +186,7 @@ fn candidate_label(
     };
     paint_candidate(value, state, style)
 }
+
 fn paint_candidate(
     value: String,
     state: Option<(DependencyKind, MatchState)>,

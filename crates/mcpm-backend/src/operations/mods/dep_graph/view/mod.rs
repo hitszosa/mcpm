@@ -1,7 +1,6 @@
 //! Builds filtered forward/reverse tree models without terminal formatting.
 
 pub mod filter;
-mod matching;
 mod sort_key;
 #[cfg(test)]
 mod tests;

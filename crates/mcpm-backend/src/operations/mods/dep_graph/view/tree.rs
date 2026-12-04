@@ -1,7 +1,8 @@
 //! Iterative dependency tree expansion, folding shared nodes and cycles before display.
 
 use super::super::*;
-use super::{filter::visibility::Visibility, matching, sort_key};
+use super::super::matching;
+use super::{filter::visibility::Visibility, sort_key};
 use mcpm_lib::local::mcmod::dependency::{
     Dependency, DependencyKind,
     graph::{DependencyGraph, candidate::DependencyCandidate, identifier::DependencyIdentifier},

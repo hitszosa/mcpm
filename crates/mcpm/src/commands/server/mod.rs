@@ -118,7 +118,7 @@ pub(crate) fn run(
         ServerCommand::AddLoader(args) => add_loader::run(args, ssh),
         ServerCommand::Info(args) => return info::run(args, ssh),
         ServerCommand::Status(args) => return status::run(args, ssh),
-        ServerCommand::Mods(args) => mods::run(args, ssh),
+        ServerCommand::Mods(args) => return mods::run(args, ssh),
         ServerCommand::Stash(args) => stash::run(args, ssh),
         ServerCommand::CrashReport(args) => crate::commands::crash_report::run(args, ssh),
     };

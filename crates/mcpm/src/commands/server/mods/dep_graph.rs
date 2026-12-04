@@ -1,26 +1,110 @@
-//! Builds server graphs using Host-resolved loaders and automatic runtime candidates.
+//! Server-scoped dependency graph building and live/offline tree viewing.
 
-use super::graph_input::ServerArgs;
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Args, Subcommand, builder::StyledStr};
+use mcpm_rich::rich;
+
+use super::graph_input::{ServerArgs, resolve_server_scope};
 use crate::{
     commands::{
         execution::Runtime,
-        supports::mods::dep_graph::{self, BuildOptions},
+        supports::mods::{
+            dep_graph::{
+                build::{self, BuildOptions},
+                view::{self, LiveViewBuildArgs, ViewQueryArgs},
+            },
+            reuse::QueryArgs,
+        },
     },
     ssh::SshArgs,
 };
-use anyhow::Result;
-use clap::Args;
-pub(super) type DepGraphArgs = dep_graph::DepGraphArgs<BuildArgs>;
+
 #[derive(Args, Debug)]
-pub(super) struct BuildArgs {
+pub(super) struct DepGraphArgs {
+    #[command(subcommand)]
+    command: DepGraphCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum DepGraphCommand {
+    /// Build a server dependency graph and export JSON.
+    Build(BuildArgs),
+    /// Show a server dependency tree live or inspect a saved graph JSON.
+    View(ViewArgs),
+}
+
+#[derive(Args, Debug)]
+#[command(after_help = build_help())]
+struct BuildArgs {
     #[command(flatten)]
     server: ServerArgs,
     #[command(flatten)]
+    cache: QueryArgs,
+    #[command(flatten)]
     options: BuildOptions,
 }
+
+#[derive(Args, Debug)]
+#[command(after_help = view_help())]
+struct ViewArgs {
+    /// Read a locally saved dependency graph JSON instead of querying a server; pass - for stdin.
+    #[arg(
+        short = 'i',
+        long = "from-file",
+        visible_alias = "input",
+        value_name = "FILE",
+        conflicts_with_all = ["server", "no_cache", "include_disabled", "external", "parallelism"]
+    )]
+    from_file: Option<PathBuf>,
+    /// Registered server directory; defaults to the current directory in live mode.
+    #[arg(short = 's', long = "server", value_name = "PATH")]
+    server: Option<PathBuf>,
+    #[command(flatten)]
+    cache: QueryArgs,
+    #[command(flatten)]
+    build: LiveViewBuildArgs,
+    #[command(flatten)]
+    query: ViewQueryArgs,
+}
+
+fn build_help() -> StyledStr {
+    build::after_help(rich!(
+        "Uses the registered server's loader, Minecraft version, and runtime components automatically. Supports remote servers via `--ssh` or a registered Remote workspace."
+    ))
+}
+
+fn view_help() -> StyledStr {
+    view::after_help(rich!(
+        "In live mode, uses the registered server's loader and runtime components automatically, supporting `--ssh` and Remote workspaces. Offline mode (`-i` or piped graph JSON) runs locally and cannot be combined with live options such as `-s` or `--no-cache`."
+    ))
+}
+
 pub(super) fn run(args: DepGraphArgs, ssh: SshArgs) -> Result<()> {
-    Runtime::new()?.block_on(args.run(ssh, |args, ssh| async move {
-        let (executor, scope) = args.server.resolve(ssh).await?;
-        args.options.run(scope, &executor).await
-    }))
+    match args.command {
+        DepGraphCommand::Build(args) => {
+            args.options.ensure_export_target()?;
+            Runtime::new()?.block_on(async move {
+                let (executor, scope) = args.server.resolve(args.cache.no_cache, ssh).await?;
+                args.options.run(scope, &executor).await
+            })
+        }
+        DepGraphCommand::View(args) => Runtime::new()?.block_on(async move {
+            let has_explicit_live_args =
+                args.server.is_some() || args.cache.no_cache || args.build.has_explicit_args();
+            let ssh_requested = ssh.is_requested();
+            let server_path = args.server.unwrap_or_else(|| PathBuf::from("."));
+            let no_cache = args.cache.no_cache;
+            view::run(
+                args.from_file,
+                has_explicit_live_args,
+                ssh_requested,
+                args.build,
+                args.query,
+                move || resolve_server_scope(server_path, no_cache, ssh),
+            )
+            .await
+        }),
+    }
 }

@@ -16,6 +16,10 @@ pub(in crate::commands) struct CacheArgs {
 }
 
 impl CacheArgs {
+    pub fn is_explicit(&self) -> bool {
+        self.no_cache || self.cache_dir.is_some()
+    }
+
     pub fn selection(self) -> Option<ModsCacheSelection> {
         if self.no_cache {
             None
