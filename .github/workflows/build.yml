@@ -143,10 +143,11 @@ jobs:
           pattern: mcpm-*
           path: dist
 
-      - name: Publish GitHub Release
+      - name: Create draft GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/mcpm-*/mcpm-*
           fail_on_unmatched_files: true
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') || startsWith(github.ref_name, 'v0.') }}
