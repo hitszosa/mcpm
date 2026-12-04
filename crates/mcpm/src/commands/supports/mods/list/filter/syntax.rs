@@ -276,7 +276,9 @@ impl Lexer<'_> {
                     {
                         "@name" => Some(Column::Name),
                         "@modid" => Some(Column::Modid),
+                        "@version" => Some(Column::Version),
                         "@file" => Some(Column::Filename),
+                        "@status" => Some(Column::Status),
                         "@loaders" => Some(Column::Loaders),
                         _ => None,
                     };
@@ -387,7 +389,7 @@ enum ErrorKind {
     MissingAnd,
     #[error("unexpected token")]
     UnexpectedToken,
-    #[error("unknown field {0}; use @name, @modid, @file or @loaders")]
+    #[error("unknown field {0}; use @name, @modid, @version, @file, @status or @loaders")]
     UnknownField(String),
     #[error("unclosed {0} quote")]
     UnclosedQuote(char),

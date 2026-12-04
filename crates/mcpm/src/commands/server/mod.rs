@@ -14,7 +14,7 @@ mod kill;
 mod launch;
 mod loader_spec;
 mod logs;
-mod mods;
+pub(crate) mod mods;
 mod new;
 mod shim_support;
 mod stash;
@@ -86,9 +86,11 @@ pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap
             .filter(|arg| arg.is_global_set())
             .cloned(),
     );
-    let command = command.mut_subcommand("launch", |launch| {
-        launch::configure_shortcuts(launch, &globals)
-    });
+    let command = command
+        .mut_subcommand("launch", |launch| {
+            launch::configure_shortcuts(launch, &globals)
+        })
+        .mut_subcommand("mods", mods::configure);
     crate::help::grouped_subcommands(command, HELP_GROUPS)
 }
 

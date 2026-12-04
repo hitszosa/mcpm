@@ -17,10 +17,10 @@ pub(in crate::commands) struct Options {
     #[arg(long)]
     murmur2: bool,
     /// Maximum concurrent unique files, including selection indexing; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     /// Print the Raw TSV column names before the first result.
-    #[arg(long)]
+    #[arg(short = 'H', long)]
     headers: bool,
 }
 

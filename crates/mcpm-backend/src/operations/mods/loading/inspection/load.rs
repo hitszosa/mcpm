@@ -22,6 +22,7 @@ pub fn load(
     emit: impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
     let started = std::time::Instant::now();
+    anyhow::ensure!(!selection.is_empty(), "provide mod selections or --all");
     tracing::info!("Resolving mod inspection inputs");
     let emit = RefCell::new(emit);
     let observe = |event| {

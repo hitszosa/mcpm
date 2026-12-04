@@ -27,6 +27,12 @@ pub(super) fn write_info(output: &mut impl Write, file: &File) -> io::Result<()>
     Ok(())
 }
 
+/// Writes one compact NDJSON record reusing the backend inspection DTO directly.
+pub(super) fn write_raw(output: &mut impl Write, file: &File) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, file).map_err(io::Error::other)?;
+    writeln!(output)
+}
+
 /// Renders one loader's declarations, including dependencies and nested sources.
 fn write_metadata(
     output: &mut ConsoleWriter<'_>,

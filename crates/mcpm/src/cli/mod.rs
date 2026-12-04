@@ -60,6 +60,7 @@ pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
             root.mut_subcommand("server", |server| {
                 crate::commands::server::configure(server.styles(styles.clone()), &globals)
             })
+            .mut_subcommand("mods", crate::commands::mods::configure)
         }
         Program::Mcpmc | Program::McpmClient => root,
     };
@@ -139,26 +140,53 @@ mod tests {
         }
 
         let mcpm = command(Program::Mcpm, ColorChoice::Never);
-        let actual: HashSet<&str> = mcpm
+        assert_help_groups(&mcpm, crate::commands::server::HELP_GROUPS, "mcpm");
+
+        let server_mods = mcpm
+            .find_subcommand("mods")
+            .expect("mcpm must expose mods subcommand");
+        assert_help_groups(
+            server_mods,
+            crate::commands::server::mods::HELP_GROUPS,
+            "mcpm mods",
+        );
+
+        let tools = command(Program::McpmTools, ColorChoice::Never);
+        let tools_mods = tools
+            .find_subcommand("mods")
+            .expect("mcpm-tools must expose mods subcommand");
+        assert_help_groups(
+            tools_mods,
+            crate::commands::mods::HELP_GROUPS,
+            "mcpm-tools mods",
+        );
+    }
+
+    fn assert_help_groups(
+        cmd: &clap::Command,
+        groups: &[(&str, &[&str])],
+        label: &str,
+    ) {
+        let actual: HashSet<&str> = cmd
             .get_subcommands()
             .map(clap::Command::get_name)
             .filter(|name| *name != "help")
             .collect();
         let mut grouped = HashSet::new();
-        for (_, names) in crate::commands::server::HELP_GROUPS {
+        for (_, names) in groups {
             for &name in *names {
                 if name == "help" {
                     continue;
                 }
                 assert!(
                     grouped.insert(name),
-                    "duplicate server command {name:?} in HELP_GROUPS"
+                    "duplicate subcommand {name:?} in {label} HELP_GROUPS"
                 );
             }
         }
         assert_eq!(
             grouped, actual,
-            "HELP_GROUPS must match all visible ServerCommand subcommands exactly"
+            "{label} HELP_GROUPS must match all visible subcommands exactly"
         );
     }
 }

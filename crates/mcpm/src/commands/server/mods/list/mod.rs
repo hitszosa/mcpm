@@ -11,9 +11,27 @@ use crate::{
         reuse::QueryArgs,
         selection::SelectionArgs,
     },
-    help,
+    help::{self, Help},
     ssh::SshArgs,
 };
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Modes",
+        &rich!(
+            "- [TUI](important) (default in a terminal): browse, filter, and inspect mods; identifies outer JARs on configured sources (override with [--source](important)/[--sources](important); default parallelism: 10).\n- [Console](important) ([-N/--no-ui](important)): prints a formatted list; ignores [--source](important)/[--sources](important).\n- [Raw](important) ([--raw](important) or redirected stdout): pure TSV output without tree indentation or loader brackets; [-H/--headers](important) prints the header row."
+        ),
+    )
+    .section(
+        "Selection & Remote",
+        &rich!(
+            "With no inputs, lists every mod in the server's mods directory. Positional inputs and redirected stdin lines match filename, exact modid, then exact display name (mods/ prefixes are accepted). Default columns are [index](important), [name](important), [modid](important), [version](important), [filename](important), and [loaders](important); add [status](important) via [-C](important), [--columns](important), or [--column](important). With [--ssh](important) or a registered Remote workspace, server paths, selections, cache reads, and source requests execute on the target host."
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
 #[command(
@@ -21,7 +39,7 @@ use crate::{
         "Global options", "Mode options", "Loading options", "Input options", "Filter", "Style options",
         "Console-only options",
     ])),
-    after_help = "Remote supported through --ssh. Server paths, selections and source provider requests belong to the SSH host; presentation stays local.\n\nAdditional inputs are read from redirected stdin, one per line, using filename, modid, then name matching. Paths are relative to the server's mods directory; mods/ prefixes are also accepted. With no inputs, list all mods.\n\nModes:\n  TUI (default in a terminal): browse, search and inspect mods; identify outer JARs on configured sources (default from sources.toml; override with --source/--sources; default parallelism: 10).\n  Console (--no-ui): print a formatted list (ignores --source/--sources).\n  Raw (--raw or redirected stdout): tab-separated output (ignores --source/--sources)."
+    after_help = after_help()
 )]
 pub(super) struct ListArgs {
     /// Registered server directory; defaults to the current directory.

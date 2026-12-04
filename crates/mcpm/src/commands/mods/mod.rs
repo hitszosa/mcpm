@@ -21,22 +21,36 @@ pub(crate) struct ModsArgs {
 
 #[derive(Subcommand, Debug)]
 enum ModsCommand {
-    /// Create, verify, compare, checksum, apply and delete Mod file backups (Console, Raw).
+    /// Create, verify, compare, checksum, apply and delete mod file backups (Console, Raw).
     Backup(backup::BackupArgs),
     /// Store selected mod files and identification metadata (Console, Raw).
     Cache(cache::CacheArgs),
-    /// Build and export local mod dependency graphs.
+    /// Build and export mod dependency graphs.
     DepGraph(dep_graph::DepGraphArgs),
-    /// Show direct dependency declarations (Console, Raw; Remote supported).
+    /// Show direct dependency declarations (Console, Raw).
     Deps(deps::DepsArgs),
     /// Compute file size and digests on the local or SSH host (Console, Raw).
     Digest(digest::DigestArgs),
-    /// Show metadata and dependencies (Console, Raw; Remote supported).
+    /// Show metadata and dependencies (Console, Raw).
     Info(info::InfoArgs),
-    /// Browse local mod files (TUI, Console, Raw; Remote supported).
+    /// Browse and list mod files (TUI, Console, Raw).
     List(list::ListArgs),
-    /// Search remote mod sources.
+    /// Search remote mod sources, browse or download files, and identify archives.
     Source(source::SourceArgs),
+}
+
+/// Canonical categorized subcommand layout for `mcpm-tools mods`.
+pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+    ("Inspection", &["list", "info", "deps", "digest"]),
+    ("Verification & Graph", &["dep-graph"]),
+    ("Remote Sources", &["source"]),
+    ("Caching & Backup", &["cache", "backup"]),
+    ("Other", &["help"]),
+];
+
+pub(crate) fn configure(command: clap::Command) -> clap::Command {
+    let command = command.styles(crate::theme::get().clap_styles());
+    crate::help::grouped_subcommands(command, HELP_GROUPS)
 }
 
 pub(crate) fn run(args: ModsArgs, ssh: crate::ssh::SshArgs) -> Result<()> {

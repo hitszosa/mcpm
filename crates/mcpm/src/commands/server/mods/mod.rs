@@ -26,15 +26,15 @@ pub(super) struct ModsArgs {
 enum ModsCommand {
     /// Build and inspect dependency graphs for a registered server.
     DepGraph(dep_graph::DepGraphArgs),
-    /// Check server mod dependencies and report problems.
+    /// Check server mod dependencies and report problems (Console, Raw).
     Check(check::CheckArgs),
-    /// List mods using the server's declared loader.
+    /// Browse and list server mods using the declared loader (TUI, Console, Raw).
     List(list::ListArgs),
-    /// Cache server mod archives and metadata using the declared loader.
+    /// Cache server mod archives and metadata using the declared loader (Console, Raw).
     Cache(cache::CacheArgs),
-    /// Show metadata and dependencies of server mod files.
+    /// Show metadata and dependencies of server mod files (Console, Raw).
     Info(info::InfoArgs),
-    /// Show direct dependency declarations from server mod files.
+    /// Show direct dependency declarations from server mod files (Console, Raw).
     Deps(deps::DepsArgs),
     /// Compute file size and digests for selected server mod archives (Console, Raw).
     Digest(digest::DigestArgs),
@@ -42,6 +42,21 @@ enum ModsCommand {
     Install(install::InstallArgs),
     /// Search remote sources, browse or download compatible files, and identify server mods.
     Source(source::SourceArgs),
+}
+
+/// Canonical categorized subcommand layout shared by `mcpm mods`, `mcpm-server mods`, and `mcpm-tools server mods`.
+pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+    ("Inspection", &["list", "info", "deps", "digest"]),
+    ("Mod Management", &["install"]),
+    ("Verification & Graph", &["check", "dep-graph"]),
+    ("Remote Sources", &["source"]),
+    ("Caching & Backup", &["cache"]),
+    ("Other", &["help"]),
+];
+
+pub(crate) fn configure(command: clap::Command) -> clap::Command {
+    let command = command.styles(crate::theme::get().clap_styles());
+    crate::help::grouped_subcommands(command, HELP_GROUPS)
 }
 
 pub(super) fn run(args: ModsArgs, ssh: crate::ssh::SshArgs) -> Result<()> {

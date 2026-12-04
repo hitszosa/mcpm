@@ -160,3 +160,26 @@ fn deletion_combines_arguments_and_stdin_and_continues_after_a_refused_directory
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn checksum_raw_tsv_keeps_two_columns_and_preserves_alignment_on_failed_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("mods dir");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("example.jar"), b"sample payload").unwrap();
+
+    let output = run(root.path(), "checksum", &["missing-dir", "mods dir"], "");
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<Vec<_>> = stdout
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0], ["directory", "checksum"]);
+    assert_eq!(rows[1], ["missing-dir", ""]);
+    assert_eq!(rows[2].len(), 2);
+    assert!(rows[2][0].ends_with("mods dir"));
+    assert_eq!(rows[2][1].len(), 64);
+    assert!(!output.stderr.is_empty());
+}

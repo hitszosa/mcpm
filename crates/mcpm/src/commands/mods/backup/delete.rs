@@ -20,7 +20,7 @@ pub(super) struct DeleteArgs {
     #[arg(value_name = "BACKUP", num_args = 0..)]
     backups: Vec<PathBuf>,
     /// Include the header in Raw TSV output; ignored by Console.
-    #[arg(long)]
+    #[arg(short = 'H', long)]
     headers: bool,
 }
 

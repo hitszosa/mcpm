@@ -5,6 +5,7 @@ use crate::{
     commands::supports::mods::{
         inspect::{self, Display},
         reuse::QueryArgs,
+        selection,
     },
     ssh::SshArgs,
 };
@@ -21,17 +22,15 @@ pub(super) fn run(
     display: Display<'_>,
     ssh: SshArgs,
 ) -> Result<()> {
-    let (path, selection) = files.read()?;
-    if selection.is_empty() {
-        return inspect::prompt_for_input();
-    }
+    let (path, selected) = files.read()?;
+    selection::ensure_non_empty(&selected)?;
     inspect::run(
         Input {
             scope: ScopeInput::Server {
                 path,
                 no_cache: query.no_cache,
             },
-            selection: SelectionInput::from_selection(selection)?,
+            selection: SelectionInput::from_selection(selected)?,
             parallelism,
         },
         display,

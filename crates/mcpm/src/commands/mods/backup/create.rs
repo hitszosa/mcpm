@@ -33,7 +33,7 @@ pub(super) struct CreateArgs {
     #[arg(long, value_name = "PATH")]
     cache_dir: Option<PathBuf>,
     /// Maximum concurrent files in each stage; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,

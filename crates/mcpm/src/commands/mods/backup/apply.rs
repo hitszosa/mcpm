@@ -25,10 +25,10 @@ pub(super) struct ApplyArgs {
     #[arg(long, value_enum)]
     mode: Option<FileStrategy>,
     /// Replace the entire nonempty target directory after verification succeeds.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     force: bool,
     /// Maximum concurrent files in each stage; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,

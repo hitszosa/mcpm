@@ -57,7 +57,7 @@ fn filters_find_hidden_declarations_before_compacting_and_realign_visible_tree_i
         "-C",
         "IM",
     ]));
-    assert_eq!(tree, "[1][fabric]<1><1>\tomnibus_leaf\n");
+    assert_eq!(tree, "1-fabric+1+1\tomnibus_leaf\n");
     let plain = stdout(run(&["mods", "list", "complex-mod.jar"]));
     assert_eq!(
         stdout(run(&["mods", "list", "complex-mod.jar", "-F", " "])),

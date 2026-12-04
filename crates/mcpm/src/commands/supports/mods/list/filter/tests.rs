@@ -3,7 +3,7 @@
 use super::*;
 
 fn document(name: &str, id: &str, file: &str, loaders: &str) -> Document {
-    let text = ["", name, id, file, loaders].map(str::to_owned);
+    let text = ["", name, id, "", file, "", loaders].map(str::to_owned);
     let values = text
         .each_ref()
         .map(|value| std::iter::once(0..value.len()).collect());

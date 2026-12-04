@@ -27,11 +27,11 @@ pub(in crate::commands) struct WriteArgs {
     #[serde(default)]
     no_metas: bool,
     /// Reidentify requested results even when current cached results exist.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     #[serde(default)]
     force: bool,
     /// Maximum concurrent files during name/ID scanning and cache import/identification.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     #[serde(default)]
     parallelism: Option<NonZeroUsize>,
 }
