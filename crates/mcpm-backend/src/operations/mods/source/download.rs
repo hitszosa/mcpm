@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use mcpm_exec::{
-    error::{CombinedError, PortableError},
+    error::PortableError,
     operation::{Operation, StreamSender, StreamingOutput},
 };
 use mcpm_lib::{
@@ -24,9 +24,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{OnceCell, watch};
 
-use super::{Configuration, build_source_with_config, server};
+use super::{
+    Configuration, TargetSpecError, build_source_with_config, combine_source_errors, server,
+    target::{parse_prefix, validate_project, validate_segment},
+    validate_unique_sources,
+};
 
 const VERSION_PAGE_LIMIT: u32 = 100;
+
+// region: download
 
 /// Resolves remote Mod files across ordered sources and downloads verified archives on the Host.
 pub struct Download;
@@ -72,6 +78,8 @@ impl Operation for Download {
         }))
     }
 }
+
+// endregion
 
 /// Request payload for `mod.source.download` (shared by `mods source download` and `mods install`).
 #[derive(Debug, Serialize, Deserialize)]
@@ -147,14 +155,7 @@ pub struct DownloadSpec {
 impl DownloadSpec {
     /// Validates every segment of a deserialized or constructed specification.
     pub fn validate(&self) -> Result<(), DownloadSpecError> {
-        if let Some(source) = &self.source
-            && !Configuration::is_known_source_id(source)
-        {
-            return Err(DownloadSpecError::UnknownSource {
-                name: source.clone(),
-            });
-        }
-        validate_segment(&self.project, "project")?;
+        validate_project(self.source.as_deref(), &self.project)?;
         match &self.selector {
             FileSelector::Latest => {}
             FileSelector::Version(version) => validate_version(version)?,
@@ -175,10 +176,7 @@ impl FromStr for DownloadSpec {
             Some((left, right)) => (left, Some(right)),
             None => (input, None),
         };
-        let (source, project) = match target_part.split_once(':') {
-            Some((source, project)) => (Some(source.to_owned()), project.to_owned()),
-            None => (None, target_part.to_owned()),
-        };
+        let (source, project) = parse_prefix(target_part);
         let selector = match selector_part {
             None => FileSelector::Latest,
             Some(rest) => {
@@ -215,6 +213,18 @@ pub enum DownloadSpecError {
     UnknownSource { name: String },
     #[error("invalid {label} {value:?}")]
     InvalidSegment { label: &'static str, value: String },
+}
+
+impl From<TargetSpecError> for DownloadSpecError {
+    fn from(error: TargetSpecError) -> Self {
+        match error {
+            TargetSpecError::Empty => Self::Empty,
+            TargetSpecError::UnknownSource { name } => Self::UnknownSource { name },
+            TargetSpecError::InvalidSegment { label, value } => {
+                Self::InvalidSegment { label, value }
+            }
+        }
+    }
 }
 
 /// Verified downloaded archive metadata emitted once per completed item.
@@ -295,28 +305,12 @@ impl PlannedSource {
     ) -> Result<&dyn Source> {
         let client = self
             .client
-            .get_or_try_init(|| async { build_source_with_config(&self.configuration, http_config) })
+            .get_or_try_init(|| async {
+                build_source_with_config(&self.configuration, http_config)
+            })
             .await?;
         Ok(client.as_ref())
     }
-}
-
-fn validate_segment(value: &str, label: &'static str) -> std::result::Result<(), DownloadSpecError> {
-    let valid = !value.is_empty()
-        && value != "."
-        && value != ".."
-        && !value.chars().any(|ch| {
-            ch.is_whitespace()
-                || ch.is_control()
-                || matches!(ch, '/' | '\\' | '?' | '#' | ':' | '@')
-        });
-    if !valid {
-        return Err(DownloadSpecError::InvalidSegment {
-            label,
-            value: value.to_owned(),
-        });
-    }
-    Ok(())
 }
 
 fn validate_version(value: &str) -> std::result::Result<(), DownloadSpecError> {
@@ -331,22 +325,15 @@ fn validate_version(value: &str) -> std::result::Result<(), DownloadSpecError> {
 }
 
 fn plan_sources(configurations: Vec<Configuration>) -> Result<Vec<PlannedSource>> {
-    ensure!(!configurations.is_empty(), "select at least one source");
-    let mut seen = HashSet::new();
-    let mut planned = Vec::with_capacity(configurations.len());
-    for configuration in configurations {
-        let description = configuration.describe()?;
-        ensure!(
-            seen.insert(description.id.0.clone()),
-            "select each source only once"
-        );
-        planned.push(PlannedSource {
+    Ok(validate_unique_sources(&configurations)?
+        .into_iter()
+        .zip(configurations)
+        .map(|(description, configuration)| PlannedSource {
             id: description.id,
             configuration,
             client: OnceCell::new(),
-        });
-    }
-    Ok(planned)
+        })
+        .collect())
 }
 
 fn validate_items(items: &[DownloadItem], sources: &[PlannedSource]) -> Result<()> {
@@ -474,7 +461,10 @@ fn ensure_output_file(path: &Path) -> Result<()> {
                 .with_context(|| format!("failed to inspect download output path {path:?}"));
         }
     }
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         ensure_output_dir(parent)?;
     }
     Ok(())
@@ -672,9 +662,10 @@ async fn download_spec_item(
         let source = match planned.client(http_config).await {
             Ok(client) => client,
             Err(error) => {
-                errors.push(
-                    error.context(format!("source {:?} failed for {:?}", planned.id.0, item.raw)),
-                );
+                errors.push(error.context(format!(
+                    "source {:?} failed for {:?}",
+                    planned.id.0, item.raw
+                )));
                 continue;
             }
         };
@@ -699,13 +690,17 @@ async fn download_spec_item(
                 )));
             }
             Err(TransferFailure::Source(error)) => {
-                errors.push(
-                    error.context(format!("source {:?} failed for {:?}", planned.id.0, item.raw)),
-                );
+                errors.push(error.context(format!(
+                    "source {:?} failed for {:?}",
+                    planned.id.0, item.raw
+                )));
             }
         }
     }
-    Err(combine_source_errors(&item.raw, errors))
+    Err(combine_source_errors(
+        format!("failed to download {:?}", item.raw),
+        errors,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -757,7 +752,7 @@ async fn resolve_and_transfer(
             index,
             &item.raw,
             project_name,
-            file,
+            *file,
             destination,
             overwrite,
             claimed_filenames,
@@ -781,9 +776,7 @@ async fn transfer_resolved_file(
     downloader: &Downloader,
     sender: &StreamSender<Event>,
 ) -> std::result::Result<DownloadedRecord, TransferFailure> {
-    let request = file
-        .download_request()
-        .map_err(TransferFailure::Source)?;
+    let request = file.download_request().map_err(TransferFailure::Source)?;
 
     let (filename, target_path, track_filename) = match destination {
         ResolvedDestination::Directory(output_dir) => {
@@ -845,7 +838,7 @@ async fn transfer_resolved_file(
 }
 
 enum FileLookup {
-    Single(ProjectFile),
+    Single(Box<ProjectFile>),
     Ambiguous {
         version: String,
         candidates: Vec<ProjectFile>,
@@ -872,7 +865,7 @@ async fn lookup_files(
                     source.id().0
                 )
             })?;
-            Ok(FileLookup::Single(file))
+            Ok(FileLookup::Single(Box::new(file)))
         }
         FileSelector::Version(version) => {
             let mut matches = Vec::new();
@@ -901,7 +894,7 @@ async fn lookup_files(
                     version,
                     source.id().0
                 )),
-                1 => Ok(FileLookup::Single(matches.remove(0))),
+                1 => Ok(FileLookup::Single(Box::new(matches.remove(0)))),
                 _ => Ok(FileLookup::Ambiguous {
                     version: version.clone(),
                     candidates: matches,
@@ -916,7 +909,7 @@ async fn lookup_files(
                 })
                 .await
                 .with_context(|| format!("failed to fetch file {file_id:?}"))?;
-            Ok(FileLookup::Single(file))
+            Ok(FileLookup::Single(Box::new(file)))
         }
     }
 }
@@ -997,23 +990,6 @@ async fn transfer_with_progress(
     }
 }
 
-fn combine_source_errors(input: &str, errors: Vec<anyhow::Error>) -> anyhow::Error {
-    let mut errors = errors.into_iter();
-    let Some(first) = errors.next() else {
-        return anyhow!("no candidate source available for {input:?}");
-    };
-    let combined = if let Some(second) = errors.next() {
-        let mut combined = CombinedError::new(first, second);
-        for error in errors {
-            combined.push(error);
-        }
-        anyhow::Error::new(combined)
-    } else {
-        first
-    };
-    combined.context(format!("failed to download {input:?}"))
-}
-
 enum TransferFailure {
     Source(anyhow::Error),
     Local(anyhow::Error),
@@ -1059,7 +1035,10 @@ mod tests {
         let file_pinned: DownloadSpec = "sodium@file:yaoBL9D9".parse().unwrap();
         assert_eq!(file_pinned.source, None);
         assert_eq!(file_pinned.project, "sodium");
-        assert_eq!(file_pinned.selector, FileSelector::FileId("yaoBL9D9".into()));
+        assert_eq!(
+            file_pinned.selector,
+            FileSelector::FileId("yaoBL9D9".into())
+        );
 
         let qualified: DownloadSpec = "curseforge:238222@file:5846710".parse().unwrap();
         assert_eq!(qualified.source.as_deref(), Some("curseforge"));
@@ -1156,7 +1135,10 @@ mod tests {
             FileQuery::default(),
         )
         .unwrap();
-        assert_eq!(dest, ResolvedDestination::Directory(fabric.path().join("mods")));
+        assert_eq!(
+            dest,
+            ResolvedDestination::Directory(fabric.path().join("mods"))
+        );
         assert!(fabric.path().join("mods").is_dir());
         assert_eq!(query.loaders, vec!["fabric"]);
         assert_eq!(query.game_versions, vec!["1.21.1"]);
@@ -1566,7 +1548,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-            assert!(mcpm_exec::error::contains::<CombinedError>(err.as_ref()));
+            assert!(mcpm_exec::error::contains::<mcpm_exec::error::CombinedError>(err.as_ref()));
             Ok(())
         });
         while let Some(event) = stream.next().await {

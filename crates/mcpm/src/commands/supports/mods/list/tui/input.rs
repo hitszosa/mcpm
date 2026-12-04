@@ -1,11 +1,14 @@
 //! Ordered keyboard and wheel handling with immediate scroll boundary clamping.
 
-use super::{Browser, DETAIL_FIELDS, Focus, Summary};
+use super::{Browser, Focus, Summary};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 
 pub(super) enum Update {
     Quit,
-    OpenFiles(mcpm_lib::source::FileRef),
+    OpenFiles {
+        source_index: usize,
+        reference: mcpm_lib::source::FileRef,
+    },
     Redraw,
     Ignore,
 }
@@ -117,7 +120,11 @@ pub(super) fn handle(
             browser.scroll = 0;
         }
         KeyCode::Enter if browser.selected_source_file().is_some() => {
-            return Update::OpenFiles(browser.selected_source_file().unwrap().clone());
+            let (source_index, reference) = browser.selected_source_file().unwrap();
+            return Update::OpenFiles {
+                source_index,
+                reference: reference.clone(),
+            };
         }
         KeyCode::Enter => {
             browser.details = !browser.details;
@@ -136,7 +143,9 @@ pub(super) fn handle(
         KeyCode::Home if browser.ignored => browser.scroll = 0,
         KeyCode::End if browser.ignored => browser.scroll = browser.scroll_limit,
         KeyCode::Home if browser.focus == Focus::Details => browser.field = 0,
-        KeyCode::End if browser.focus == Focus::Details => browser.field = DETAIL_FIELDS.len() - 1,
+        KeyCode::End if browser.focus == Focus::Details => {
+            browser.field = browser.detail_field_count().saturating_sub(1);
+        }
         KeyCode::Home => return browser.select(0).into(),
         KeyCode::End => {
             return browser

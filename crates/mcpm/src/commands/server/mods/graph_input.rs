@@ -10,7 +10,7 @@ use std::path::PathBuf;
 #[derive(Args, Debug)]
 pub(super) struct ServerArgs {
     /// Registered server directory; defaults to the current directory.
-    #[arg(long = "server", value_name = "PATH", default_value = ".")]
+    #[arg(short = 's', long = "server", value_name = "PATH", default_value = ".")]
     path: PathBuf,
 }
 impl ServerArgs {

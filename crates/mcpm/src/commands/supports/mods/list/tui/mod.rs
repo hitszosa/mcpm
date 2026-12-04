@@ -9,7 +9,10 @@ use super::{
 use crate::commands::{execution::Runtime, source_support::identify::Location};
 use anyhow::{Context, Result};
 use crossterm::event;
-use mcpm_backend::operations::mods::identification::{CacheCoverage, QueryResult, QuerySummary};
+use mcpm_backend::operations::mods::{
+    identification::{CacheCoverage, QueryResult, QuerySummary},
+    source::{Configuration, Description},
+};
 use mcpm_lib::source::FileRef;
 use ratatui::widgets::TableState;
 use std::{
@@ -38,12 +41,14 @@ pub(super) struct Summary<'a> {
     pub cache: Option<mcpm_backend::operations::mods::loading::scan::CacheSummary>,
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
 pub(super) fn run(
     files: &[ListedFile],
     columns: &[Column],
     options: RowOptions<'_>,
     source_loaders: &[String],
+    sources: Vec<(Configuration, Description)>,
     identify_parallelism: Option<usize>,
     filter: Filter,
     summary: Summary<'_>,
@@ -51,7 +56,17 @@ pub(super) fn run(
     let _console = crate::logging::pause_console();
     let runtime = Runtime::new()?;
     let _guard = runtime.enter();
-    let mut browser = Browser::new(tree::build(files, &options), filter);
+    let configured_sources: Vec<_> = sources
+        .into_iter()
+        .map(|(configuration, description)| {
+            identify::ConfiguredSource::from_described(configuration, description)
+        })
+        .collect();
+    let source_configs: Vec<_> = configured_sources
+        .iter()
+        .map(|source| source.configuration.clone())
+        .collect();
+    let mut browser = Browser::new(tree::build(files, &options), filter, configured_sources);
     tracing::debug!(
         nodes = browser.nodes.len(),
         visible = browser.matches.len(),
@@ -64,6 +79,7 @@ pub(super) fn run(
             .iter()
             .map(|file| file.scanned.file.entry.path().to_owned())
             .collect(),
+        source_configs,
         identify_parallelism,
         summary.location,
     )?;
@@ -72,7 +88,7 @@ pub(super) fn run(
     let mut page = 1;
     let started = Instant::now();
     loop {
-        let reference = runtime.block_on(async {
+        let opened = runtime.block_on(async {
             loop {
                 for update in updates.try_iter() {
                     browser.apply_identification(update);
@@ -101,7 +117,10 @@ pub(super) fn run(
                     let next = event::read().context("failed to read mod list input")?;
                     match input::handle(&mut browser, &summary, next, page) {
                         input::Update::Quit => return Ok::<_, anyhow::Error>(None),
-                        input::Update::OpenFiles(reference) => return Ok(Some(reference)),
+                        input::Update::OpenFiles {
+                            source_index,
+                            reference,
+                        } => return Ok(Some((source_index, reference))),
                         input::Update::Redraw => redraw = true,
                         input::Update::Ignore => {}
                     }
@@ -113,7 +132,7 @@ pub(super) fn run(
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })?;
-        let Some(reference) = reference else {
+        let Some((source_index, reference)) = opened else {
             tracing::debug!(
                 elapsed_ms = started.elapsed().as_millis(),
                 "Closed mod list TUI"
@@ -127,10 +146,7 @@ pub(super) fn run(
         let result = crate::commands::source_support::files::open_selected(
             &runtime,
             summary.location.executor,
-            &mcpm_backend::operations::mods::source::Configuration::from(
-                reference.project.source.0.clone(),
-            )
-            .with_default_curseforge_key(crate::config::get().sources.curseforge_api_key()),
+            &browser.sources[source_index].configuration,
             &reference,
             source_loaders,
         );
@@ -151,7 +167,8 @@ pub(super) fn run(
 
 struct Browser {
     nodes: Vec<tree::Node>,
-    identification: Vec<[identify::State; 2]>,
+    sources: Vec<identify::ConfiguredSource>,
+    identification: Vec<Vec<identify::State>>,
     identification_results:
         HashMap<usize, std::result::Result<Arc<QueryResult>, identify::Failure>>,
     identification_owners: Vec<usize>,
@@ -212,12 +229,17 @@ impl std::fmt::Debug for Browser {
     }
 }
 impl Browser {
-    fn new(nodes: Vec<tree::Node>, filter: Filter) -> Self {
+    fn new(
+        nodes: Vec<tree::Node>,
+        filter: Filter,
+        sources: Vec<identify::ConfiguredSource>,
+    ) -> Self {
         let query = filter.as_str().to_owned();
         let count = nodes.iter().map(|node| node.file + 1).max().unwrap_or(0);
-        let identification = vec![[identify::State::Queued, identify::State::Queued]; count];
+        let identification = vec![vec![identify::State::Queued; sources.len()]; count];
         let mut browser = Self {
             nodes,
+            sources,
             identification,
             identification_results: HashMap::new(),
             identification_owners: (0..count).collect(),
@@ -249,6 +271,7 @@ impl Browser {
         browser
     }
     fn apply_identification(&mut self, update: identify::Update) {
+        let source_count = self.sources.len();
         match update {
             identify::Update::Loading { files } => {
                 self.identification_owner(&files);
@@ -257,8 +280,7 @@ impl Browser {
                     if !self.identification_results.contains_key(&owner)
                         && !self.identification_stopped.contains(&owner)
                     {
-                        self.identification[file] =
-                            [identify::State::Loading, identify::State::Loading];
+                        self.identification[file] = vec![identify::State::Loading; source_count];
                     }
                 }
             }
@@ -270,16 +292,20 @@ impl Browser {
                 if self.identification_results.contains_key(&owner) {
                     return;
                 }
-                let states = match &result {
-                    Ok(result) => identify::Platform::ALL.map(|platform| {
-                        result
-                            .sources
-                            .iter()
-                            .find(|source| source.source.0 == platform.id())
-                            .map(identify::State::for_source)
-                            .unwrap_or_default()
-                    }),
-                    Err(failure) => [failure.state(), failure.state()],
+                let states: Vec<_> = match &result {
+                    Ok(result) => self
+                        .sources
+                        .iter()
+                        .map(|configured| {
+                            result
+                                .sources
+                                .iter()
+                                .find(|source| source.source.0 == configured.id)
+                                .map(identify::State::for_source)
+                                .unwrap_or_default()
+                        })
+                        .collect(),
+                    Err(failure) => vec![failure.state(); source_count],
                 };
                 for file in files {
                     self.identification[file] = states.clone();
@@ -290,7 +316,7 @@ impl Browser {
                 for file in files {
                     let owner = self.identification_owners[file];
                     if !self.identification_results.contains_key(&owner) {
-                        self.identification[file] = [failure.state(), failure.state()];
+                        self.identification[file] = vec![failure.state(); source_count];
                         self.identification_stopped.insert(owner);
                     }
                 }
@@ -352,6 +378,22 @@ impl Browser {
             .get_tick_str(self.tick)
             .to_owned()
     }
+    fn detail_field_count(&self) -> usize {
+        BASE_DETAIL_COLUMNS.len() + self.sources.len()
+    }
+    fn detail_field(&self, index: usize) -> DetailField {
+        if let Some(&column) = BASE_DETAIL_COLUMNS.get(index) {
+            DetailField::Column(column)
+        } else {
+            DetailField::Source(index - BASE_DETAIL_COLUMNS.len())
+        }
+    }
+    fn detail_field_label(&self, field: DetailField) -> &str {
+        match field {
+            DetailField::Column(column) => view::label(column),
+            DetailField::Source(index) => &self.sources[index].name,
+        }
+    }
     fn detail_value(&self, field: DetailField) -> Option<String> {
         let node = &self.nodes[self.selected_index()?];
         Some(match field {
@@ -359,25 +401,25 @@ impl Browser {
                 .iter()
                 .map(|piece| piece.text.as_str())
                 .collect(),
-            DetailField::Source(platform) if node.outer => {
-                self.identification[node.file][platform.index()].details(&self.spinner())
+            DetailField::Source(index) if node.outer => {
+                self.identification[node.file][index].details(&self.spinner())
             }
             DetailField::Source(_) => "Not checked (nested JAR)".into(),
         })
     }
-    fn selected_source_file(&self) -> Option<&FileRef> {
+    fn selected_source_file(&self) -> Option<(usize, &FileRef)> {
         if self.focus != Focus::Details || self.ignored {
             return None;
         }
-        let DetailField::Source(platform) = DETAIL_FIELDS[self.field] else {
+        let DetailField::Source(index) = self.detail_field(self.field) else {
             return None;
         };
         let node = &self.nodes[self.selected_index()?];
         if !node.outer {
             return None;
         }
-        match &self.identification[node.file][platform.index()] {
-            identify::State::Matched { file, .. } => Some(&file.reference),
+        match &self.identification[node.file][index] {
+            identify::State::Matched { file, .. } => Some((index, &file.reference)),
             _ => None,
         }
     }
@@ -568,7 +610,7 @@ impl Browser {
             let field = self
                 .field
                 .saturating_add_signed(amount)
-                .min(DETAIL_FIELDS.len() - 1);
+                .min(self.detail_field_count().saturating_sub(1));
             let changed = field != self.field;
             self.field = field;
             changed
@@ -585,7 +627,8 @@ impl Browser {
     }
     fn detail_field_at(&self, row: u16) -> Option<usize> {
         let mut remaining = usize::from(row);
-        for (index, field) in DETAIL_FIELDS.iter().enumerate().skip(self.detail_offset) {
+        for index in self.detail_offset..self.detail_field_count() {
+            let field = self.detail_field(index);
             if remaining < field.height() {
                 return Some(index);
             }
@@ -594,14 +637,15 @@ impl Browser {
         None
     }
     fn copy_field(&mut self) {
-        let field = DETAIL_FIELDS[self.field];
+        let field = self.detail_field(self.field);
         let Some(value) = self.detail_value(field) else {
             return;
         };
+        let label = self.detail_field_label(field).to_owned();
         self.status = Some(crate::widgets::browser::copy_field(
             &mut self.clipboard,
             value,
-            field.label(),
+            &label,
         ));
     }
 }
@@ -615,7 +659,7 @@ enum Focus {
 #[derive(Clone, Copy)]
 enum DetailField {
     Column(Column),
-    Source(identify::Platform),
+    Source(usize),
 }
 impl DetailField {
     fn height(self) -> usize {
@@ -624,18 +668,10 @@ impl DetailField {
             Self::Source(_) => 2,
         }
     }
-    fn label(self) -> &'static str {
-        match self {
-            Self::Column(column) => view::label(column),
-            Self::Source(platform) => platform.name(),
-        }
-    }
 }
-const DETAIL_FIELDS: [DetailField; 6] = [
-    DetailField::Column(Column::Name),
-    DetailField::Column(Column::Modid),
-    DetailField::Column(Column::Loaders),
-    DetailField::Column(Column::Filename),
-    DetailField::Source(identify::Platform::Modrinth),
-    DetailField::Source(identify::Platform::CurseForge),
+const BASE_DETAIL_COLUMNS: [Column; 4] = [
+    Column::Name,
+    Column::Modid,
+    Column::Loaders,
+    Column::Filename,
 ];

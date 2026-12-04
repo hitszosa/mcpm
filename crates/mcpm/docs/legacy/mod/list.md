@@ -118,7 +118,7 @@ Use `--ssh 'ssh -i key -p 2222 user@host'` to load mods on another machine and
 display them locally. `--ssh-mcpmd <PATH>` selects its mcpm executable; without
 it, the remote command uses `mcpm-tools`. These options are top-level global options.
 They are supported by `list` TUI, Console and Raw, and by
-[`mods source identify`](source-identify.md); other commands reject them.
+[`mods source identify`](../../mods/source.md#mcpm-tools-mods-source-identify); other commands reject them.
 
 The connection command contains the SSH executable, options and destination,
 without a remote command. Quote its arguments using shell-style quoting.

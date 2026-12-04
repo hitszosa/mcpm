@@ -13,13 +13,13 @@ use crate::commands::source_support::download;
 )]
 pub(super) struct InstallArgs {
     /// Registered server directory; defaults to the current directory.
-    #[arg(long = "server", value_name = "PATH", default_value = ".")]
+    #[arg(short = 's', long = "server", value_name = "PATH", default_value = ".")]
     server: PathBuf,
     /// Disable automatic Minecraft version filtering while still requiring the server's declared loader.
     #[arg(long)]
     all_versions: bool,
     /// Override the server's default Minecraft version filter when no explicit file ID is specified.
-    #[arg(long)]
+    #[arg(short = 'g', long)]
     game_version: Option<String>,
     /// Custom filename inside the server's mods/ directory (requires exactly one target).
     #[arg(long, value_name = "FILENAME")]

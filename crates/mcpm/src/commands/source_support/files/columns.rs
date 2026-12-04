@@ -1,4 +1,4 @@
-//! Column selection for list output.
+//! Column selection for remote project file lists.
 
 use clap::{Args, ValueEnum};
 
@@ -12,15 +12,17 @@ pub(super) enum Column {
     Name,
     Version,
     Release,
+    #[value(alias = "game_versions")]
     GameVersions,
     Loaders,
     Filename,
     Size,
+    Dependencies,
     Url,
 }
 
 impl Column {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Index,
         Self::Selected,
         Self::Source,
@@ -33,8 +35,29 @@ impl Column {
         Self::Loaders,
         Self::Filename,
         Self::Size,
+        Self::Dependencies,
         Self::Url,
     ];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Selected => "selected",
+            Self::Source => "source",
+            Self::Project => "project",
+            Self::Id => "id",
+            Self::Name => "name",
+            Self::Version => "version",
+            Self::Release => "release",
+            Self::GameVersions => "game_versions",
+            Self::Loaders => "loaders",
+            Self::Filename => "filename",
+            Self::Size => "size",
+            Self::Dependencies => "dependencies",
+            Self::Url => "url",
+        }
+    }
+
     fn letter(self) -> char {
         match self {
             Self::Index => 'I',
@@ -49,14 +72,15 @@ impl Column {
             Self::Loaders => 'L',
             Self::Filename => 'A',
             Self::Size => 'B',
+            Self::Dependencies => 'D',
             Self::Url => 'U',
         }
     }
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default)]
 pub(super) struct ColumnArgs {
-    /// Select list columns: I=index, S=selected, O=source, P=project, F=id, N=name, V=version, R=release, G=gameversions, L=loaders, A=filename, B=size, U=url.
+    /// Select list columns: I=index, S=selected, O=source, P=project, F=id, N=name, V=version, R=release, G=game-versions, L=loaders, A=filename, B=size, D=dependencies, U=url.
     #[arg(short = 'C', value_name = "COLUMNS", value_parser = parse_letters)]
     compact: Vec<String>,
     /// Comma-separated columns, combined with -C. Selecting columns disables TUI.
@@ -68,6 +92,7 @@ impl ColumnArgs {
     pub(super) fn is_explicit(&self) -> bool {
         !self.compact.is_empty() || !self.columns.is_empty()
     }
+
     pub(super) fn selected(&self) -> Vec<Column> {
         Column::ALL
             .into_iter()
@@ -81,8 +106,8 @@ impl ColumnArgs {
 }
 
 fn parse_letters(value: &str) -> Result<String, String> {
-    if value.is_empty() || !value.chars().all(|c| "ISOPFNVRGLABU".contains(c)) {
-        return Err("expected column letters ISOPFNVRGLABU".into());
+    if value.is_empty() || !value.chars().all(|c| "ISOPFNVRGLABDU".contains(c)) {
+        return Err("expected column letters ISOPFNVRGLABDU".into());
     }
     Ok(value.to_owned())
 }

@@ -26,7 +26,7 @@ enum SourceCommand {
     Files(files::ServerFilesArgs),
     /// Download compatible mod files using server version and loader defaults.
     Download(download::ServerDownloadArgs),
-    /// Identify selected server mods on a remote source.
+    /// Identify selected server mods on configured remote sources.
     Identify(identify::IdentifyArgs),
 }
 
@@ -44,7 +44,7 @@ pub(super) fn run(args: SourceArgs, ssh: SshArgs) -> Result<()> {
 #[derive(Args, Debug)]
 struct CompatibilityArgs {
     /// Registered server directory; defaults to the current directory.
-    #[arg(long = "server", value_name = "PATH", default_value = ".")]
+    #[arg(short = 's', long = "server", value_name = "PATH", default_value = ".")]
     path: PathBuf,
     /// Disable automatic compatibility defaults without clearing explicit filters.
     #[arg(long)]

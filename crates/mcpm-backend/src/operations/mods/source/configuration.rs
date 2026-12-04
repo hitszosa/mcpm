@@ -124,6 +124,17 @@ pub struct Description {
     pub requirements: SummaryRequirements,
 }
 
+impl Description {
+    /// Human-readable display name for this canonical source provider.
+    pub fn display_name(&self) -> &str {
+        match self.id.0.as_str() {
+            "modrinth" => "Modrinth",
+            "curseforge" => "CurseForge",
+            other => other,
+        }
+    }
+}
+
 pub(super) enum Kind<'a> {
     Modrinth,
     CurseForge { key: Option<&'a str> },

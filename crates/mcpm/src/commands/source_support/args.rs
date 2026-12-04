@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use clap::{Args, ValueEnum};
-use mcpm_backend::operations::mods::source::Configuration;
+use mcpm_backend::operations::mods::source::{Configuration, Description, validate_unique_sources};
 use mcpm_lib::source::ReleaseType;
 
 /// Shared release-channel CLI option for remote file listing and downloads.
@@ -35,6 +35,14 @@ pub(in crate::commands) struct SourcesArgs {
 
 impl SourcesArgs {
     pub fn selected(&self) -> Result<Vec<Configuration>> {
+        Ok(self
+            .selected_described()?
+            .into_iter()
+            .map(|(configuration, _)| configuration)
+            .collect())
+    }
+
+    pub fn selected_described(&self) -> Result<Vec<(Configuration, Description)>> {
         let sources_config = &crate::config::get().sources;
         let mut selected = self.sources.clone().unwrap_or_else(|| {
             if self.source.is_empty() {
@@ -54,11 +62,28 @@ impl SourcesArgs {
             selected.iter().all(|source| !source.is_empty()),
             "source names cannot be empty"
         );
+        let descriptions = validate_unique_sources(&selected)?;
         let key = sources_config.curseforge_api_key();
         Ok(selected
             .into_iter()
             .map(|source| source.with_default_curseforge_key(key))
+            .zip(descriptions)
             .collect())
+    }
+
+    /// Rejects targets whose explicit `<source>:` prefix is absent from the active source selection.
+    pub fn ensure_selected_source(
+        described: &[(Configuration, Description)],
+        explicit: Option<&str>,
+        raw: &str,
+    ) -> Result<()> {
+        if let Some(explicit) = explicit {
+            ensure!(
+                described.iter().any(|(_, desc)| desc.id.0 == explicit),
+                "target {raw:?} specifies source {explicit:?}, which is not in the selected sources",
+            );
+        }
+        Ok(())
     }
 }
 

@@ -4,7 +4,7 @@ use mcpm_rich::Role;
 use std::io;
 
 use clap::ValueEnum;
-use mcpm_lib::source::{ProjectInfo, SearchPage, SearchQuery};
+use mcpm_lib::source::ProjectInfo;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -117,32 +117,19 @@ fn loader_spans(loaders: &[String]) -> Vec<Span<'static>> {
     spans
 }
 
-pub(super) fn render(
-    screen: &mut Screen,
-    source: &str,
-    query: &SearchQuery,
-    page: &SearchPage,
-    browser: &mut Browser,
-    loading: &str,
-) -> io::Result<()> {
+pub(super) fn render(screen: &mut Screen, browser: &mut Browser, loading: &str) -> io::Result<()> {
     screen
         .terminal
-        .draw(|frame| draw(frame, source, query, page, browser, loading))?;
+        .draw(|frame| draw(frame, browser, loading))?;
     Ok(())
 }
 
-pub(super) fn draw(
-    frame: &mut Frame,
-    source: &str,
-    query: &SearchQuery,
-    page: &SearchPage,
-    browser: &mut Browser,
-    loading: &str,
-) {
+pub(super) fn draw(frame: &mut Frame, browser: &mut Browser, loading: &str) {
     browser.search_area = Rect::default();
+    browser.tab_areas.clear();
     browser.table_area = Rect::default();
     browser.detail_area = Rect::default();
-    browser.completion.area = Rect::default();
+    browser.session_mut().completion.area = Rect::default();
     let area = frame.area();
     if area.width < 28 || area.height < 16 {
         frame.render_widget(
@@ -154,20 +141,24 @@ pub(super) fn draw(
     // Search is command-specific and stays above the shared browser's title and content.
     let extra_status = if loading.is_empty() {
         browser
-            .status
-            .as_ref()
+            .active_status()
             .map_or(0, |status| status.lines().len().saturating_sub(1)) as u16
     } else {
         0
     };
-    let [search, content, footer_extension] = Layout::vertical([
+    let tabs_height = u16::from(browser.sessions.len() > 1);
+    let [search, tabs, content, footer_extension] = Layout::vertical([
         Constraint::Length(3),
+        Constraint::Length(tabs_height),
         Constraint::Min(0),
         Constraint::Length(extra_status.min(area.height / 2)),
     ])
     .areas(area);
     browser.search_area = search;
     draw_search(frame, search, browser);
+    if tabs.height > 0 {
+        draw_tabs(frame, tabs, browser);
+    }
     let layout = BrowserLayout::new(
         content,
         browser.full_details,
@@ -176,6 +167,9 @@ pub(super) fn draw(
         0,
         8,
     );
+    let session = browser.session();
+    let page = &session.page;
+    let query = &session.query;
     let range = if page.projects.is_empty() {
         "0".into()
     } else {
@@ -193,7 +187,7 @@ pub(super) fn draw(
             format!("Mod Search · {range} / {total} · "),
             style(Role::Primary),
         ),
-        Span::styled(text(source), widgets::source(source)),
+        Span::styled(text(&session.display_name), widgets::source(&session.id.0)),
     ];
     if !query.game_versions.is_empty() {
         title.push(Span::styled(
@@ -213,34 +207,39 @@ pub(super) fn draw(
         layout.title,
     );
     if !browser.full_details {
-        draw_results(frame, layout.table, page, browser);
+        draw_results(frame, layout.table, browser);
     }
     if layout.details.height > 0 {
-        draw_details(frame, layout.details, page, browser);
+        draw_details(frame, layout.details, browser);
     }
+    let session = browser.session();
     let context = format!(
         "Selected {} / {} · Search: {}",
-        browser.table.selected().map_or(0, |index| index + 1),
-        page.projects.len(),
-        text(&query.query)
+        session.table.selected().map_or(0, |index| index + 1),
+        session.page.projects.len(),
+        text(&session.query.query)
     );
     let (status, role) = if !loading.is_empty() {
         (vec![text(loading)], Role::Muted)
     } else {
         browser
-            .status
-            .as_ref()
+            .active_status()
             .map(|status| (status.lines(), status.role()))
             .unwrap_or((vec![context], Role::Muted))
     };
     let footer = layout.footer.union(footer_extension);
     let help = match browser.focus {
-        Focus::Search if browser.completion.open() => {
+        Focus::Search if browser.session().completion.open() => {
             "↑↓ Suggestion · Enter/Tab Insert · Esc Close · Ctrl-R Retry Versions"
         }
         Focus::Search => "Enter Search · Esc Discard · Tab Switch Card",
         Focus::Results => "↑↓ Select / Cross-page · ←→ / n/p Page · Enter Files",
         Focus::Details => "↑↓ Field · c Copy · Enter Full Details · Home/End",
+    };
+    let navigation = if browser.sessions.len() > 1 {
+        "/ Search · [/] Source · Tab Switch Card · q / Esc Quit"
+    } else {
+        "/ Search · Tab Switch Card · q / Esc Quit"
     };
     let mut lines = status
         .into_iter()
@@ -252,15 +251,38 @@ pub(super) fn draw(
             footer.width as usize,
         ),
         short_line(
-            vec![Span::styled(
-                "/ Search · Tab Switch Card · q / Esc Quit",
-                style(Role::Muted),
-            )],
+            vec![Span::styled(navigation, style(Role::Muted))],
             footer.width as usize,
         ),
     ]);
     frame.render_widget(Paragraph::new(lines), footer);
-    browser.completion.draw(frame, browser.search_area);
+    let search_area = browser.search_area;
+    browser.session_mut().completion.draw(frame, search_area);
+}
+
+fn draw_tabs(frame: &mut Frame, area: Rect, browser: &mut Browser) {
+    let mut spans = Vec::new();
+    let mut x = area.x;
+    for (index, session) in browser.sessions.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled("  ", style(Role::Muted)));
+            x = x.saturating_add(2);
+        }
+        let label = format!(" {}: {} ", index + 1, text(&session.display_name));
+        let width = label.width().min(area.right().saturating_sub(x) as usize) as u16;
+        let rect = Rect::new(x, area.y, width, 1);
+        browser.tab_areas.push(rect);
+        x = x.saturating_add(width);
+        let tab_style = if index == browser.active {
+            widgets::selection()
+                .patch(widgets::source(&session.id.0))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            style(Role::Muted)
+        };
+        spans.push(Span::styled(label, tab_style));
+    }
+    frame.render_widget(Paragraph::new(short_line(spans, area.width as usize)), area);
 }
 
 fn draw_search(frame: &mut Frame, area: Rect, browser: &Browser) {
@@ -345,7 +367,7 @@ fn search_line(
     )
 }
 
-fn draw_results(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut Browser) {
+fn draw_results(frame: &mut Frame, area: Rect, browser: &mut Browser) {
     browser.table_area = area;
     let focused = browser.focus == Focus::Results;
     let block = panel(" Results ", focused);
@@ -360,7 +382,10 @@ fn draw_results(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut 
     .bottom_margin(1)
     .style(style(Role::Muted));
     browser.row_height = 2;
-    let rows = page.projects.iter().map(|project| {
+    let row_height = browser.row_height;
+    let session = browser.session_mut();
+    let empty = session.page.projects.is_empty();
+    let rows = session.page.projects.iter().map(|project| {
         Row::new([Cell::from(Text::from(vec![
             top.line([
                 vec![Span::styled(text(&project.name), style(Role::Primary))],
@@ -368,28 +393,28 @@ fn draw_results(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut 
             ]),
             result_versions(
                 project,
-                browser.completion.version_catalog(),
+                session.completion.version_catalog(),
                 inner.width as usize,
             ),
         ]))])
-        .height(browser.row_height)
+        .height(row_height)
     });
     // The shared Table owns scrolling; the command only provides rows and selection.
-    browser.table.select(
-        (!page.projects.is_empty()).then_some(
-            browser
+    session.table.select(
+        (!empty).then_some(
+            session
                 .table
                 .selected()
                 .unwrap_or(0)
-                .min(page.projects.len().saturating_sub(1)),
+                .min(session.page.projects.len().saturating_sub(1)),
         ),
     );
     frame.render_stateful_widget(
         sizing.table(rows, header, block, focused),
         area,
-        &mut browser.table,
+        &mut session.table,
     );
-    if page.projects.is_empty() {
+    if empty {
         frame.render_widget(
             Paragraph::new("No mods found. Press / to search.")
                 .style(style(Role::Muted))
@@ -403,11 +428,13 @@ fn draw_results(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut 
     }
 }
 
-fn draw_details(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut Browser) {
+fn draw_details(frame: &mut Frame, area: Rect, browser: &mut Browser) {
     browser.detail_area = area;
-    let block = panel(" Details ", browser.focus == Focus::Details);
+    let focused = browser.focus == Focus::Details;
+    let block = panel(" Details ", focused);
     let inner = block.inner(area);
-    let Some(project) = browser.project(page) else {
+    let session = browser.session_mut();
+    let Some(project) = session.project().cloned() else {
         frame.render_widget(
             Paragraph::new("Select a project to view details.")
                 .style(style(Role::Muted))
@@ -417,10 +444,10 @@ fn draw_details(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut 
         return;
     };
     let width = inner.width.saturating_sub(2).max(1) as usize;
-    browser.detail_fields.clear();
+    session.detail_fields.clear();
     let mut items = Vec::new();
     for field in 0..FIELD_COUNT {
-        let (label, value) = field_value(project, field);
+        let (label, value) = field_value(&project, field);
         if field == 5 {
             let label = format!("{label}: ");
             let content = format!("{label}{}", text(&value));
@@ -433,7 +460,7 @@ fn draw_details(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut 
                     version_spans(&line)
                 };
                 items.push(ListItem::new(Line::from(spans)));
-                browser.detail_fields.push(field);
+                session.detail_fields.push(field);
             }
             continue;
         }
@@ -451,14 +478,14 @@ fn draw_details(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut 
             spans.push(Span::styled(text(&value), paint));
         }
         items.push(ListItem::new(short_line(spans, width)));
-        browser.detail_fields.push(field);
+        session.detail_fields.push(field);
     }
     // A wrapped field occupies several shared List rows; copying still uses its logical field.
-    if browser.detail_fields.get(browser.detail_row) != Some(&browser.field) {
-        browser.detail_row = browser
+    if session.detail_fields.get(session.detail_row) != Some(&session.field) {
+        session.detail_row = session
             .detail_fields
             .iter()
-            .position(|&field| field == browser.field)
+            .position(|&field| field == session.field)
             .unwrap_or(0);
     }
     browser::draw_fields(
@@ -466,8 +493,8 @@ fn draw_details(frame: &mut Frame, area: Rect, page: &SearchPage, browser: &mut 
         area,
         block,
         items,
-        browser.detail_row,
-        &mut browser.detail_offset,
-        browser.focus == Focus::Details,
+        session.detail_row,
+        &mut session.detail_offset,
+        focused,
     );
 }

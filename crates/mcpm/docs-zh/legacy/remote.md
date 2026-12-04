@@ -240,7 +240,7 @@ SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本�
 - [`server.mods.info/deps`](server/mods.md)：远端解析服务器范围，复用检查事件流。
 - [`server.mods.list`](server/mods.md#列表)：远端选择文件、回传进度和记录，本地展示 TUI/Console/Raw。
 - [`server.mods.cache`](server/mods.md#缓存)：在文件主机显式导入服务器归档并刷新声明 loader 的元数据。
-- [`server.mods.source.search/files/identify`](server/source.md#ssh)：远端提供兼容参数或文件摘要，来源服务请求及凭据留在本地。
+- [`server.mods.source.search/files/identify`](../server/mods-source.md#远端执行ssh-与-remote-workspace)：远端提供兼容参数或文件摘要，来源服务请求及凭据留在本地。
 
 非法请求或服务器元数据加载失败以终止性的 `handler_failed` 结束。选择或扫描错误可作为业务事件，同时继续返回有效结果；取消、执行或传输失败后不发送业务完成事件。错误始终显示，不受远端日志可见性控制，失败返回非零退出状态。
 
