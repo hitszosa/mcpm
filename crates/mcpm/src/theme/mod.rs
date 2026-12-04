@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+use clap::builder::styling::{Style as ClapStyle, Styles};
 use crossterm::style::{Attribute, ContentStyle};
 use owo_colors::Style;
 
@@ -78,14 +79,57 @@ impl Theme {
         }
         style
     }
+
+    /// Clap styling counterpart of [`Self::console`], preserving the exact semantic role mapping.
+    pub(crate) fn clap_role(&self, role: Role) -> ClapStyle {
+        let palette = self.config.palette(false);
+        let fg = |color: Color| ClapStyle::new().fg_color(color.clap());
+        match role {
+            Role::Primary => fg(palette.primary).bold(),
+            Role::Code => fg(palette.primary),
+            Role::Secondary => fg(palette.secondary),
+            Role::Important => fg(palette.important).bold(),
+            Role::Normal => fg(palette.normal),
+            Role::Muted => fg(palette.muted).dimmed(),
+            Role::Warning => fg(palette.warning).bold(),
+            Role::Success => fg(palette.success).bold(),
+            Role::Danger => fg(palette.danger).bold(),
+        }
+    }
+
+    /// Theme-matched Clap help and error styles.
+    pub(crate) fn clap_styles(&self) -> Styles {
+        let header = self.clap_role(Role::Primary).underline();
+        Styles::styled()
+            .header(header)
+            .usage(header)
+            .literal(self.clap_role(Role::Code))
+            .placeholder(self.clap_role(Role::Secondary))
+            .valid(self.clap_role(Role::Success))
+            .invalid(self.clap_role(Role::Warning))
+            .error(self.clap_role(Role::Danger))
+    }
 }
 
-pub(crate) fn init() -> anyhow::Result<()> {
-    let config = config::Config::load(&config::directory()?)?;
-    THEME
-        .set(Theme { config })
-        .expect("theme must be initialized once");
-    Ok(())
+/// Loads the user theme before CLI parsing, falling back to bundled defaults on error
+/// so `--help` stays usable while normal commands still receive the load error.
+pub(crate) fn preload() -> anyhow::Result<()> {
+    match config::directory().and_then(|dir| config::Config::load(&dir)) {
+        Ok(config) => {
+            THEME
+                .set(Theme { config })
+                .expect("theme must be initialized once");
+            Ok(())
+        }
+        Err(error) => {
+            THEME
+                .set(Theme {
+                    config: config::Config::defaults(),
+                })
+                .expect("theme must be initialized once");
+            Err(error)
+        }
+    }
 }
 
 pub(crate) fn get() -> &'static Theme {
@@ -100,6 +144,10 @@ pub(crate) fn console(role: Role) -> Style {
 
 pub(crate) fn tui(role: Role) -> ContentStyle {
     get().tui(role, terminal::stderr_color_enabled())
+}
+
+pub(crate) fn clap_role(role: Role) -> ClapStyle {
+    get().clap_role(role)
 }
 
 /// Apply the configured primary color only to progress widgets on stderr.

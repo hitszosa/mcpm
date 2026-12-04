@@ -1,8 +1,15 @@
-//! Native Clap help ordering and categorized subcommand presentation.
+//! Native Clap help ordering, categorized subcommand presentation and Rich help rendering.
 
 use std::fmt::Write as _;
 
 use clap::{Arg, ArgAction, Command, builder::StyledStr};
+
+// Re-exported Modules
+
+mod rich;
+#[allow(unused_imports)]
+pub(crate) use rich::block;
+pub(crate) use rich::{Help, inline};
 
 /// Run through `Command::defer`, before Clap builds its argument lookup tables.
 /// Argument definitions and Clap's own help rendering remain authoritative.
