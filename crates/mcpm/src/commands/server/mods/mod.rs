@@ -24,7 +24,7 @@ pub(super) struct ModsArgs {
 
 #[derive(Subcommand, Debug)]
 enum ModsCommand {
-    /// Build and inspect dependency graphs for a registered server.
+    /// Build and view dependency graphs for a registered server.
     DepGraph(dep_graph::DepGraphArgs),
     /// Check server mod dependencies and report problems (Console, Raw).
     Check(check::CheckArgs),
@@ -59,10 +59,13 @@ pub(crate) fn configure(command: clap::Command) -> clap::Command {
     crate::help::grouped_subcommands(command, HELP_GROUPS)
 }
 
-pub(super) fn run(args: ModsArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
-    match args.command {
+pub(super) fn run(
+    args: ModsArgs,
+    ssh: crate::ssh::SshArgs,
+) -> Result<crate::commands::CommandOutcome> {
+    let result = match args.command {
         ModsCommand::DepGraph(args) => dep_graph::run(args, ssh),
-        ModsCommand::Check(args) => check::run(args, ssh),
+        ModsCommand::Check(args) => return check::run(args, ssh),
         ModsCommand::Cache(args) => cache::run(args, ssh),
         ModsCommand::List(args) => list::run(args, ssh),
         ModsCommand::Info(args) => info::run(args, ssh),
@@ -70,5 +73,6 @@ pub(super) fn run(args: ModsArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
         ModsCommand::Digest(args) => digest::run(args, ssh),
         ModsCommand::Install(args) => install::run(args, ssh),
         ModsCommand::Source(args) => source::run(args, ssh),
-    }
+    };
+    result.map(|()| crate::commands::CommandOutcome::Completed)
 }

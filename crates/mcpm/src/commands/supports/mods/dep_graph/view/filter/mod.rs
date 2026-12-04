@@ -30,13 +30,13 @@ pub(super) struct FilterArgs {
     /// Match states for TYPE; defaults to all. Last rule per type wins, overriding --problem.
     #[arg(short = 'r', long = "rule", value_name = "TYPE:MATCH[,MATCH...]")]
     rules: Vec<Rule>,
-    /// Show dependency problems and duplicate Primary candidates; hide nonproblem isolated roots and disable default ignores.
+    /// Show dependency problems and duplicate top-level mods; hides non-problem isolated roots and checks minecraft.
     #[arg(short = 'p', long)]
     problem: bool,
-    /// Select nodes with multiple Primary candidates and paths leading to them; union with --rule.
+    /// Select mods with duplicate top-level files and paths leading to them; combines with --rule.
     #[arg(long, conflicts_with = "no_duplicate_primary")]
     duplicate_primary: bool,
-    /// Disable duplicate-Primary selection, including its --problem default; labels remain visible.
+    /// Disable duplicate top-level mod selection, including its --problem default; labels remain visible.
     #[arg(long, conflicts_with = "duplicate_primary")]
     no_duplicate_primary: bool,
 }

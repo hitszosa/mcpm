@@ -2,6 +2,7 @@
 
 use std::str::FromStr;
 
+use mcpm_backend::operations::mods::dep_graph::{ExternalInput, Identifier};
 use mcpm_lib::local::{
     mcmod::dependency::graph::identifier::DependencyIdentifier, modloader::ModLoaderKind,
 };
@@ -61,3 +62,13 @@ impl FromStr for ExternalSelector {
 #[derive(Debug, Error)]
 #[error("invalid external selector {0:?}: expected supported loader:modid[:version]")]
 pub(super) struct InvalidExternalSelector(String);
+
+pub(super) fn into_external_inputs(selectors: Vec<ExternalSelector>) -> Vec<ExternalInput> {
+    selectors
+        .into_iter()
+        .map(|candidate| ExternalInput {
+            identifier: Identifier::from(&candidate.identifier),
+            version: candidate.version,
+        })
+        .collect()
+}

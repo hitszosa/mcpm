@@ -1,7 +1,7 @@
 //! Owned operation inputs, graph results and terminal-independent tree models.
 
 use super::super::loading::ScopeInput;
-use super::view::filter::FilterInput;
+use super::{problems::ProblemRecord, view::filter::FilterInput};
 use anyhow::Result;
 use mcpm_exec::error::PortableError;
 use mcpm_lib::local::mcmod::dependency::graph::identifier::DependencyIdentifier;
@@ -34,6 +34,10 @@ pub struct ExternalInput {
     pub identifier: Identifier,
     pub version: Option<String>,
 }
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BuildInput {
     pub scope: ScopeInput,
@@ -43,6 +47,15 @@ pub struct BuildInput {
     /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
     #[serde(default)]
     pub parallelism: Option<usize>,
+    /// Optional live view projection computed on the Host from the built graph.
+    #[serde(default)]
+    pub view: Option<ViewInput>,
+    /// Whether to serialize the graph storage JSON snapshot into `BuildOutput::snapshot`.
+    #[serde(default = "default_true")]
+    pub include_snapshot: bool,
+    /// Whether to build the default problem tree into `BuildOutput::problems`.
+    #[serde(default = "default_true")]
+    pub include_problems: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum BuildEvent {
@@ -53,8 +66,16 @@ pub enum BuildEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BuildOutput {
     /// Original storage codec bytes, suitable for caller-side export without decoding.
+    /// Empty when `BuildInput::include_snapshot` is false.
     pub snapshot: Vec<u8>,
+    /// Problem tree projection; empty when `BuildInput::include_problems` is false.
     pub problems: ViewOutput,
+    /// Structured problems derived from the graph via the shared problem analyzer.
+    #[serde(default)]
+    pub issues: Vec<ProblemRecord>,
+    /// Requested live view projection when `BuildInput::view` is supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewOutput>,
     pub identification_failures: usize,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -69,12 +90,12 @@ pub struct InspectInput {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum InspectAction {
-    Test,
+    Stats,
     View(ViewInput),
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum InspectOutput {
-    Test(Statistics),
+    Stats(Statistics),
     View(ViewOutput),
 }
 #[derive(Debug, Default, Serialize, Deserialize)]

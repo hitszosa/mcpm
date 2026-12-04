@@ -14,12 +14,21 @@ pub(super) struct ServerArgs {
     path: PathBuf,
 }
 impl ServerArgs {
-    pub(super) async fn resolve(self, ssh: SshArgs) -> Result<(Executor, ScopeInput)> {
-        let mut scope = ScopeInput::Server {
-            path: self.path,
-            no_cache: false,
-        };
-        let executor = crate::commands::supports::mods::target::executor(&mut scope, ssh).await?;
-        Ok((executor, scope))
+    pub(super) async fn resolve(
+        self,
+        no_cache: bool,
+        ssh: SshArgs,
+    ) -> Result<(Executor, ScopeInput)> {
+        resolve_server_scope(self.path, no_cache, ssh).await
     }
+}
+
+pub(super) async fn resolve_server_scope(
+    path: PathBuf,
+    no_cache: bool,
+    ssh: SshArgs,
+) -> Result<(Executor, ScopeInput)> {
+    let mut scope = ScopeInput::Server { path, no_cache };
+    let executor = crate::commands::supports::mods::target::executor(&mut scope, ssh).await?;
+    Ok((executor, scope))
 }

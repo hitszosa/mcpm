@@ -86,7 +86,7 @@ For a registered server, the same graph commands are available under
 ```sh
 mcpm mods dep-graph build --server /path/to/server -o /tmp/server-graph.json
 mcpm mods dep-graph view -i /tmp/server-graph.json --problem
-mcpm mods dep-graph test /tmp/server-graph.json
+mcpm-tools mods dep-graph stats /tmp/server-graph.json
 ```
 
 The server build scans its `mods/` directory with its registered loader and adds
@@ -95,7 +95,7 @@ For Fabric these are `fabric:minecraft` and `fabric:fabricloader`; Forge and
 NeoForge use `forge:minecraft` / `forge:forge` and
 `neoforge:minecraft` / `neoforge:neoforge`, respectively. `--server` defaults to
 the current directory. Additional `--external` options remain available;
-`view` and `test` operate on saved graphs without requiring a server directory.
+`view -i` and `stats` operate on saved graphs without requiring a server directory.
 
 Run the default problem view directly with `mcpm mods check --server /path/to/server`.
 This builds and inspects the graph in memory. When no trees remain under the

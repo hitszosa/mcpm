@@ -1,6 +1,6 @@
 # 服务端 Mod 管理（`mcpm mods`）
 
-基于已登记服务端的 `mods/` 目录与声明加载器执行 Mod 检查、依赖分析、摘要计算、显式缓存与远程安装管理。本地服务端、显式 `--ssh` 与已登记的 Remote workspace 使用完全一致的命令界面与行为。
+基于已登记服务端的 `mods/` 目录、声明加载器、Minecraft 版本与运行环境组件，执行 Mod 浏览、依赖检查、依赖图分析、摘要计算、显式缓存与远程安装管理。本地服务端、显式 `--ssh` 与已登记的 Remote workspace 使用完全一致的命令界面与行为。目标选择见[服务端概览](README.md)。
 
 [English](../../docs/server/mods.md)
 
@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | **Inspection** | `list`、`info`、`deps`、`digest` | 浏览、查询元数据与依赖声明、计算归档摘要。 |
 | **Mod Management** | `install` | 直接下载并安装远程 Mod 至服务端 `mods/` 目录（详见[服务端 Mod 来源](mods-source.md)）。 |
-| **Verification & Graph** | `check`、`dep-graph` | 检查依赖问题与重复 Mod 声明、构建/查看依赖图。 |
+| **Verification & Graph** | `check`、`dep-graph` | 检查依赖健康与重复 Mod 声明、构建并查看依赖图。 |
 | **Remote Sources** | `source` | 结合服务端版本与加载器搜索、浏览、下载与识别远程 Mod（详见[服务端 Mod 来源](mods-source.md)）。 |
 | **Caching & Backup** | `cache` | 按服务端声明的加载器显式缓存归档与识别摘要。 |
 
@@ -155,6 +155,118 @@ printf '%s\n' create jei | mcpm mods digest -s ./server --input modid
 
 ---
 
+## `mcpm mods check`
+
+检查已登记服务端的 Mod 依赖健康状态，检出缺失依赖、版本不兼容、冲突宣言、重复顶层 Mod 以及无法识别的归档，并通过退出码反馈结果。
+
+```text
+mcpm mods check [OPTIONS]
+```
+
+### 选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote 工作区，默认 `.`。 |
+| `--no-cache` | 禁用本次操作的 Mod 缓存查询，直接解析文件。 |
+| `-p`, `--parallelism <COUNT>` | 并发识别 Mod 文件的最大数量，须为正整数。 |
+| `--external <LOADER:MODID[:VERSION]>` | 追加额外的外部运行组件，可重复指定；与服务端自动注入的运行组件合并。 |
+| `--include-disabled` | 将 `.jar.disabled` 文件一并纳入检查；默认仅检查启用的 `.jar` 文件。 |
+| `--allow-incomplete` | 将识别失败视为警告，不因此返回非零退出码。 |
+| `-H`, `--headers` | 在 Raw 模式下输出 TSV 列名表头；Console 模式下忽略。 |
+
+### 示例
+
+```sh
+mcpm mods check -s ./server
+mcpm mods check -s ./server --include-disabled --no-cache -p 4
+mcpm --raw mods check -s ./server -H
+mcpm --ssh 'ssh user@host' mods check -s /srv/minecraft
+```
+
+### 行为与退出码
+
+- 自动根据服务端登记信息选择 Loader，并注入服务端对应的运行环境组件（如 Minecraft、Loader 版本），无需手动重复声明。
+- 问题类型、退出码规则（全部健康且识别完整时返回 `0`，否则返回 `1` 并在 stderr 输出摘要）以及 Console / Raw 7 列 TSV 格式与 [`mcpm-tools mods check`](../mods/check.md) 完全一致。
+
+---
+
+## `mcpm mods dep-graph`
+
+为已登记服务端构建依赖图或查看依赖树。服务端仅提供 `build` 与 `view` 两个子命令（离线快照统计请使用独立端 [`mcpm-tools mods dep-graph stats`](../mods/dep-graph.md#mcpm-tools-mods-dep-graph-stats)）。
+
+### `mcpm mods dep-graph build`
+
+在目标服务端主机上构建依赖图并将 JSON 导出至本机。
+
+```text
+mcpm mods dep-graph build [OPTIONS]
+```
+
+#### 选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote 工作区，默认 `.`。 |
+| `-o`, `--output <FILE>` | 将图 JSON 写入本地文件，已有文件会被覆盖。省略时写入 stdout。 |
+| `--no-cache` | 禁用本次操作的 Mod 缓存查询，直接解析文件。 |
+| `-p`, `--parallelism <COUNT>` | 并发识别 Mod 文件的最大数量，须为正整数。 |
+| `--external <LOADER:MODID[:VERSION]>` | 追加额外的外部运行组件，可重复指定。 |
+| `--include-disabled` | 将 `.jar.disabled` 文件一并纳入构图。 |
+
+#### 示例
+
+```sh
+mcpm mods dep-graph build -s ./server -o graph.json
+mcpm mods dep-graph build -s ./server --no-cache | mcpm-tools mods dep-graph stats
+mcpm --ssh 'ssh user@host' mods dep-graph build -s /srv/minecraft -o remote-graph.json
+```
+
+省略 `-o` 且 stdout 为交互终端（未重定向且未传 `--raw`）时，命令会在构图前立即停止并报错，防止大体积 JSON 刷屏。
+
+### `mcpm mods dep-graph view`
+
+直接查看已登记服务端的彩色依赖树，或离线查看已导出的图 JSON。
+
+```text
+mcpm mods dep-graph view [OPTIONS] [LOADER:MODID]...
+```
+
+#### 选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `-i`, `--from-file <FILE>` | 离线读取本地保存的图 JSON（别名 `--input`）；传入 `-` 时从 stdin 读取。与 `--ssh`、`-s`、`--no-cache`、`--include-disabled`、`--external`、`--parallelism` 互斥。 |
+| `-s`, `--server <PATH>` | 实时模式下指定的已登记服务端目录或 Remote 工作区，默认 `.`。 |
+| `--no-cache` | 实时模式下禁用本次缓存查询。 |
+| `--include-disabled` | 实时模式下包含 `.jar.disabled` 文件。 |
+| `--external <LOADER:MODID[:VERSION]>` | 实时模式下追加外部运行组件，可重复指定。 |
+| `--parallelism <COUNT>` | 实时模式下并发识别的最大数量（仅长选项，`-p` 保留给 `--problem`）。 |
+
+筛选与展示选项（`[LOADER:MODID]...`、`-R`/`--reverse`、`-S`/`--ignore-isolated-root`、`-g`/`-G`/`-X`、`-t`/`-T`、`-r`/`--rule`、`-p`/`--problem`、`--duplicate-primary`/`--no-duplicate-primary`）与 [`mcpm-tools mods dep-graph view`](../mods/dep-graph.md#视图与筛选选项) 一致。
+
+#### 示例
+
+```sh
+# 实时查看服务端问题树
+mcpm mods dep-graph view -s ./server -p
+
+# 实时查看某个 Mod 的反向被依赖关系
+mcpm mods dep-graph view -s ./server fabric:fabric-api -R
+
+# 离线查看已保存的快照或通过管道查看
+mcpm mods dep-graph view -i graph.json --problem
+mcpm mods dep-graph build -s ./server | mcpm mods dep-graph view -p
+```
+
+#### 实时与离线模式
+
+- 显式传入 `-i` / `--from-file`（或 `--input`）时走本地离线模式。
+- 未传入 `-i`，且未显式传入 `-s`、实时构建选项或 `--ssh`，同时 stdin 非终端且包含非空数据时，自动从 stdin 读取图 JSON 走离线模式。
+- 其他情况均走实时模式，在目标服务端主机一次完成构图与筛选并返回结果树。
+
+---
+
 ## `mcpm mods cache`
 
 按服务端声明的加载器显式导入 Mod 归档，并生成或刷新加载器元数据（`meta`）与远程来源识别缓存（`ident`）。
@@ -191,13 +303,13 @@ mcpm --ssh 'ssh user@host' mods cache -s /srv/minecraft -a -f
 
 ---
 
-## 依赖检查、依赖图与远程来源
+## 远程来源与安装
 
-- **依赖检查与依赖图（`check`、`dep-graph`）**：参见 [服务端 Mod（旧文档）](../legacy/server/mods.md#依赖图与检查) 与 `mcpm mods check --help`、`mcpm mods dep-graph --help`。
-- **远程来源与安装（`source`、`install`）**：参见 [服务端 Mod 来源](mods-source.md)。
+- **远程来源与安装（`source`、`install`）**：参见[服务端 Mod 来源](mods-source.md)。
 
 ## 共用行为
 
 - **目标路径解析**：文件输入相对于服务端 `mods/` 目录，接受 `mods/` 前缀，拒绝绝对路径与父路径穿越（`..`）。
 - **空选择约定**：`info`、`deps`、`digest`、`cache` 要求通过位置参数、显式选项、非空 stdin 或 `-a` / `--all` 至少指定一项输入；缺少目标时会向 stderr 提示用法并以非零退出。`list` 省略输入时列出全部 Mod。
-- **远程执行**：显式 `--ssh` 或已登记的 Remote workspace 会将服务端元数据读取、文件扫描、缓存访问与来源请求留在目标主机执行，本机仅负责展示与交互。
+- **远程执行**：显式 `--ssh` 或已登记的 Remote workspace 会将服务端元数据读取、文件扫描、缓存访问、依赖分析与来源请求留在目标主机执行，本机仅负责展示与交互。
+- **通用选项**：全局输出、颜色与日志开关见[通用选项](../README.md#通用选项)。

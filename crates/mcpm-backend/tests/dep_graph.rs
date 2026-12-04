@@ -8,7 +8,10 @@ use mcpm_backend::{
     operations::{
         self,
         mods::{
-            dep_graph::{Build, BuildEvent, BuildInput, BuildOutput, TreeLabel},
+            dep_graph::{
+                Build, BuildEvent, BuildInput, BuildOutput, CandidateState, FilterInput,
+                ProblemKind, TreeLabel, ViewInput,
+            },
             loading::ScopeInput,
         },
     },
@@ -40,21 +43,23 @@ async fn build(session: Option<&Session>, input: BuildInput) -> Result<BuildOutp
         }
     }
     let output = finished.context("missing Finished event")?;
-    let graph = storage::read_json(output.snapshot.as_slice())?;
     assert_eq!(diagnostics.len(), output.identification_failures);
-    let mut actual: Vec<_> = diagnostics
-        .iter()
-        .map(|diagnostic| mcpm_exec::error::ErrorReport::capture(diagnostic.as_inner()))
-        .collect();
-    let mut expected: Vec<_> = graph
-        .identification_failures()
-        .iter()
-        .map(|failure| failure.error.clone())
-        .collect();
-    // Diagnostics stream in worker completion order while snapshot failures are sorted by path.
-    actual.sort_by_cached_key(|report| serde_json::to_string(report).unwrap());
-    expected.sort_by_cached_key(|report| serde_json::to_string(report).unwrap());
-    assert_eq!(actual, expected);
+    if !output.snapshot.is_empty() {
+        let graph = storage::read_json(output.snapshot.as_slice())?;
+        let mut actual: Vec<_> = diagnostics
+            .iter()
+            .map(|diagnostic| mcpm_exec::error::ErrorReport::capture(diagnostic.as_inner()))
+            .collect();
+        let mut expected: Vec<_> = graph
+            .identification_failures()
+            .iter()
+            .map(|failure| failure.error.clone())
+            .collect();
+        // Diagnostics stream in worker completion order while snapshot failures are sorted by path.
+        actual.sort_by_cached_key(|report| serde_json::to_string(report).unwrap());
+        expected.sort_by_cached_key(|report| serde_json::to_string(report).unwrap());
+        assert_eq!(actual, expected);
+    }
     Ok(output)
 }
 
@@ -115,6 +120,9 @@ async fn directory_build_preserves_cache_results_problems_and_snapshot_over_sess
                     external: vec![],
                     include_disabled,
                     parallelism,
+                    view: None,
+                    include_snapshot: true,
+                    include_problems: true,
                 };
                 let output = config::scope(config.clone(), build(remote, input)).await?;
                 let graph = storage::read_json(output.snapshot.as_slice())?;
@@ -154,8 +162,16 @@ async fn directory_build_preserves_cache_results_problems_and_snapshot_over_sess
                             } if identifier.id == "isolated"
                         )
                     }));
+                    assert_eq!(output.issues.len(), 1);
+                    assert_eq!(output.issues[0].kind, ProblemKind::DuplicatePrimary);
+                    assert_eq!(output.issues[0].modid, "isolated");
+                    assert_eq!(
+                        output.issues[0].candidate_state,
+                        CandidateState::PrimaryDuplicates { count: 2 }
+                    );
                 } else {
                     assert!(output.problems.trees.is_empty());
+                    assert!(output.issues.is_empty());
                 }
                 if let Some(bytes) = &reference {
                     assert_eq!(&output.snapshot, bytes);
@@ -168,5 +184,33 @@ async fn directory_build_preserves_cache_results_problems_and_snapshot_over_sess
     assert!(cache.find_metadata(&uncached)?.is_none());
     assert_eq!(cache.scan()?.len(), 1);
     assert_eq!(fs::read(digest.digest_path())?, saved);
+
+    // Live view projection skips snapshot and default problem-tree construction when disabled.
+    let live = config::scope(
+        config.clone(),
+        build(
+            Some(&session),
+            BuildInput {
+                scope: scope.clone(),
+                external: vec![],
+                include_disabled: true,
+                parallelism: Some(2),
+                view: Some(ViewInput {
+                    filter: FilterInput {
+                        problem: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                include_snapshot: false,
+                include_problems: false,
+            },
+        ),
+    )
+    .await?;
+    assert!(live.snapshot.is_empty());
+    assert!(live.problems.trees.is_empty());
+    assert_eq!(live.issues.len(), 1);
+    assert_eq!(live.view.as_ref().map(|v| v.trees.len()), Some(1));
     Ok(())
 }
