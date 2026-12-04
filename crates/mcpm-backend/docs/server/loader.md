@@ -1,15 +1,15 @@
 # `server.loader.add`
 
-Host-side streaming operation that installs `forge`, `fabric`, or `neoforge` in place on a registered v4 Vanilla server.
+Host-side streaming operation that installs `forge`, `fabric`, or `neoforge` in place on a registered v5 Vanilla server (legacy v1–v4 and non-Vanilla servers, including plugin cores, are rejected).
 
 ## Inputs and results
 
 | Field | Type | Description |
 | --- | --- | --- |
 | `path` | `PathBuf` | Server directory on the owning Host. |
-| `family` | `LoaderFamily` | `forge`, `fabric`, or `neoforge`. |
+| `family` | `InstallerKind` | `forge`, `fabric`, or `neoforge`. |
 | `loader_version` | `Option<String>` | Exact loader version; `None` selects the recommended or latest version for the server's Minecraft version. |
-| `download_config` | `Vec<u8>` | `DownloadConfig` encoded by its library codec. |
+| `download_config` | `Option<Vec<u8>>` | `DownloadConfig` encoded by its library codec; when omitted, resolved from Host `BackendConfig` + `download_overrides`. |
 | `force` | `bool` | Allows overwriting conflicting non-vanilla runtime files. |
 
 Returns `StreamingOutput<AddLoaderEvent>`:
@@ -28,7 +28,7 @@ Returns `StreamingOutput<AddLoaderEvent>`:
 1. **Preflight**: validates static-forwarding download sources, verifies the bundled `mcloader-injector-agent.jar` beside the Host executable by SHA-256, checks `workspace::require_local`, confirms no active `running.lock`, and snapshots `.mcpm/server.json`, `launch.toml`, `conf.toml`, and the vanilla JAR. If a pending v1 publication journal exists, acquires `.mcpm/server.lock`, restores the previous configuration, and returns an error.
 2. **Resolve**: resolves and freezes the installer artifact via `download::loader`. Stages 1–2 perform no disk writes (except pending-journal recovery).
 3. **Download and install**: ensures `/loader-install` in `.mcpm/.gitignore`, creates `.mcpm/loader-install/<id>/` (including an isolated `tmp/` spill directory), downloads the installer JAR, stages the verified agent JAR, and runs the installer inside the isolated staging tree while streaming live download/fallback events and stdout lines under cancellation monitoring.
-4. **Verify**: expands platform argument files when present, merges `launch.toml` without touching `conf.toml`, and verifies the resulting loader identity through `BUILTIN_LOADERS`.
+4. **Verify**: expands platform argument files when present, merges `launch.toml` without touching `conf.toml`, and verifies the resulting loader identity through `LoaderKind`.
 5. **Publish**: enters a non-interruptible window holding `.mcpm/server.lock` after confirming no active `running.lock`, re-verifies the snapshot and file conflicts, writes allowlisted runtime files, and commits `.mcpm/server.json` + `launch.toml` atomically via `config::commit`.
 6. **Cleanup**: removes the staging directory and emits `Completed(ServerInfo)`.
 

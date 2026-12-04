@@ -7,7 +7,7 @@ Server operation 处理服务端目录里的数据：读取服务端是什么、
 | 页面 | 内容 |
 | --- | --- |
 | [基础](basics.md) | 读取服务端信息、识别并初始化服务端、准备 Remote 服务端 |
-| [创建服务端](new.md) | `server.new`；只读准备版本、原版下载、初始化及可选加载器安装 |
+| [创建服务端](new.md) | `server.new`；只读准备，原版（含可选 Mod 加载器）或独立服务端核心（`paper`、`purpur`、`folia`、`leaves`）安装及 Paperclip 缓存预置 |
 | [安装 Mod 加载器](loader.md) | `server.loader.add`；原地 Mod 加载器安装、镜像注入与原子发布 |
 | [Stash](stash.md) | `mods/` 快照的创建、切换、比较、列出、校验和删除 |
 

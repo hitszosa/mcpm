@@ -1,6 +1,6 @@
 # `mcpm add-loader`
 
-Install `forge`, `fabric`, or `neoforge` in place on a registered v4 Vanilla server.
+Install `forge`, `fabric`, or `neoforge` in place on a registered v5 Vanilla server. Standalone server cores (`paper`, `purpur`, `folia`, `leaves`) are not accepted by `add-loader`; create a new server with [`mcpm new --loader <core>`](new.md) instead.
 
 ```text
 mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
@@ -10,7 +10,7 @@ mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
 
 | Argument or option | Description |
 | --- | --- |
-| `<LOADER[:VERSION]>` | Loader family (`forge`, `fabric`, `neoforge`), with an optional `:<version>` suffix (for example `fabric:0.16.10`). |
+| `<LOADER[:VERSION]>` | Mod loader (`forge`, `fabric`, `neoforge`), with an optional `:<version>` suffix (for example `fabric:0.16.10`). Standalone server cores (`paper`, `purpur`, `folia`, `leaves`) are rejected. |
 | `-s`, `--server <PATH>` | Registered Vanilla server directory; defaults to `.`. |
 | `-L`, `--loader-version <VERSION>` | Exact loader version. Conflicts with inline `:<version>`. Omit to select the recommended or latest version for the server's Minecraft version. |
 | `--source <SOURCE1,SOURCE2,...>` | Download sources tried in order: `bmclapi`, `official`. May be repeated or comma-separated; replaces the default `bmclapi,official`. |
@@ -31,7 +31,7 @@ mcpm --ssh 'ssh user@host' add-loader fabric --server /srv/minecraft
 
 The target server must satisfy all of the following:
 
-- Registered as a v4 `Vanilla` server in `.mcpm/server.json`.
+- Registered as a v5 `Vanilla` server in `.mcpm/server.json` (modded, plugin-core, unrecognized, and legacy v1–v4 registrations are rejected; upgrade legacy registrations with `mcpm info --upgrade` first).
 - Stopped (no running server instance).
 - `launch.toml` matches the Host platform (or is platform-independent), uses a `-jar` entry, and points to an existing vanilla JAR matching the registered Minecraft version.
 - `process.workingDirectory` stays inside the server directory.
