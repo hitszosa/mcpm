@@ -407,12 +407,16 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
         let mut progress = crate::display::server::launch::LaunchProgress::default();
         let mut starting = false;
         let mut launched = None;
-        let interrupt = tokio::signal::ctrl_c();
-        tokio::pin!(interrupt);
+        let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
         loop {
             tokio::select! {
-                signal = &mut interrupt, if !starting => {
+                biased;
+                signal = &mut interrupt => {
                     signal?;
+                    if starting {
+                        interrupt.set(tokio::signal::ctrl_c());
+                        continue;
+                    }
                     return Ok(CommandOutcome::Exited(130));
                 }
                 event = events.next() => match event {

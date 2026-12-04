@@ -90,6 +90,9 @@ struct Record {
     key: String,
     launch_request_id: String,
 }
+/// Host-internal prepared launch payload handed directly to `mcpmd shim` via [`Bootstrap`].
+///
+/// Callers must pass a canonicalized, workspace-validated `server` and a validated `launch_request_id`.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PreparedLaunch {
     pub(crate) server: PathBuf,
@@ -376,6 +379,10 @@ fn is_running(directory: &Path) -> Result<bool> {
     }
 }
 
+/// Spawns an independent `mcpmd shim` for a validated [`PreparedLaunch`] under the server write lock.
+///
+/// Expects `prepared.server` to be canonicalized and workspace-validated, and `prepared.launch_request_id`
+/// to be validated by the calling operation.
 pub(crate) async fn spawn_prepared(
     prepared: PreparedLaunch,
     backend_config: &crate::config::BackendConfig,
@@ -437,7 +444,7 @@ pub(crate) async fn spawn_prepared(
     )?;
     ensure!(
         current_revision == *prepared.plan.revision(),
-        "server configuration changed after launch preparation; prepare a new launch plan"
+        "server configuration changed during launch preparation; retry launching"
     );
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut hash = blake3::Hasher::new();
