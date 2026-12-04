@@ -370,4 +370,4 @@ mcpm stash verify --ids UUID1,UUID2 --parallelism 4
 - 已经提交的文件和 HEAD 变更不会因连接中断而回滚。
 - 损坏的快照记录、HEAD 或清单会作为错误报告；部分删除后可能需要按错误提示检查现场。
 
-备份格式与完整性校验见 [Mod 文件备份](../legacy/mod/backup.md)。
+备份格式与完整性校验见 [Mod 文件备份](../mods/backup.md)。

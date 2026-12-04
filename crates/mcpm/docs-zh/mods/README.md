@@ -23,6 +23,14 @@ mcpm-tools mods [OPTIONS] <COMMAND>
 | `deps` | 列出 Mod 的直接依赖声明与版本约束。 | [依赖声明](deps.md) |
 | `digest` | 计算文件的大小、SHA-1 及可选 Murmur2 摘要。 | [服务端 Mod：摘要](../server/mods.md#mcpm-mods-digest) |
 
+### Mod 管理（Mod Management）
+
+| 命令 | 说明 | 文档 |
+| --- | --- | --- |
+| `enable` | 将 `.jar.disabled` 启用为 `.jar`，启前检查新增依赖与冲突。 | [Mod 启停与删除](lifecycle.md#mcpm-tools-mods-enable) |
+| `disable` | 将 `.jar` 禁用为 `.jar.disabled`，禁前检查剩余 Mod 必选前置。 | [Mod 启停与删除](lifecycle.md#mcpm-tools-mods-disable) |
+| `remove`（`rm`） | 安全删除外层 Mod 文件，支持依赖预检与全删确认。 | [Mod 启停与删除](lifecycle.md#mcpm-tools-mods-remove) |
+
 ### 校验与依赖图（Verification & Graph）
 
 | 命令 | 说明 | 文档 |
@@ -56,7 +64,7 @@ mcpm-tools --ssh 'ssh user@host' --raw mods info -d /srv/mods -a
 
 ### 选择目标与空输入约定
 
-按项操作的命令（`info`、`deps`、`cache`）共用同一套目标选择规则：
+按项操作的命令（`info`、`deps`、`enable`、`disable`、`remove`、`cache`）共用同一套目标选择规则：
 
 | 选项 | 说明 |
 | --- | --- |
@@ -72,7 +80,7 @@ mcpm-tools --ssh 'ssh user@host' --raw mods info -d /srv/mods -a
 
 ### Loader 选择
 
-`list`、`info`、`deps`、`cache`、`check` 与 `dep-graph`（`build` / 实时 `view`）支持限制参与识别的加载器：
+`list`、`info`、`deps`、`enable`、`disable`、`remove`、`cache`、`check` 与 `dep-graph`（`build` / 实时 `view`）支持限制参与识别的加载器：
 
 | 选项 | 说明 |
 | --- | --- |
@@ -93,7 +101,7 @@ mcpm-tools --ssh 'ssh user@host' --raw mods info -d /srv/mods -a
 
 ### 只读元数据缓存
 
-`list`、`info`、`deps`、`check` 与 `dep-graph`（`build` / 实时 `view`）默认以只读方式查询 `~/.mcpm/cache/mods` 中的已缓存加载器元数据，命中时直接复用，未命中时读取原文件解析。只读查询不会向缓存写入新文件或修改已有缓存项。
+`list`、`info`、`deps`、`enable`、`disable`、`remove`、`check` 与 `dep-graph`（`build` / 实时 `view`）默认以只读方式查询 `~/.mcpm/cache/mods` 中的已缓存加载器元数据，命中时直接复用，未命中时读取原文件解析。只读查询不会向缓存写入新文件或修改已有缓存项。
 
 | 选项 | 说明 |
 | --- | --- |

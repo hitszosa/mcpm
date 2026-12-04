@@ -8,12 +8,15 @@ mod check;
 mod dep_graph;
 mod deps;
 mod digest;
+mod disable;
+mod enable;
 mod graph_input;
 mod info;
 mod input;
 mod inspection;
 mod install;
 mod list;
+mod remove;
 mod source;
 
 #[derive(Args, Debug)]
@@ -40,6 +43,13 @@ enum ModsCommand {
     Digest(digest::DigestArgs),
     /// Install remote mods directly into the server's mods directory (Console, Raw).
     Install(install::InstallArgs),
+    /// Enable disabled server mod files (.jar.disabled -> .jar) with dependency checks (Console, Raw).
+    Enable(enable::EnableArgs),
+    /// Disable enabled server mod files (.jar -> .jar.disabled) with dependency checks (Console, Raw).
+    Disable(disable::DisableArgs),
+    /// Safely remove server mod files with dependency and confirmation checks (Console, Raw).
+    #[command(visible_alias = "rm")]
+    Remove(remove::RemoveArgs),
     /// Search remote sources, browse or download compatible files, and identify server mods.
     Source(source::SourceArgs),
 }
@@ -47,7 +57,7 @@ enum ModsCommand {
 /// Canonical categorized subcommand layout shared by `mcpm mods`, `mcpm-server mods`, and `mcpm-tools server mods`.
 pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Inspection", &["list", "info", "deps", "digest"]),
-    ("Mod Management", &["install"]),
+    ("Mod Management", &["install", "enable", "disable", "remove"]),
     ("Verification & Graph", &["check", "dep-graph"]),
     ("Remote Sources", &["source"]),
     ("Caching & Backup", &["cache"]),
@@ -72,6 +82,9 @@ pub(super) fn run(
         ModsCommand::Deps(args) => deps::run(args, ssh),
         ModsCommand::Digest(args) => digest::run(args, ssh),
         ModsCommand::Install(args) => install::run(args, ssh),
+        ModsCommand::Enable(args) => return enable::run(args, ssh),
+        ModsCommand::Disable(args) => return disable::run(args, ssh),
+        ModsCommand::Remove(args) => return remove::run(args, ssh),
         ModsCommand::Source(args) => source::run(args, ssh),
     };
     result.map(|()| crate::commands::CommandOutcome::Completed)

@@ -13,7 +13,7 @@
 | 分组 | 命令 | 说明 |
 | --- | --- | --- |
 | **Inspection** | `list`、`info`、`deps`、`digest` | 浏览、查询元数据与依赖声明、计算归档摘要。 |
-| **Mod Management** | `install` | 直接下载并安装远程 Mod 至服务端 `mods/` 目录（详见[服务端 Mod 来源](mods-source.md)）。 |
+| **Mod Management** | `install`、`enable`、`disable`、`remove`（`rm`） | 安装远程 Mod（详见[服务端 Mod 来源](mods-source.md#mcpm-mods-install)），以及带依赖预检的启停与安全删除。 |
 | **Verification & Graph** | `check`、`dep-graph` | 检查依赖健康与重复 Mod 声明、构建并查看依赖图。 |
 | **Remote Sources** | `source` | 结合服务端版本与加载器搜索、浏览、下载与识别远程 Mod（详见[服务端 Mod 来源](mods-source.md)）。 |
 | **Caching & Backup** | `cache` | 按服务端声明的加载器显式缓存归档与识别摘要。 |
@@ -54,7 +54,7 @@ mcpm --ssh 'ssh user@host' mods list -s /srv/minecraft -N -p 4
 ### 行为说明
 
 - 仅使用服务端声明的加载器识别 Mod，不提供加载器覆盖选项。
-- Raw 模式输出纯净 TSV（无树缩进、无 `[Fabric]` / `(+N mods)` 等装饰文本），详细列定义见 [`mcpm-tools mods list`](../mods/list.md)。
+- Raw 模式输出纯净 TSV（省略树缩进与 `[Fabric]` / `(+N mods)` 等装饰文本），详细列定义见 [`mcpm-tools mods list`](../mods/list.md)。
 
 ---
 
@@ -152,6 +152,104 @@ printf '%s\n' create jei | mcpm mods digest -s ./server --input modid
 - 按文件路径或 `-a` / `--all` 选择时不解析 Mod 元数据，损坏或无法识别的归档也可计算摘要；按 `--modid` / `--name` 选择时使用服务端声明的加载器建立索引。
 - 重复命中的物理外层文件仅输出一次，保留首次选中顺序；单文件失败后继续计算其余文件，并在最后以非零状态退出。
 - Raw 模式输出固定 4 列 TSV：`file`、`size`、`sha1`、`murmur2`（未请求或失败字段留空）。
+
+---
+
+## `mcpm mods enable`
+
+启用服务端 `mods/` 目录中的 `.jar.disabled` 文件（重命名为 `.jar`），启前结合服务端声明的加载器与运行组件检查是否引入缺失前置、版本不兼容、冲突声明或重复顶层 Mod ID。
+
+```text
+mcpm mods enable [OPTIONS] [INPUT]...
+```
+
+### 选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认 `.`。 |
+| `[INPUT]...` / `--file` / `--modid` / `--name` / `-a`, `--all` / `--input <TYPE>` | 选择目标 Mod；空选择以非零状态退出。 |
+| `-f`, `--force` | 忽略检出的依赖影响继续执行，并允许覆盖已存在的同名常规文件。 |
+| `-n`, `--dry-run` | 预览状态变更与检出的依赖影响，不修改磁盘文件。 |
+| `-H`, `--headers` | 在 Raw TSV 模式下输出 `source_path	target_path	status	dry_run` 表头。 |
+| `-p`, `--parallelism <COUNT>` | 依赖影响分析时的最大并发识别数。 |
+| `--no-cache` | 跳过默认只读缓存，直接解析归档。 |
+
+### 示例
+
+```sh
+mcpm mods enable -s ./server sodium
+mcpm mods enable -s ./server --file sodium-fabric.jar.disabled -n
+mcpm mods enable -s ./server -a -f
+```
+
+### 行为说明
+
+- 自动使用服务端声明的加载器与运行环境组件（Minecraft 与 Loader 版本）进行增量依赖检查，仅拦截本次操作新引发的问题；目录中原本存在的无关坏包不会阻拦当前操作。
+- 幂等性、同名文件冲突保护、嵌套子 Mod 防误伤保护、交互确认以及 Raw 4 列 TSV 格式与 [`mcpm-tools mods enable`](../mods/lifecycle.md#mcpm-tools-mods-enable) 一致。
+
+---
+
+## `mcpm mods disable`
+
+禁用服务端 `mods/` 目录中的 `.jar` 文件（重命名为 `.jar.disabled`），禁前检查剩余启用态 Mod 是否会因此失去必选前置依赖。
+
+```text
+mcpm mods disable [OPTIONS] [INPUT]...
+```
+
+### 选项
+
+选项与 `mcpm mods enable` 一致。
+
+### 示例
+
+```sh
+mcpm mods disable -s ./server sodium
+mcpm mods disable -s ./server --modid iris -n
+printf '%s\n' sodium iris | mcpm mods disable -s ./server --input modid -f
+```
+
+### 行为说明
+
+- 仅拦截剩余启用态 Mod 因本次禁用新失去的必选前置依赖；详细交互确认、安全边界与 Raw 4 列 TSV 格式见 [`mcpm-tools mods disable`](../mods/lifecycle.md#mcpm-tools-mods-disable)。
+
+---
+
+## `mcpm mods remove`
+
+安全删除服务端 `mods/` 目录中的外层 Mod 常规文件（含 `.jar` 与 `.jar.disabled`），别名 `rm`。删除过程不会改动服务端或用户的 Mod 缓存。
+
+```text
+mcpm mods remove [OPTIONS] [INPUT]...
+mcpm mods rm [OPTIONS] [INPUT]...
+```
+
+### 选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认 `.`。 |
+| `[INPUT]...` / `--file` / `--modid` / `--name` / `-a`, `--all` / `--input <TYPE>` | 选择目标 Mod；空选择以非零状态退出。 |
+| `-y`, `--yes` | 确认 `-a` / `--all` 清空全目录操作（Raw 或非交互模式下必需）。 |
+| `-f`, `--force` | 忽略检出的依赖影响继续删除，并同时满足 `-a` / `--all` 确认。 |
+| `-n`, `--dry-run` | 预览待删除文件与依赖影响，不删除任何文件。 |
+| `-H`, `--headers` | 在 Raw TSV 模式下输出 `path	filename	size	status` 表头。 |
+| `-p`, `--parallelism <COUNT>` | 依赖影响分析时的最大并发识别数。 |
+| `--no-cache` | 跳过默认只读缓存，直接解析归档。 |
+
+### 示例
+
+```sh
+mcpm mods remove -s ./server sodium
+mcpm mods rm -s ./server --file fabric-api.jar -n
+mcpm mods remove -s ./server -a -y
+```
+
+### 行为说明
+
+- 删除启用态 `.jar` 时自动结合服务端运行环境检查剩余启用态 Mod 的必选依赖；仅删除 `.jar.disabled` 或通过 `-a` 清空目录时不触发依赖拦截。
+- 确认握手、外层归档保护、符号链接拒绝与 Raw 4 列 TSV 格式见 [`mcpm-tools mods remove`](../mods/lifecycle.md#mcpm-tools-mods-remove)。
 
 ---
 
@@ -310,6 +408,6 @@ mcpm --ssh 'ssh user@host' mods cache -s /srv/minecraft -a -f
 ## 共用行为
 
 - **目标路径解析**：文件输入相对于服务端 `mods/` 目录，接受 `mods/` 前缀，拒绝绝对路径与父路径穿越（`..`）。
-- **空选择约定**：`info`、`deps`、`digest`、`cache` 要求通过位置参数、显式选项、非空 stdin 或 `-a` / `--all` 至少指定一项输入；缺少目标时会向 stderr 提示用法并以非零退出。`list` 省略输入时列出全部 Mod。
+- **空选择约定**：`info`、`deps`、`digest`、`enable`、`disable`、`remove`、`cache` 要求通过位置参数、显式选项、非空 stdin 或 `-a` / `--all` 至少指定一项输入；缺少目标时会向 stderr 提示用法并以非零退出。`list` 省略输入时列出全部 Mod。
 - **远程执行**：显式 `--ssh` 或已登记的 Remote workspace 会将服务端元数据读取、文件扫描、缓存访问、依赖分析与来源请求留在目标主机执行，本机仅负责展示与交互。
 - **通用选项**：全局输出、颜色与日志开关见[通用选项](../README.md#通用选项)。

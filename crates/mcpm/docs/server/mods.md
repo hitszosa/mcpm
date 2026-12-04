@@ -13,7 +13,7 @@ Commands follow the categorized sections shown by `mcpm mods --help`:
 | Group | Commands | Purpose |
 | --- | --- | --- |
 | **Inspection** | `list`, `info`, `deps`, `digest` | Browse mods, inspect metadata and dependencies, and compute archive digests. |
-| **Mod Management** | `install` | Download and install remote mods directly into the server's `mods/` directory (see [Server mod sources](mods-source.md)). |
+| **Mod Management** | `install`, `enable`, `disable`, `remove` (`rm`) | Install remote mods (see [Server mod sources](mods-source.md#mcpm-mods-install)), and enable, disable, or safely remove mods with dependency checks. |
 | **Verification & Graph** | `check`, `dep-graph` | Verify dependency health and duplicate mod declarations; build and inspect dependency graphs. |
 | **Remote Sources** | `source` | Search, browse, download, and identify remote mods using server version and loader defaults (see [Server mod sources](mods-source.md)). |
 | **Caching & Backup** | `cache` | Explicitly cache server mod archives and metadata using the server's declared loader. |
@@ -152,6 +152,104 @@ printf '%s\n' create jei | mcpm mods digest -s ./server --input modid
 - File selections and `-a` / `--all` skip mod metadata parsing so corrupt or unrecognized archives still hash cleanly; `--modid` and `--name` selections index using the server's declared loader.
 - Each unique physical outer archive is printed once in selection order; individual failures continue and cause a non-zero exit status.
 - Raw mode emits fixed 4-column TSV: `file`, `size`, `sha1`, `murmur2` (unrequested or failed fields are empty).
+
+---
+
+## `mcpm mods enable`
+
+Enable disabled `.jar.disabled` files in the server's `mods/` directory (renaming them to `.jar`) after checking against the server's declared loader and runtime components for missing requirements, incompatible versions, declared conflicts, or duplicate top-level mod IDs.
+
+```text
+mcpm mods enable [OPTIONS] [INPUT]...
+```
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-s`, `--server <PATH>` | Registered server directory or Remote workspace; defaults to `.`. |
+| `[INPUT]...` / `--file` / `--modid` / `--name` / `-a`, `--all` / `--input <TYPE>` | Select target mods; empty selection exits non-zero. |
+| `-f`, `--force` | Proceed despite detected dependency impacts and overwrite an existing regular file at the destination path. |
+| `-n`, `--dry-run` | Preview planned state changes and dependency impacts without modifying files. |
+| `-H`, `--headers` | Print the `source_path	target_path	status	dry_run` header row in Raw TSV mode. |
+| `-p`, `--parallelism <COUNT>` | Maximum concurrent file identifications during impact analysis. |
+| `--no-cache` | Bypass the default read-only cache and parse archives directly. |
+
+### Examples
+
+```sh
+mcpm mods enable -s ./server sodium
+mcpm mods enable -s ./server --file sodium-fabric.jar.disabled -n
+mcpm mods enable -s ./server -a -f
+```
+
+### Behavior
+
+- Automatically uses the server's declared loader and runtime components (Minecraft and loader versions) for incremental impact analysis, reporting only newly introduced problems while ignoring pre-existing unrelated issues.
+- Idempotency, destination collision safety, nested sub-mod protection, interactive confirmation, and Raw 4-column TSV output match [`mcpm-tools mods enable`](../mods/lifecycle.md#mcpm-tools-mods-enable).
+
+---
+
+## `mcpm mods disable`
+
+Disable enabled `.jar` files in the server's `mods/` directory (renaming them to `.jar.disabled`) after checking whether remaining enabled mods lose any required dependencies.
+
+```text
+mcpm mods disable [OPTIONS] [INPUT]...
+```
+
+### Options
+
+Accepts the same options as `mcpm mods enable`.
+
+### Examples
+
+```sh
+mcpm mods disable -s ./server sodium
+mcpm mods disable -s ./server --modid iris -n
+printf '%s\n' sodium iris | mcpm mods disable -s ./server --input modid -f
+```
+
+### Behavior
+
+- Reports only newly broken required dependencies on remaining enabled mods; see [`mcpm-tools mods disable`](../mods/lifecycle.md#mcpm-tools-mods-disable) for confirmation prompts, safety boundaries, and Raw 4-column TSV output.
+
+---
+
+## `mcpm mods remove`
+
+Safely delete regular outer `.jar` and `.jar.disabled` files from the server's `mods/` directory (alias: `rm`). Cache entries are never affected.
+
+```text
+mcpm mods remove [OPTIONS] [INPUT]...
+mcpm mods rm [OPTIONS] [INPUT]...
+```
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| `-s`, `--server <PATH>` | Registered server directory or Remote workspace; defaults to `.`. |
+| `[INPUT]...` / `--file` / `--modid` / `--name` / `-a`, `--all` / `--input <TYPE>` | Select target mods; empty selection exits non-zero. |
+| `-y`, `--yes` | Confirm removing every mod file when `-a` / `--all` is used (required in Raw or non-interactive mode). |
+| `-f`, `--force` | Proceed despite detected dependency impacts (also satisfies `-a` / `--all` confirmation). |
+| `-n`, `--dry-run` | Preview planned removals and dependency impacts without deleting files. |
+| `-H`, `--headers` | Print the `path	filename	size	status` header row in Raw TSV mode. |
+| `-p`, `--parallelism <COUNT>` | Maximum concurrent file identifications during impact analysis. |
+| `--no-cache` | Bypass the default read-only cache and parse archives directly. |
+
+### Examples
+
+```sh
+mcpm mods remove -s ./server sodium
+mcpm mods rm -s ./server --file fabric-api.jar -n
+mcpm mods remove -s ./server -a -y
+```
+
+### Behavior
+
+- Removing enabled `.jar` files checks remaining enabled mods against the server's runtime components; removing only `.jar.disabled` files or emptying the directory with `-a` skips dependency blocking.
+- See [`mcpm-tools mods remove`](../mods/lifecycle.md#mcpm-tools-mods-remove) for confirmation handshakes, outer-archive protection, symlink rejection, and Raw 4-column TSV output.
 
 ---
 
@@ -310,6 +408,6 @@ mcpm --ssh 'ssh user@host' mods cache -s /srv/minecraft -a -f
 ## Shared behavior
 
 - **Server path resolution**: File inputs are relative to the server's `mods/` directory; `mods/` prefixes are accepted, while absolute paths and parent traversal (`..`) are rejected.
-- **Empty selection contract**: `info`, `deps`, `digest`, and `cache` exit non-zero with usage guidance on stderr when no targets, non-empty stdin, or `-a` / `--all` are supplied. `list` defaults to listing all mods when given no inputs.
+- **Empty selection contract**: `info`, `deps`, `digest`, `enable`, `disable`, `remove`, and `cache` exit non-zero with usage guidance on stderr when no targets, non-empty stdin, or `-a` / `--all` are supplied. `list` defaults to listing all mods when given no inputs.
 - **Remote execution**: Explicit `--ssh` or a registered Remote workspace runs server metadata loading, file scanning, cache operations, dependency analysis, and remote source requests on the target host while keeping interaction and display local.
 - **Common options**: See [common options](../README.md#common-options) for global output, color, and logging flags.

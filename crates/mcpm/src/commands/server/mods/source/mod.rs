@@ -2,16 +2,30 @@
 
 use std::path::PathBuf;
 
-use crate::ssh::SshArgs;
+use crate::{help::Help, ssh::SshArgs};
 use anyhow::Result;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, builder::StyledStr};
+use mcpm_rich::rich;
 
 mod download;
 mod files;
 mod identify;
 mod search;
 
+fn after_help() -> StyledStr {
+    let server = &crate::program::roots().server;
+    let mut help = Help::new();
+    help.section(
+        "Overview",
+        &rich!(
+            "Queries configured remote mod sources (such as Modrinth and CurseForge) using the registered server's Minecraft version and loader by default. Use `{server} mods install` to install directly into the server's `mods/` directory, or `{server} mods source download` to save files elsewhere."
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
+#[command(after_help = after_help())]
 pub(super) struct SourceArgs {
     #[command(subcommand)]
     command: SourceCommand,

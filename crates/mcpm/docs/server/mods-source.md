@@ -108,13 +108,45 @@ mcpm mods source download curseforge:238222@file:5846710 -O ./downloads -f
 
 ### Behavior
 
-- `mods source download` writes to `-o` or `-O` (defaulting to `.`) and does not modify the server's `mods/` directory.
-- To download and install directly into the server's `mods/` directory (always enforcing the server's declared loader and supporting `--name` for a custom filename), use `mcpm mods install`:
+- `mods source download` writes to `-o` or `-O` (defaulting to `.`), supports `-n` / `--dry-run` previewing, and does not modify the server's `mods/` directory.
+- To download and install directly into the server's `mods/` directory, use `mcpm mods install` below.
+
+---
+
+## `mcpm mods install`
+
+Download and install compatible remote mods directly into a registered server's `mods/` directory, always matching the server's declared loader.
+
+```text
+mcpm mods install [OPTIONS] [[SOURCE:]PROJECT[@VERSION|@file:FILE_ID]]...
+```
+
+### Options
+
+Accepts the source, version selector, `-f`/`--force`, `-n`/`--dry-run`, and `-H`/`--headers` options from [standalone `mods source download`](../mods/source.md#mcpm-tools-mods-source-download), plus:
+
+| Option | Description |
+| --- | --- |
+| `-s`, `--server <PATH>` | Registered server directory or Remote workspace; defaults to `.`. |
+| `-g`, `--game-version <VERSION>` | Override the server's default Minecraft version filter. |
+| `--all-versions` | Disable automatic Minecraft version filtering while still requiring the server's declared loader. |
+| `--name <FILENAME>` | Save to a custom filename inside `mods/` (single target only). |
+
+### Examples
 
 ```sh
 mcpm mods install sodium lithium -s ./my-server
-mcpm mods install sodium@mc1.21.1-0.6.0-fabric --name sodium.jar
+mcpm mods install sodium@mc1.21.1-0.6.0-fabric --name sodium.jar -n
+mcpm mods install curseforge:238222 -s ./my-server -f
+printf '%s\n' sodium lithium | mcpm mods install -s ./my-server -H --raw
 ```
+
+### Behavior
+
+- **Dry run (`-n` / `--dry-run`)**: Runs multi-source resolution, disambiguation, and local filename collision checks (existing targets still fail without `-f`) without creating missing directories or writing files.
+- **Required dependency notices**: When resolved or installed files declare upstream `Required` dependency projects not requested in the same batch, stderr prints `<source>:<project_id>` along with the requesting mods.
+- **Duplicate mod ID warnings**: After writing files, if another enabled `.jar` with a different filename in `mods/` declares the same top-level `(loader, modid)`, stderr prints a warning listing the conflicting filenames.
+- Both notices and warnings write exclusively to stderr, leave the exit code unchanged, and never pollute stdout. `install` never deletes pre-existing older mod files implicitly.
 
 ---
 

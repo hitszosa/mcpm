@@ -150,13 +150,14 @@ mcpm-tools mods source download [OPTIONS] [[SOURCE:]PROJECT[@VERSION|@file:FILE_
 | `-o`, `--output <FILE>` | 写入指定文件路径（仅单目标，与 `-O` 冲突）。 |
 | `-O`, `--output-dir <DIR>` | 写入目标目录（与 `-o` 冲突）；省略 `-o` 与 `-O` 时默认写入当前目录 `.`。 |
 | `-f`, `--force` | 校验通过后覆盖已存在的目标文件。 |
+| `-n`, `--dry-run` | 仅解析目标、执行版本消歧与本地同名冲突检查，保持磁盘目录与文件不变。 |
 | `-H`, `--headers` | Raw 模式下在首条完成记录前输出 TSV 表头；Console 下忽略。 |
 
 ### 示例
 
 ```sh
 mcpm-tools mods source download sodium -g 1.21.1 -l fabric -O ./downloads
-mcpm-tools mods source download sodium@mc1.21.1-0.6.0-fabric -g 1.21.1 -l fabric -o ./sodium.jar
+mcpm-tools mods source download sodium@mc1.21.1-0.6.0-fabric -g 1.21.1 -l fabric -o ./sodium.jar -n
 mcpm-tools mods source download curseforge:238222@file:5846710 -O ./downloads
 printf '%s\n' sodium lithium | mcpm-tools mods source download -g 1.21.1 -l fabric -O ./downloads -H --raw
 ```
@@ -166,6 +167,7 @@ printf '%s\n' sodium lithium | mcpm-tools mods source download -g 1.21.1 -l fabr
 - **目标定位**：不带 `@` 选择器时下载最新的兼容发布文件；`@<version>`（或 `--mod-version`）按精确版本号匹配；`@file:<file_id>`（或 `--file-id`）直接定位具体发布文件。
 - **多来源回退**：省略 `<source>:` 时按已选来源顺序尝试，若前一个来源未找到项目或没有匹配的发布文件则继续尝试下一个来源；显式 `<source>:` 锁定该来源且必须属于已选来源。
 - **版本歧义处理**：精确版本号命中多个候选文件时，Console 模式会交互提示选择其一；Raw 模式输出候选列表至 stderr 并将该项记为失败。
+- **预演模式（`-n` / `--dry-run`）**：完整执行多来源解析、版本消歧、批次内重名与本地目标冲突检查（未传 `-f` 时目标文件已存在仍报错），跳过字节传输与目录创建，输出预计落盘记录。
 - **完整性校验**：下载完成后在执行主机上校验文件大小与平台提供的 SHA-1 / SHA-512 摘要，校验通过后才发布至最终路径。未传 `-f` 时目标文件已存在会报错且不覆盖。
 - **Raw TSV 列**：固定为 `input`、`source`、`project_id`、`project_name`、`version`、`file_id`、`filename`、`size`、`path`。部分目标失败时会继续处理其余目标，全部结束后返回非零状态。
 
@@ -228,7 +230,7 @@ mcpm-tools --raw mods source identify -H ./mods/create.jar --columns path,source
 
 - 未传入 `--source` 与 `--sources` 时，读取 `~/.mcpm/frontend/sources.toml`（或 `$MCPM_CONFIG_DIR/frontend/sources.toml`）中的默认来源列表；未配置时默认为 `["modrinth", "curseforge"]`。
 - 同一规范来源不能重复指定（例如同时传入 `curseforge` 与 `curseforge@KEY`，或重复传入 `modrinth`），否则在发起网络请求前立即报错。凭据值不会出现在错误消息或日志中。
-- `mods list` 也接受 `--source` 与 `--sources`，仅在进入交互式 TUI 时生效，用于自定义 TUI 内嵌识别的来源列表；在 Console（`--no-ui`）与 Raw 模式下完全忽略，不校验来源也不发起网络请求。
+- `mods list` 也接受 `--source` 与 `--sources`，仅在进入交互式 TUI 时生效，用于自定义 TUI 内嵌识别的来源列表；在 Console（`--no-ui`）与 Raw 模式下完全忽略。
 
 配置文件 `~/.mcpm/frontend/sources.toml` 示例：
 

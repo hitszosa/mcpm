@@ -270,9 +270,9 @@ Logs distinguish execution=local/remote and phase=summary/provider, including re
 
 Protocol version 5 requires both endpoints to be upgraded together. Clients validate the handshake version and required command IDs. Server cache targets come from the remote Server runtime; requests cannot override the directory.
 
-- [`server.mods.info/deps`](server/mods.md): server-owned scope with the shared inspection event stream.
-- [`server.mods.list`](server/mods.md#list): server-owned selections, streamed progress and records, local TUI/Console/Raw.
-- [`server.mods.cache`](server/mods.md#cache): server-scoped explicit archive imports and metadata refresh, executed on the file host.
+- [`server.mods.info/deps`](../server/mods.md): server-owned scope with the shared inspection event stream.
+- [`server.mods.list`](../server/mods.md#mcpm-mods-list): server-owned selections, streamed progress and records, local TUI/Console/Raw.
+- [`server.mods.cache`](../server/mods.md#mcpm-mods-cache): server-scoped explicit archive imports and metadata refresh, executed on the file host.
 - [`server.mods.source.search/files/identify`](../server/mods-source.md#remote-execution-ssh-and-remote-workspace): remote compatibility or file summaries, local provider requests and credentials.
 
 Malformed requests and server metadata loading failures use terminal `handler_failed`. Selection and scan errors may be business events while valid results continue. Cancellation or execution/transport failure does not emit a business completion event. Errors are always displayed independently of remote-log visibility and produce a nonzero exit status.
@@ -330,7 +330,7 @@ Legacy `added` and `updated` fields from older endpoints are ignored. Inspection
 
 ## Source-identification cache transport
 
-Server commands use the Server runtime cache. Server list scopes and source-selection completions carry `environment:{cache}`; explicit server caching begins with a `{cache}` data payload. The host resolves the effective target once, and clients reuse it for subsequent reads and publication. See [Server mod protocol](server/mods.md#remote-protocol).
+Server commands use the Server runtime cache. Server list scopes and source-selection completions carry `environment:{cache}`; explicit server caching begins with a `{cache}` data payload. The host resolves the effective target once, and clients reuse it for subsequent reads and publication. See [Server mod management](../server/mods.md).
 
 - `mod.source.identify` accepts optional `cache`: null/omitted disables lookup; `{"kind":"default"}` or `{"kind":"directory","path":"..."}` selects the file-host cache. The CLI enables it by default.
 - Successful summary outcomes may include `cached`, a source-keyed map of FileMatch values. Empty maps are omitted for compatibility. Cached matches require cached content file and validate against the summary. Clients validate key ownership, digest syntax, size and SHA-1 before skipping provider requests.

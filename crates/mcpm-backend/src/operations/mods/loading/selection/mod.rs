@@ -54,7 +54,7 @@ pub struct Query {
 }
 
 /// File inputs either use ordinary paths or paths scoped to a server mod directory.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Scope {
     directory: PathBuf,
     container_paths: bool,
@@ -110,13 +110,48 @@ pub struct SelectedFile {
     pub records: Option<Vec<RecordKey>>,
 }
 
-type Index = HashMap<String, Vec<(Arc<ScannedFile>, RecordKey)>>;
+/// Controls whether ID and name queries may match nested sub-mods inside an outer archive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MatchScope {
+    /// Matches both top-level declarations and nested sub-mods (default for inspection commands).
+    #[default]
+    All,
+    /// Matches only top-level declarations; matching exclusively nested sub-mods fails with
+    /// [`NestedOnlyMatchError`].
+    OuterOnly,
+}
+
+/// One nested sub-mod declaration matched when outer-only selection was requested.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NestedMatchInfo {
+    pub outer_filename: String,
+    pub nested_source: Vec<String>,
+}
+
+/// Returned when a modid/name/auto query matches only nested sub-mods under
+/// [`MatchScope::OuterOnly`].
+#[derive(Debug, Clone, Error)]
+#[error("query {query:?} matched only nested sub-mod(s) inside outer archive(s)")]
+pub struct NestedOnlyMatchError {
+    pub query: String,
+    pub matches: Vec<NestedMatchInfo>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexEntry {
+    file: Arc<ScannedFile>,
+    key: RecordKey,
+    nested_source: Vec<String>,
+}
+
+type Index = HashMap<String, Vec<IndexEntry>>;
 
 /// One query session owns its cache and initializes name/id indexes only on demand.
 #[derive(Debug)]
 pub struct Resolver<'a> {
     pub scan: ScanSession<'a>,
     scope: Scope,
+    match_scope: MatchScope,
     directory: Option<Vec<Arc<ScannedFile>>>,
     ids: Index,
     names: Index,
@@ -127,10 +162,16 @@ impl<'a> Resolver<'a> {
         Self {
             scan,
             scope,
+            match_scope: MatchScope::All,
             directory: None,
             ids: HashMap::new(),
             names: HashMap::new(),
         }
+    }
+
+    pub fn with_match_scope(mut self, match_scope: MatchScope) -> Self {
+        self.match_scope = match_scope;
+        self
     }
 
     /// Visits selected files in query order. Input failures are diagnosed and
@@ -277,20 +318,52 @@ impl<'a> Resolver<'a> {
                 .into(),
             )
         })?;
+        let filtered: Vec<&IndexEntry> = match self.match_scope {
+            MatchScope::All => matches.iter().collect(),
+            MatchScope::OuterOnly => {
+                let top_level: Vec<&IndexEntry> = matches
+                    .iter()
+                    .filter(|entry| entry.nested_source.is_empty())
+                    .collect();
+                if top_level.is_empty() {
+                    let mut nested_matches: Vec<NestedMatchInfo> = matches
+                        .iter()
+                        .map(|entry| NestedMatchInfo {
+                            outer_filename: entry.file.file.entry.filename().to_owned(),
+                            nested_source: entry.nested_source.clone(),
+                        })
+                        .collect();
+                    nested_matches.sort_by(|left, right| {
+                        left.outer_filename
+                            .cmp(&right.outer_filename)
+                            .then_with(|| left.nested_source.cmp(&right.nested_source))
+                    });
+                    nested_matches.dedup();
+                    return Err(ResolveError::Input(
+                        NestedOnlyMatchError {
+                            query: value.to_owned(),
+                            matches: nested_matches,
+                        }
+                        .into(),
+                    ));
+                }
+                top_level
+            }
+        };
         let mut selected: Vec<SelectedFile> = Vec::new();
-        for (file, key) in matches {
+        for entry in filtered {
             if let Some(previous) = selected
                 .iter_mut()
-                .find(|previous| Arc::ptr_eq(&previous.scanned, file))
+                .find(|previous| Arc::ptr_eq(&previous.scanned, &entry.file))
             {
                 let records = previous.records.as_mut().unwrap();
-                if !records.contains(key) {
-                    records.push(*key);
+                if !records.contains(&entry.key) {
+                    records.push(entry.key);
                 }
             } else {
                 selected.push(SelectedFile {
-                    scanned: Arc::clone(file),
-                    records: Some(vec![*key]),
+                    scanned: Arc::clone(&entry.file),
+                    records: Some(vec![entry.key]),
                 });
             }
         }
@@ -310,14 +383,19 @@ impl<'a> Resolver<'a> {
                         metadata: metadata_index,
                         record: record_index,
                     };
+                    let entry = IndexEntry {
+                        file: Arc::clone(scanned),
+                        key,
+                        nested_source: record.source.clone(),
+                    };
                     self.ids
                         .entry(record.info.modid.clone())
                         .or_default()
-                        .push((Arc::clone(scanned), key));
+                        .push(entry.clone());
                     self.names
                         .entry(record.info.name.clone())
                         .or_default()
-                        .push((Arc::clone(scanned), key));
+                        .push(entry);
                 }
             }
         }

@@ -50,7 +50,7 @@ mcpm-tools --ssh 'ssh user@host' mods info -d /srv/mods --modid create
 
 ### Raw 模式（`--raw` 或 stdout 重定向）
 
-采用 **NDJSON**（每选中文件一行紧凑 JSON），不输出空行分隔符，也不输出末尾汇总行。每行 JSON 对象包含以下顶层字段：
+采用 **NDJSON**（每选中文件一行紧凑 JSON），仅输出记录行。每行 JSON 对象包含以下顶层字段：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |

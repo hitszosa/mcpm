@@ -89,7 +89,7 @@ mcpm-tools --ssh 'ssh user@host' mods list /srv/minecraft/mods -N -p 4
 
 ### Raw 模式（`--raw` 或 stdout 重定向）
 
-输出纯净、无样式、无交互的 TSV，字段内的制表符、换行符与反斜杠均按反斜杠规则转义：
+输出纯文本 TSV，字段内的制表符、换行符与反斜杠均按反斜杠规则转义：
 
 - **无视觉装饰**：不注入 `--index-type tree` 的树缩进空格或引导符；`index` 始终为纯规范序号（例如 `1`、`1-fabric+1`）。
 - **纯净字段值**：`loaders` 严格输出小写逗号分隔的加载器 ID（如 `fabric` 或 `forge,neoforge`），未识别或失败行置空，绝不混入 `[Fabric]`、`(+2 mods)` 或 `[unrecognized]` 等提示文本；`status` 严格输出 `enabled` 或 `disabled`。

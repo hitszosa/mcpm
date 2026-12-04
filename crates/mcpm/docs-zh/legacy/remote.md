@@ -237,9 +237,9 @@ SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本�
 
 协议版本为 5，两端必须同步升级。客户端检查握手版本及声明的命令 ID。Server 缓存由远端 Server 决定，请求不再接受目录覆盖。
 
-- [`server.mods.info/deps`](server/mods.md)：远端解析服务器范围，复用检查事件流。
-- [`server.mods.list`](server/mods.md#列表)：远端选择文件、回传进度和记录，本地展示 TUI/Console/Raw。
-- [`server.mods.cache`](server/mods.md#缓存)：在文件主机显式导入服务器归档并刷新声明 loader 的元数据。
+- [`server.mods.info/deps`](../server/mods.md)：远端解析服务器范围，复用检查事件流。
+- [`server.mods.list`](../server/mods.md#mcpm-mods-list)：远端选择文件、回传进度和记录，本地展示 TUI/Console/Raw。
+- [`server.mods.cache`](../server/mods.md#mcpm-mods-cache)：在文件主机显式导入服务器归档并刷新声明 loader 的元数据。
 - [`server.mods.source.search/files/identify`](../server/mods-source.md#远端执行ssh-与-remote-workspace)：远端提供兼容参数或文件摘要，来源服务请求及凭据留在本地。
 
 非法请求或服务器元数据加载失败以终止性的 `handler_failed` 结束。选择或扫描错误可作为业务事件，同时继续返回有效结果；取消、执行或传输失败后不发送业务完成事件。错误始终显示，不受远端日志可见性控制，失败返回非零退出状态。
@@ -263,7 +263,7 @@ mcpm-tools --ssh 'ssh -i key user@host' mods list mods/ --no-ui
 mcpm-tools --ssh 'ssh user@windows' --ssh-mcpmd 'C:\mcpm-tools.exe' --raw mods list 'C:\mods'
 ```
 
-[命令参考](README.md) · [列表命令](mod/list.md) · [English](../../docs/legacy/remote.md)
+[命令参考](README.md) · [列表命令](../mods/list.md) · [English](../../docs/legacy/remote.md)
 
 ## Mod 识别缓存参数
 
@@ -298,7 +298,7 @@ CLI 的 `mods info/list` 默认发送使用用户缓存的选择；`--no-cache` 
 
 ## 来源识别缓存传输
 
-Server 命令使用 Server 运行环境的缓存。Server list scope 和来源选择完成事件携带 `environment:{cache}`；显式 Server 缓存请求首条 data 为 `{cache}`。文件主机解析有效目标，客户端后续读取、发布沿用此目标。详见[服务器 Mod 协议](server/mods.md#远程协议)。
+Server 命令使用 Server 运行环境的缓存。Server list scope 和来源选择完成事件携带 `environment:{cache}`；显式 Server 缓存请求首条 data 为 `{cache}`。文件主机解析有效目标，客户端后续读取、发布沿用此目标。详见[服务端 Mod 管理](../server/mods.md)。
 
 - `mod.source.identify` 可选 `cache`：null／省略关闭，`{"kind":"default"}` 或 `{"kind":"directory","path":"..."}` 选择文件主机目录；CLI 默认开启。
 - 成功 summary 可含来源 map `cached`（FileMatch）；空 map 省略以兼容旧端。复用要求 缓存内容文件 且与 summary 一致；客户端检查 key 所有权、hash 格式、大小和 SHA-1 后跳过平台请求。

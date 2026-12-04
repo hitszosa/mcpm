@@ -50,7 +50,7 @@ Displays each file's path, enabled status (`enabled` / `disabled`), and per-load
 
 ### Raw mode (`--raw` or redirected stdout)
 
-Emits **NDJSON** (one compact JSON object per selected file) with no blank separator lines and no trailing summary. Each JSON object contains:
+Emits **NDJSON** (one compact JSON object per selected file) with record lines only. Each JSON object contains:
 
 | Field | Type | Description |
 | --- | --- | --- |

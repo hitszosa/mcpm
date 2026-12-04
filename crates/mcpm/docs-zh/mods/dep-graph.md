@@ -163,6 +163,6 @@ mcpm-tools mods dep-graph build ./mods | mcpm-tools mods dep-graph stats --raw -
 nodes	primary	nested	external	edges	empty_nodes	identification_failures
 ```
 
-该命令仅在本机运行，不接受 `--ssh`，也不读取 Mod 目录。若省略文件且 stdin 为交互终端或为空，命令返回错误。
+该命令仅在本机离线读取快照文件，拒绝 `--ssh`。若省略文件且 stdin 为交互终端或为空，命令返回错误。
 
 全局输出、颜色与日志开关见[通用选项](../README.md#通用选项)。

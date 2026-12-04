@@ -107,6 +107,42 @@ pub(in crate::commands) fn cache_removal(
     }
 }
 
+/// Prompts `[y/N]` on stderr reading strictly from the controlling terminal (`/dev/tty` / `CONIN$`),
+/// never consuming redirected stdin. Returns `Ok(true)` only on `y` or `yes`.
+pub(in crate::commands) fn prompt_yes_no_tty(
+    question: &mcpm_rich::Rich,
+    context_label: &str,
+) -> Result<bool> {
+    let term = console::Term::stderr();
+    let style = OutputStyle::stderr();
+    let choices = [
+        Choice {
+            label: "y",
+            default: false,
+        },
+        Choice {
+            label: "N",
+            default: true,
+        },
+    ];
+    loop {
+        term.write_str(&prompt(question, &choices, &style))
+            .with_context(|| format!("failed to write {context_label}"))?;
+        let answer = crate::commands::terminal_input::read_line(&term, |ch| !ch.is_control())
+            .with_context(|| format!("failed to read {context_label}"))?;
+        let Some(answer) = answer else {
+            return Ok(false);
+        };
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "" | "n" | "no" => return Ok(false),
+            _ => {
+                term.write_line(&line(&rich!("[Please enter y or N.](warning)"), &style))?;
+            }
+        }
+    }
+}
+
 #[cfg(not(windows))]
 pub(in crate::commands) fn read_answer(
     term: &console::Term,

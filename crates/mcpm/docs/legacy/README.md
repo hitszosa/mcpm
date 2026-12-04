@@ -16,15 +16,15 @@ Inspection commands read mod archives without modifying them. `mcpm-tools mods c
 
 [Client list](client/list.md) · [client check](client/check.md) · [client launch](client/launch.md)
 
-[Server init](../server/basics.md#mcpm-init) · [server info](../server/basics.md#mcpm-info) · [server mods](server/mods.md) · [server mod sources](../server/mods-source.md)
+[Server init](../server/basics.md#mcpm-init) · [server info](../server/basics.md#mcpm-info) · [server mods](../server/mods.md) · [server mod sources](../server/mods-source.md)
 
-[Mod commands](mod/README.md): [list](mod/list.md) · [info](mod/info.md) · [cache](mod/cache.md) · [deps](mod/deps.md) · [dep-graph](mod/dep-graph.md)
+[Mod commands](../mods/README.md): [list](../mods/list.md) · [info](../mods/info.md) · [cache](../mods/cache.md) · [deps](../mods/deps.md) · [dep-graph](../mods/dep-graph.md)
 
 [Customize presentation](customize.md) · [Debug palette](debug/palette.md)
 
 [Persistent remote sessions](remote.md)
 
-[Mod cache management](cache.md) · [Mod file backups](mod/backup.md)
+[Mod cache management](cache.md) · [Mod file backups](../mods/backup.md)
 
 [简体中文](../../docs-zh/legacy/README.md)
 

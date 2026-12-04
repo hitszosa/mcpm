@@ -23,6 +23,14 @@ Commands follow the categorized sections shown by `mcpm-tools mods --help`:
 | `deps` | List direct dependency declarations and version constraints. | [Mod dependencies](deps.md) |
 | `digest` | Compute file size, SHA-1, and optional Murmur2 fingerprints. | [Server mods: digest](../server/mods.md#mcpm-mods-digest) |
 
+### Mod Management
+
+| Command | Purpose | Documentation |
+| --- | --- | --- |
+| `enable` | Enable `.jar.disabled` files as `.jar` with dependency and conflict checks. | [Mod lifecycle](lifecycle.md#mcpm-tools-mods-enable) |
+| `disable` | Disable `.jar` files as `.jar.disabled` with dependent checks. | [Mod lifecycle](lifecycle.md#mcpm-tools-mods-disable) |
+| `remove` (`rm`) | Safely remove outer mod files with dependency and confirmation checks. | [Mod lifecycle](lifecycle.md#mcpm-tools-mods-remove) |
+
 ### Verification & Graph
 
 | Command | Purpose | Documentation |
@@ -56,7 +64,7 @@ mcpm-tools --ssh 'ssh user@host' --raw mods info -d /srv/mods -a
 
 ### Target selection and empty input contract
 
-Item-scoped commands (`info`, `deps`, `cache`) share one selection model:
+Item-scoped commands (`info`, `deps`, `enable`, `disable`, `remove`, `cache`) share one selection model:
 
 | Option | Description |
 | --- | --- |
@@ -72,7 +80,7 @@ When no positional arguments, explicit selectors, non-empty stdin lines, or `-a`
 
 ### Loader selection
 
-`list`, `info`, `deps`, `cache`, `check`, and `dep-graph` (`build` / live `view`) accept loader filters:
+`list`, `info`, `deps`, `enable`, `disable`, `remove`, `cache`, `check`, and `dep-graph` (`build` / live `view`) accept loader filters:
 
 | Option | Description |
 | --- | --- |
@@ -93,7 +101,7 @@ Supported values are `forge`, `neoforge`, and `fabric`. Omitting both options at
 
 ### Read-only metadata cache
 
-`list`, `info`, `deps`, `check`, and `dep-graph` (`build` / live `view`) query cached loader metadata in `~/.mcpm/cache/mods` in read-only mode by default, reusing hits and parsing archives directly on misses. Read-only queries never import files or modify cached entries.
+`list`, `info`, `deps`, `enable`, `disable`, `remove`, `check`, and `dep-graph` (`build` / live `view`) query cached loader metadata in `~/.mcpm/cache/mods` in read-only mode by default, reusing hits and parsing archives directly on misses. Read-only queries never import files or modify cached entries.
 
 | Option | Description |
 | --- | --- |

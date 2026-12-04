@@ -1,11 +1,27 @@
 //! Clap dispatch for standalone remote mod source commands.
 
 use anyhow::Result;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, builder::StyledStr};
+use mcpm_rich::rich;
 
-use crate::commands::source_support::{download, files, identify, search};
+use crate::{
+    commands::source_support::{download, files, identify, search},
+    help::Help,
+};
+
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Overview",
+        &rich!(
+            "Queries configured remote mod sources (such as Modrinth and CurseForge) to search projects, inspect compatible releases, download verified archives, and identify local mod files. Supports remote execution via [--ssh](important)."
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
+#[command(after_help = after_help())]
 pub(super) struct SourceArgs {
     #[command(subcommand)]
     command: SourceCommand,

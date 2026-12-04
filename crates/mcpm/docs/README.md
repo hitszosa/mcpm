@@ -18,8 +18,8 @@ mcpm manages Minecraft servers, clients, mods, and caches.
 | Document | Scope |
 | --- | --- |
 | [Server commands](server/README.md) | Server creation, registration, configuration updates, operations, automation, and stash snapshots. |
-| [Mod commands](mods/README.md) | Standalone mod inspection (`list`, `info`, `deps`, `digest`), caching, backups, and [remote mod sources](mods/source.md). |
-| [Legacy command reference](legacy/README.md) | Reference docs not yet migrated to the new layout (`client`, `cache`, `customize`, `dep-graph`, and others). |
+| [Mod commands](mods/README.md) | Standalone mod inspection (`list`, `info`, `deps`, `digest`), lifecycle (`enable`, `disable`, `remove`), dependency check and graph (`check`, `dep-graph`), caching, backups, and [remote mod sources](mods/source.md). |
+| [Legacy command reference](legacy/README.md) | Reference docs not yet migrated to the new layout (`client`, `cache`, `customize`, and others). |
 | [Recursive command help: `debug all-help`](debug/all-help.md) | Export long help for every command in the active binary. |
 | [mcpmd](../../mcpmd/docs/README.md) | Remote worker (`serve`) and local SSH connection multiplexer (`link`). |
 | [Backend modules](../../mcpm-backend/docs/README.md) | Backend operations and workspace conventions (developer reference). |

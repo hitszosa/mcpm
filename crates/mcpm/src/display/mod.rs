@@ -9,6 +9,7 @@ pub(crate) mod dep_graph;
 pub(crate) mod dependency;
 pub(crate) mod digest;
 pub(crate) mod error;
+pub(crate) mod mod_lifecycle;
 pub(crate) mod mod_meta;
 pub(crate) mod rich;
 pub(crate) mod size;
