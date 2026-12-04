@@ -31,11 +31,22 @@ impl Operation for Build {
             let resolved = input.scope.resolve_with_config(&backend_config)?;
             let directory = ModDirectory::new(resolved.directory)
                 .context("failed to open dependency graph input directory")?;
+            let parallelism = input
+                .parallelism
+                .unwrap_or_else(|| backend_config.runtime.default_parallelism().get())
+                .max(1);
+            let options = graph::build::BuildOptions::new(&resolved.environment)
+                .with_include_disabled(input.include_disabled)
+                .with_parallelism(parallelism);
             let send_error = std::cell::RefCell::new(None);
             let mut graph = graph::build::build_with_progress(
                 &directory,
                 &resolved.loaders,
+                &options,
                 |error| {
+                    if send_error.borrow().is_some() {
+                        return;
+                    }
                     if let Err(error) = sender.send(BuildEvent::Diagnostic(
                         mcpm_exec::error::ErrorReport::capture(error)
                             .into_error()

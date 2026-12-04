@@ -44,6 +44,8 @@ impl BuildOptions {
                         version: candidate.version,
                     })
                     .collect(),
+                include_disabled: false,
+                parallelism: None,
             },
         )
         .await?;
