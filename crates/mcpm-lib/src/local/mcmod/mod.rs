@@ -77,6 +77,11 @@ impl ModEntry {
         &self.name.filename
     }
 
+    /// Returns whether this entry has enabled status.
+    pub fn is_enabled(&self) -> bool {
+        matches!(self.status(), ModStatus::Enabled)
+    }
+
     /// Returns whether the mod is enabled, as indicated by its filename suffix.
     pub fn status(&self) -> ModStatus {
         self.name.status()
@@ -140,6 +145,11 @@ impl ModEntryName {
         }
     }
 
+    /// Returns whether this filename has enabled status.
+    pub fn is_enabled(&self) -> bool {
+        matches!(self.status(), ModStatus::Enabled)
+    }
+
     /// Returns the mod's enabled state based on its filename suffix.
     ///
     /// Returns [`ModStatus::Enabled`] for `.jar` and [`ModStatus::Disabled`]
@@ -167,6 +177,7 @@ pub enum ModEntryNameError {
 }
 
 /// Whether a mod is enabled or disabled, as indicated by its filename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModStatus {
     /// The mod filename ends in `.jar`.
     Enabled,

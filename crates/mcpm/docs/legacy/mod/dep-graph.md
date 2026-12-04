@@ -6,7 +6,7 @@
 mcpm-tools mods dep-graph build [OPTIONS] <DIR>
 ```
 
-Scans `.jar` and `.jar.disabled` files in the supplied directory and recursively identifies declared nested JARs. Filesystem subdirectories are not scanned. Valid archives unrecognized by the selected loaders are ignored. Every loader identification failure, including archive read and metadata parse errors, uses Skip: other loaders and later files are still attempted, successful records are retained, and the graph is exported. Directory scanning and output errors still fail the command.
+Scans enabled `.jar` files in the supplied directory (skipping `.jar.disabled` files by default) and recursively identifies declared nested JARs. Filesystem subdirectories are not scanned. Valid archives unrecognized by the selected loaders are ignored. Every loader identification failure, including archive read and metadata parse errors, uses Skip: other loaders and later files are still attempted, successful records are retained, and the graph is exported. Directory scanning and output errors still fail the command.
 
 ```sh
 mcpm-tools mods dep-graph build mods/
@@ -44,7 +44,7 @@ to JSON array position. For example:
 
 Writers emit version 2 with structured error `message`, ordered `causes` and optional recursive `branches`. Readers also accept version 1; legacy error strings remain opaque messages and are never split to guess their causes.
 
-Reverse indices and runtime loader instances are omitted. This is a declaration graph: versions are not evaluated, candidates are not selected for loading, and dependency cycles are not treated as loading-order errors. Disabled files still contribute candidates; the current JSON does not record file enabled state or source paths. Use the `test` subcommand below to read and validate snapshots.
+Reverse indices and runtime loader instances are omitted. This is a declaration graph: versions are not evaluated, candidates are not selected for loading, and dependency cycles are not treated as loading-order errors. Disabled `.jar.disabled` files are skipped by default; the current JSON does not record file enabled state or source paths. Use the `test` subcommand below to read and validate snapshots.
 
 ## Validate and restore a snapshot
 
@@ -121,7 +121,7 @@ mcpm-tools mods dep-graph view -i graph.json --duplicate-primary --rule required
 - `--type` / `--types` and `--rule` control relations, not duplicate classification. Hidden edges cannot form context paths. Explicit `--ignore` / `--ignores` also disable duplicate-problem selection for the matching node.
 - `--reverse` retains context along reverse paths. Duplicate roots still display Primary evidence leaves, which do not expand forward dependencies.
 - Candidate totals describe the complete node and can include Nested/External candidates hidden by problem filtering. The duplicate label separately reports the Primary count.
-- The existing any-matching-candidate dependency rule is unchanged; no active candidate is selected. Duplicate problems derive from existing graph data without a snapshot-format change. Primary candidates from `.jar.disabled` count too, since snapshots do not retain enabled state.
+- The existing any-matching-candidate dependency rule is unchanged; no active candidate is selected. Duplicate problems derive from existing graph data without a snapshot-format change. Disabled `.jar.disabled` files are skipped by default during graph construction; if a snapshot was built with disabled files included, their Primary candidates count too since snapshots do not retain enabled state.
 - Server `mcpm mods dep-graph view` shares these options and semantics. `mcpm mods check` automatically uses the same `--problem` scope.
 
 ### Reverse dependencies
