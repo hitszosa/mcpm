@@ -1,6 +1,6 @@
 //! Shared frontend theme semantics, independent of commands and backend operations.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use clap::builder::styling::{Style as ClapStyle, Styles};
 use crossterm::style::{Attribute, ContentStyle};
@@ -15,7 +15,15 @@ pub(crate) mod config;
 pub(crate) mod widgets;
 pub(crate) use color::{Color, RgbColor};
 
-static THEME: OnceLock<Theme> = OnceLock::new();
+static THEME: OnceLock<RwLock<Arc<Theme>>> = OnceLock::new();
+
+fn slot() -> &'static RwLock<Arc<Theme>> {
+    THEME.get_or_init(|| {
+        RwLock::new(Arc::new(Theme {
+            config: config::Config::defaults(),
+        }))
+    })
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Theme {
@@ -117,31 +125,24 @@ impl Theme {
     }
 }
 
-/// Loads the user theme before CLI parsing, falling back to bundled defaults on error
-/// so `--help` stays usable while normal commands still receive the load error.
-pub(crate) fn preload() -> anyhow::Result<()> {
-    match config::directory().and_then(|dir| config::Config::load(&dir)) {
-        Ok(config) => {
-            THEME
-                .set(Theme { config })
-                .expect("theme must be initialized once");
-            Ok(())
-        }
-        Err(error) => {
-            THEME
-                .set(Theme {
-                    config: config::Config::defaults(),
-                })
-                .expect("theme must be initialized once");
-            Err(error)
-        }
+/// Best-effort read-only theme load before CLI parsing so `--help` uses configured colors
+/// without locking out [`init`] after v1→v2 config migration.
+pub(crate) fn preload() {
+    if let Ok(config) = config::directory().and_then(|dir| config::Config::load(&dir)) {
+        *slot().write().expect("theme lock poisoned") = Arc::new(Theme { config });
     }
 }
 
-pub(crate) fn get() -> &'static Theme {
-    THEME.get_or_init(|| Theme {
-        config: config::Config::defaults(),
-    })
+/// Authoritative theme load after config initialization and migration.
+pub(crate) fn init() -> anyhow::Result<()> {
+    let dir = config::directory()?;
+    let config = config::Config::load(&dir)?;
+    *slot().write().expect("theme lock poisoned") = Arc::new(Theme { config });
+    Ok(())
+}
+
+pub(crate) fn get() -> Arc<Theme> {
+    Arc::clone(&slot().read().expect("theme lock poisoned"))
 }
 
 pub(crate) fn console(role: Role) -> Style {

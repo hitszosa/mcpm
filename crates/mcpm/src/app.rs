@@ -19,7 +19,8 @@ pub fn run(program: Program) -> ExitCode {
         .iter()
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--raw");
-    let theme_result = theme::preload();
+    terminal::init(raw);
+    theme::preload();
     let cli = cli::parse(
         program,
         args,
@@ -29,7 +30,6 @@ pub fn run(program: Program) -> ExitCode {
             ColorChoice::Never
         },
     );
-    terminal::init(cli.common.raw);
     let result = (|| {
         let frontend = config::init()?;
         let console_level = cli
@@ -40,7 +40,7 @@ pub fn run(program: Program) -> ExitCode {
         let logs_dir = frontend.cli.resolved_logs_dir()?;
         let remote_logs = cli.remote_logs || frontend.cli.logging.remote_logs;
         logging::init(console_level, file_level, &logs_dir, started, remote_logs)?;
-        theme_result?;
+        theme::init()?;
         if build_info::is_unofficial_release() {
             let mut stderr = std::io::stderr().lock();
             let _ = display::build_info::unofficial_warning(

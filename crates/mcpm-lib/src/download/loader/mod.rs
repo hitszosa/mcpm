@@ -63,26 +63,26 @@ impl fmt::Display for InstallerKind {
 /// version catalogs again.
 #[derive(Debug, Clone)]
 pub struct InstallerRelease {
-    family: InstallerKind,
+    kind: InstallerKind,
     loader_version: String,
     request: DownloadRequest,
 }
 
 impl InstallerRelease {
     pub(super) fn new(
-        family: InstallerKind,
+        kind: InstallerKind,
         loader_version: String,
         request: DownloadRequest,
     ) -> Self {
         Self {
-            family,
+            kind,
             loader_version,
             request,
         }
     }
 
-    pub fn family(&self) -> InstallerKind {
-        self.family
+    pub fn kind(&self) -> InstallerKind {
+        self.kind
     }
 
     pub fn loader_version(&self) -> &str {
@@ -117,7 +117,7 @@ impl InstallerRelease {
             .with_context(|| {
                 format!(
                     "failed to download {} {} installer",
-                    self.family, self.loader_version
+                    self.kind, self.loader_version
                 )
             })
     }
@@ -186,10 +186,11 @@ pub(super) async fn finalize_release(
     jar_url: Url,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<InstallerRelease> {
-    let checksums = match fetch_sha1_optional(downloader, family, &loader_version, &jar_url, progress).await? {
-        Some(sha1) => vec![sha1],
-        None => Vec::new(),
-    };
+    let checksums =
+        match fetch_sha1_optional(downloader, family, &loader_version, &jar_url, progress).await? {
+            Some(sha1) => vec![sha1],
+            None => Vec::new(),
+        };
     let request = DownloadRequest::new(jar_url, None, checksums)?;
     Ok(InstallerRelease::new(family, loader_version, request))
 }
@@ -355,7 +356,9 @@ mod tests {
                 },
             ))
             .unwrap_err();
-        assert!(mcpm_exec::error::contains::<ObserverAborted>(error.as_ref()));
+        assert!(mcpm_exec::error::contains::<ObserverAborted>(
+            error.as_ref()
+        ));
     }
 
     #[test]

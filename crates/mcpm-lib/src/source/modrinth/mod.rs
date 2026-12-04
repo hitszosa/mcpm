@@ -234,7 +234,8 @@ impl Source for ModrinthSource {
             .send()
             .await
             .context("Modrinth project resolution failed")?
-            .error_for_status()?
+            .error_for_status()
+            .context("Modrinth project HTTP error")?
             .json()
             .await
             .context("invalid Modrinth project response")?;

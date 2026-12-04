@@ -91,18 +91,18 @@ impl Loader for LeavesLoader {
     }
 }
 
-fn identify_for(
-    launch: &ServerLaunch,
-    loader: LoaderKind,
-) -> Result<Option<ServerLoaderIdentity>> {
-    detect::identify(launch, loader).map_err(|source| {
-        PaperclipHostError::ServerIdentification { loader, source }.into()
-    })
+fn identify_for(launch: &ServerLaunch, loader: LoaderKind) -> Result<Option<ServerLoaderIdentity>> {
+    detect::identify(launch, loader)
 }
 
 /// Errors reported by Paperclip/Leavesclip server host identification.
 #[derive(Debug, Error)]
 pub enum PaperclipHostError {
+    #[error("failed to inspect Paperclip/Leavesclip archive")]
+    Archive {
+        #[source]
+        source: anyhow::Error,
+    },
     #[error("{}: failed to identify server launch", .loader.name())]
     ServerIdentification {
         loader: LoaderKind,

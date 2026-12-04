@@ -51,9 +51,9 @@ impl Serialize for ServerLoader {
             Self::Vanilla => ("vanilla", None),
             Self::Unrecognized => ("unrecognized", None),
             Self::Known { kind, version } => {
-                if version.trim().is_empty() {
+                if !is_clean_nonempty(version) {
                     return Err(serde::ser::Error::custom(
-                        "loader version must be nonempty",
+                        "loader version must be nonempty without leading or trailing whitespace",
                     ));
                 }
                 (kind.as_str(), Some(version.as_str()))
@@ -81,8 +81,8 @@ impl<'de> Deserialize<'de> for ServerLoader {
         struct Document {
             #[serde(rename = "type", deserialize_with = "nonempty_string")]
             loader_type: String,
-            #[serde(default)]
-            version: Option<String>,
+            #[serde(default, deserialize_with = "present_value")]
+            version: Option<serde_json::Value>,
         }
         let document = Document::deserialize(deserializer)?;
         match document.loader_type.as_str() {
@@ -99,13 +99,22 @@ impl<'de> Deserialize<'de> for ServerLoader {
                 })
             }
             other => {
-                let kind: LoaderKind = other.parse().map_err(|_| {
-                    serde::de::Error::custom(format!("unsupported server loader type {other:?}"))
-                })?;
-                let version = document
-                    .version
-                    .filter(|version| !version.trim().is_empty())
-                    .ok_or_else(|| serde::de::Error::custom("loader version must be nonempty"))?;
+                let kind: LoaderKind = other.parse().map_err(serde::de::Error::custom)?;
+                let version = match document.version {
+                    Some(serde_json::Value::String(version)) if is_clean_nonempty(&version) => {
+                        version
+                    }
+                    Some(serde_json::Value::String(_)) => {
+                        return Err(serde::de::Error::custom(
+                            "loader version must be nonempty without leading or trailing whitespace",
+                        ));
+                    }
+                    _ => {
+                        return Err(serde::de::Error::custom(
+                            "loader version must be a nonempty string",
+                        ));
+                    }
+                };
                 Ok(Self::Known { kind, version })
             }
         }
@@ -276,10 +285,22 @@ pub(super) fn publish(
     })
 }
 
+fn present_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+fn is_clean_nonempty(value: &str) -> bool {
+    !value.is_empty() && value == value.trim()
+}
+
 fn nonempty_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    if value.trim().is_empty() {
-        return Err(serde::de::Error::custom("expected a nonempty string"));
+    if !is_clean_nonempty(&value) {
+        return Err(serde::de::Error::custom(
+            "expected a nonempty string without leading or trailing whitespace",
+        ));
     }
     Ok(value)
 }

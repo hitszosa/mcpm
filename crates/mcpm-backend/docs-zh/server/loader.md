@@ -10,6 +10,7 @@ Host 侧流式 operation，为已登记的 v5 原版（Vanilla）服务端原地
 | `family` | `InstallerKind` | `forge`、`fabric` 或 `neoforge`。 |
 | `loader_version` | `Option<String>` | 精确加载器版本；`None` 表示自动选择当前 Minecraft 版本的推荐或最新版本。 |
 | `download_config` | `Option<Vec<u8>>` | 经 `DownloadConfig` codec 编码的下载配置；省略时由 Host 结合 `BackendConfig` 与 `download_overrides` 解析。 |
+| `download_overrides` | `DownloadOverrides` | 当 `download_config` 为 `None` 时，叠加到 Host `BackendConfig` 上的单次下载源与超时覆盖。 |
 | `force` | `bool` | 允许覆盖冲突的非原版运行产物。 |
 
 返回 `StreamingOutput<AddLoaderEvent>`：

@@ -1,6 +1,9 @@
 //! PaperMC Fill v3 core resolution for Paper and Folia server builds.
 
-use std::{collections::HashMap, fmt};
+use std::{
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{
@@ -10,7 +13,8 @@ use serde::{
 use url::Url;
 
 use super::{
-    CoreKind, CoreRelease, RequestedBuild, RequestedVersion, select_latest_mc_version,
+    CoreKind, CoreRelease, MAX_LATEST_PROBE_VERSIONS, RequestedBuild, RequestedVersion,
+    candidate_latest_mc_versions, select_latest_mc_version,
 };
 use crate::download::{
     CatalogEndpoint, Checksum, ChecksumAlgorithm, DownloadRequest, Downloader, Event,
@@ -58,6 +62,70 @@ pub(super) async fn resolve(
     requested_build: RequestedBuild,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<CoreRelease> {
+    if requested_mc == RequestedVersion::Latest && requested_build == RequestedBuild::Latest {
+        let versions_ep = official_versions_endpoint(downloader.official(), kind)?;
+        let candidates = downloader
+            .query_catalog_with_progress(
+                versions_ep,
+                |catalog| catalog.core_versions(kind),
+                |list| candidate_latest_mc_versions(kind, &list),
+                progress,
+            )
+            .await?;
+        let mut best_fallback: Option<(u8, String, CoreBuildEntry)> = None;
+        let mut first_error = None;
+        for mc in candidates.into_iter().take(MAX_LATEST_PROBE_VERSIONS) {
+            let builds_ep = official_builds_endpoint(downloader.official(), kind, &mc)?;
+            let observer_failed = AtomicBool::new(false);
+            let observed_progress = |event: Event<'_>| {
+                let result = progress(event);
+                if result.is_err() {
+                    observer_failed.store(true, Ordering::Relaxed);
+                }
+                result
+            };
+            let outcome = downloader
+                .query_catalog_with_progress(
+                    builds_ep,
+                    |catalog| catalog.core_builds(kind, &mc),
+                    |entries| select_build(entries, kind, &mc, RequestedBuild::Latest),
+                    &observed_progress,
+                )
+                .await;
+            match outcome {
+                Ok(entry) => {
+                    let rank = channel_rank(&entry.channel);
+                    if rank >= STABLE_CHANNEL_RANK {
+                        return build_release(downloader, kind, &mc, entry);
+                    }
+                    if best_fallback
+                        .as_ref()
+                        .is_none_or(|(best_rank, _, _)| rank > *best_rank)
+                    {
+                        best_fallback = Some((rank, mc, entry));
+                    }
+                }
+                Err(error) => {
+                    if observer_failed.load(Ordering::Relaxed) {
+                        return Err(error);
+                    }
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if let Some((_, mc, entry)) = best_fallback {
+            return build_release(downloader, kind, &mc, entry);
+        }
+        return Err(first_error.unwrap_or_else(|| {
+            anyhow::anyhow!(
+                "no {} builds available for any candidate version",
+                kind.name()
+            )
+        }));
+    }
+
     let mc = match requested_mc {
         RequestedVersion::Exact(version) => version.to_owned(),
         RequestedVersion::Latest => {
@@ -118,9 +186,11 @@ fn select_build(
     }
 }
 
+const STABLE_CHANNEL_RANK: u8 = 3;
+
 fn channel_rank(channel: &str) -> u8 {
     if channel.eq_ignore_ascii_case("STABLE") || channel.eq_ignore_ascii_case("RECOMMENDED") {
-        3
+        STABLE_CHANNEL_RANK
     } else if channel.eq_ignore_ascii_case("BETA") {
         2
     } else if channel.eq_ignore_ascii_case("ALPHA") {
@@ -152,7 +222,12 @@ fn build_release(
     })?;
     let url = downloader.original_url(&parsed_url)?;
     ensure!(
-        url.scheme() == "https" && url.host_str().is_some(),
+        (url.scheme() == "https"
+            || !downloader
+                .official()
+                .papermc_fill_api
+                .starts_with("https://"))
+            && url.host_str().is_some(),
         "{} build {} download URL must use HTTPS: {url}",
         kind.name(),
         entry.build
@@ -194,13 +269,13 @@ fn decode_builds(bytes: &[u8]) -> Result<Vec<CoreBuildEntry>> {
     for record in records {
         let Some(download) = record
             .downloads
-            .and_then(|mut map| map.remove("server:default"))
+            .and_then(|downloads| downloads.server_default)
         else {
             continue;
         };
         entries.push(CoreBuildEntry {
             build: record.id,
-            channel: record.channel,
+            channel: record.channel.unwrap_or_default(),
             filename: download.name,
             download_url: Some(download.url),
             sha256: download.checksums.sha256,
@@ -253,9 +328,15 @@ impl<'de> Deserialize<'de> for OrderedVersionGroups {
 struct FillBuildRecord {
     id: u64,
     #[serde(default)]
-    channel: String,
+    channel: Option<String>,
     #[serde(default)]
-    downloads: Option<HashMap<String, FillDownload>>,
+    downloads: Option<FillDownloads>,
+}
+
+#[derive(Deserialize)]
+struct FillDownloads {
+    #[serde(default, rename = "server:default")]
+    server_default: Option<FillDownload>,
 }
 
 #[derive(Deserialize)]
@@ -314,12 +395,14 @@ mod tests {
                 "1.9.4",
             ]
         );
-        assert_eq!(select_latest_mc_version(CoreKind::Paper, &list).unwrap(), "26.3");
+        assert_eq!(
+            select_latest_mc_version(CoreKind::Paper, &list).unwrap(),
+            "26.3"
+        );
 
-        let only_prereleases = decode_project_versions(
-            br#"{"versions": {"26.4": ["26.4-rc-2", "26.4-rc-1"]}}"#,
-        )
-        .unwrap();
+        let only_prereleases =
+            decode_project_versions(br#"{"versions": {"26.4": ["26.4-rc-2", "26.4-rc-1"]}}"#)
+                .unwrap();
         assert_eq!(
             select_latest_mc_version(CoreKind::Paper, &only_prereleases).unwrap(),
             "26.4-rc-2"
@@ -336,9 +419,9 @@ mod tests {
                 r#"[
                     {{"id": 215, "channel": "ALPHA", "downloads": {{"server:default": {{"name": "paper-215.jar", "checksums": {{"sha256": "{VALID_SHA256}"}}, "size": 100, "url": "https://fill-data.papermc.io/v1/objects/215/paper-215.jar"}}}}}},
                     {{"id": 214, "channel": "BETA", "downloads": {{"server:default": {{"name": "paper-214.jar", "checksums": {{"sha256": "{VALID_SHA256}"}}, "size": 100, "url": "https://fill-data.papermc.io/v1/objects/214/paper-214.jar"}}}}}},
-                    {{"id": 213, "channel": "STABLE", "downloads": {{"other": {{"name": "ignored.jar", "checksums": {{"sha256": "{VALID_SHA256}"}}, "size": 10, "url": "https://fill-data.papermc.io/v1/objects/213/ignored.jar"}}}}}},
-                    {{"id": 212, "channel": "STABLE", "downloads": {{"server:default": {{"name": "paper-212.jar", "checksums": {{"sha256": "{VALID_SHA256}"}}, "size": 200, "url": "https://fill-data.papermc.io/v1/objects/212/paper-212.jar"}}}}}},
-                    {{"id": 211, "channel": "RECOMMENDED", "downloads": {{"server:default": {{"name": "paper-211.jar", "checksums": {{"sha256": "{VALID_SHA256}"}}, "size": 150, "url": "https://fill-data.papermc.io/v1/objects/211/paper-211.jar"}}}}}}
+                    {{"id": 213, "channel": "STABLE", "downloads": {{"other": {{"name": "ignored.jar"}}}}}},
+                    {{"id": 212, "channel": "STABLE", "downloads": {{"server:default": {{"name": "paper-212.jar", "checksums": {{"sha256": "{VALID_SHA256}"}}, "size": 200, "url": "https://fill-data.papermc.io/v1/objects/212/paper-212.jar"}}, "extra:incomplete": {{"name": "ignored"}}}}}},
+                    {{"id": 211, "channel": null, "downloads": {{"server:default": {{"name": "paper-211.jar", "checksums": {{"sha256": "{VALID_SHA256}"}}, "size": 150, "url": "https://fill-data.papermc.io/v1/objects/211/paper-211.jar"}}}}}}
                 ]"#
             )
             .as_bytes(),
@@ -346,9 +429,13 @@ mod tests {
         .unwrap();
 
         // Build 213 has no "server:default", so 212 (STABLE) wins over newer ALPHA/BETA.
-        let selected =
-            select_build(paper_builds.clone(), CoreKind::Paper, "1.21.4", RequestedBuild::Latest)
-                .unwrap();
+        let selected = select_build(
+            paper_builds.clone(),
+            CoreKind::Paper,
+            "1.21.4",
+            RequestedBuild::Latest,
+        )
+        .unwrap();
         assert_eq!(selected.build, 212);
         assert_eq!(selected.channel, "STABLE");
 
@@ -382,8 +469,13 @@ mod tests {
             .as_bytes(),
         )
         .unwrap();
-        let folia = select_build(folia_builds, CoreKind::Folia, "26.3", RequestedBuild::Latest)
-            .unwrap();
+        let folia = select_build(
+            folia_builds,
+            CoreKind::Folia,
+            "26.3",
+            RequestedBuild::Latest,
+        )
+        .unwrap();
         assert_eq!(folia.build, 11);
         assert_eq!(folia.channel, "ALPHA");
 

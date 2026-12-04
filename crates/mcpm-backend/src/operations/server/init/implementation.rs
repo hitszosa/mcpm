@@ -1,10 +1,6 @@
 //! Read-only server recognition and independent complete-data initialization on the file-owning host.
 
-use std::{
-    fs,
-    path::Path,
-    time::Instant,
-};
+use std::{fs, path::Path, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::TippedError;
@@ -54,7 +50,7 @@ pub(super) fn recognize(
             .recognize_scripts_for_current_os();
         probe_default_scripts(scripts, &checkpoint, &probe)?
     }
-    .context("automatic server identification failed; server remains unrecognized; initialize manually with --minecraft-version VERSION --loader forge|neoforge|fabric --loader-version VERSION, or explicitly use --loader vanilla for a known vanilla server")
+    .context("automatic server identification failed; server remains unrecognized; specify the Minecraft version and loader explicitly")
     .map_err(|error| {
         if error.is::<UncertainScriptState>() {
             let tip = rich!("Retry with `--ignore-unknown-vars` (`-I`) if the skipped statements can safely be ignored. This keeps the previous working directory and variable values.");

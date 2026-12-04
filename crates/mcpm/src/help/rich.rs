@@ -38,9 +38,9 @@ impl Help {
         let styles = theme::get().clap_styles();
         let header = styles.get_header();
         let heading = heading.trim_end_matches(':');
-        let _ = write!(
+        let _ = writeln!(
             self.rendered,
-            "{}{heading}:{}\n",
+            "{}{heading}:{}",
             header.render(),
             header.render_reset()
         );
@@ -80,18 +80,13 @@ pub(crate) fn inline(value: &Rich) -> StyledStr {
     rendered
 }
 
-/// Renders wrapped paragraphs and bullet lists for standalone `after_help` or `long_about`.
-#[allow(dead_code)]
-pub(crate) fn block(value: &Rich) -> StyledStr {
-    let mut rendered = StyledStr::new();
-    append_blocks(&mut rendered, value, "");
-    rendered
-}
-
 fn append_blocks(output: &mut StyledStr, value: &Rich, indent: &str) {
     let width = textwrap::termwidth().clamp(MIN_WRAP_WIDTH, MAX_WRAP_WIDTH);
     let base = textwrap::Options::new(width).word_splitter(textwrap::WordSplitter::NoHyphenation);
-    let paragraph = base.clone().initial_indent(indent).subsequent_indent(indent);
+    let paragraph = base
+        .clone()
+        .initial_indent(indent)
+        .subsequent_indent(indent);
     let bullet = format!("{indent}- ");
     let continuation = format!("{indent}  ");
     let item = base

@@ -12,7 +12,10 @@ pub(crate) fn init(raw: bool) {
     RAW.set(raw)
         .expect("terminal policy must be initialized once");
     LIGHT.get_or_init(|| {
-        if raw || (!io::stdout().is_terminal() && !io::stderr().is_terminal()) {
+        if raw
+            || std::env::var_os("NO_COLOR").is_some()
+            || (!io::stdout().is_terminal() && !io::stderr().is_terminal())
+        {
             return None;
         }
         terminal_colorsaurus::theme_mode(Default::default())

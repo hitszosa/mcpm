@@ -1,10 +1,13 @@
 //! Purpur v2 server core resolution and MD5-verified artifact construction.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 use super::{
-    CoreKind, CoreRelease, RequestedBuild, RequestedVersion, select_latest_mc_version,
+    CoreKind, CoreRelease, MAX_LATEST_PROBE_VERSIONS, RequestedBuild, RequestedVersion,
+    candidate_latest_mc_versions, select_latest_mc_version,
 };
 use crate::download::{
     CatalogEndpoint, Checksum, ChecksumAlgorithm, DownloadRequest, Downloader, Event,
@@ -56,35 +59,88 @@ pub(super) async fn resolve(
     requested_build: RequestedBuild,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<CoreRelease> {
-    let mc = match requested_mc {
-        RequestedVersion::Exact(version) => version.to_owned(),
-        RequestedVersion::Latest => {
+    let (mc, build_id) =
+        if requested_mc == RequestedVersion::Latest && requested_build == RequestedBuild::Latest {
             let versions_ep = official_versions_endpoint(downloader.official())?;
-            downloader
+            let candidates = downloader
                 .query_catalog_with_progress(
                     versions_ep,
                     |catalog| catalog.core_versions(CoreKind::Purpur),
-                    |list| select_latest_mc_version(CoreKind::Purpur, &list),
+                    |list| candidate_latest_mc_versions(CoreKind::Purpur, &list),
                     progress,
                 )
-                .await?
-        }
-    };
-
-    let build_id = match requested_build {
-        RequestedBuild::Exact(id) => id.to_string(),
-        RequestedBuild::Latest => {
-            let builds_ep = official_builds_endpoint(downloader.official(), &mc)?;
-            downloader
-                .query_catalog_with_progress(
-                    builds_ep,
-                    |catalog| catalog.purpur_builds(&mc),
-                    |list| select_latest_build(list, &mc),
-                    progress,
-                )
-                .await?
-        }
-    };
+                .await?;
+            let mut resolved = None;
+            let mut first_error = None;
+            for mc in candidates.into_iter().take(MAX_LATEST_PROBE_VERSIONS) {
+                let builds_ep = official_builds_endpoint(downloader.official(), &mc)?;
+                let observer_failed = AtomicBool::new(false);
+                let observed_progress = |event: Event<'_>| {
+                    let result = progress(event);
+                    if result.is_err() {
+                        observer_failed.store(true, Ordering::Relaxed);
+                    }
+                    result
+                };
+                match downloader
+                    .query_catalog_with_progress(
+                        builds_ep,
+                        |catalog| catalog.purpur_builds(&mc),
+                        |list| select_latest_build(list, &mc),
+                        &observed_progress,
+                    )
+                    .await
+                {
+                    Ok(build_id) => {
+                        resolved = Some((mc, build_id));
+                        break;
+                    }
+                    Err(error) => {
+                        if observer_failed.load(Ordering::Relaxed) {
+                            return Err(error);
+                        }
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                }
+            }
+            resolved.ok_or_else(|| {
+                first_error.unwrap_or_else(|| {
+                    anyhow::anyhow!("no Purpur builds available for any candidate version")
+                })
+            })?
+        } else {
+            let mc = match requested_mc {
+                RequestedVersion::Exact(version) => version.to_owned(),
+                RequestedVersion::Latest => {
+                    let versions_ep = official_versions_endpoint(downloader.official())?;
+                    downloader
+                        .query_catalog_with_progress(
+                            versions_ep,
+                            |catalog| catalog.core_versions(CoreKind::Purpur),
+                            |list| select_latest_mc_version(CoreKind::Purpur, &list),
+                            progress,
+                        )
+                        .await?
+                }
+            };
+            let build_id = match requested_build {
+                RequestedBuild::Exact(id) => id.to_string(),
+                RequestedBuild::Latest => {
+                    let builds_ep = official_builds_endpoint(downloader.official(), &mc)?;
+                    downloader
+                        .query_catalog_with_progress(
+                            builds_ep,
+                            |catalog| catalog.purpur_builds(&mc),
+                            |list| select_latest_build(list, &mc),
+                            progress,
+                        )
+                        .await?
+                }
+            };
+            (mc, build_id)
+        };
 
     let purpur_api = downloader.official().purpur_api.as_str();
     let detail_ep = official_build_detail_endpoint(downloader.official(), &mc, &build_id)?;
@@ -176,7 +232,7 @@ fn decode_builds(bytes: &[u8]) -> Result<PurpurBuildList> {
         serde_json::from_slice(bytes).context("invalid Purpur v2 builds catalog")?;
     Ok(PurpurBuildList {
         latest: response.builds.latest,
-        all: response.builds.all,
+        all: response.builds.all.unwrap_or_default(),
     })
 }
 
@@ -185,7 +241,7 @@ fn decode_build_detail(bytes: &[u8]) -> Result<PurpurBuildDetail> {
         serde_json::from_slice(bytes).context("invalid Purpur v2 build detail JSON")?;
     Ok(PurpurBuildDetail {
         build: response.build,
-        result: response.result,
+        result: response.result.unwrap_or_default(),
         md5: response.md5,
     })
 }
@@ -213,14 +269,14 @@ struct PurpurBuildsField {
     #[serde(default)]
     latest: Option<String>,
     #[serde(default)]
-    all: Vec<String>,
+    all: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct PurpurBuildDetailResponse {
     build: String,
     #[serde(default)]
-    result: String,
+    result: Option<String>,
     #[serde(default)]
     md5: Option<String>,
 }
@@ -284,10 +340,8 @@ mod tests {
             "e3832b46efa4a2a56d31bc7ce26df6f0"
         );
 
-        let failed_null_md5 = decode_build_detail(
-            br#"{"build": "2415", "result": "FAILURE", "md5": null}"#,
-        )
-        .unwrap();
+        let failed_null_md5 =
+            decode_build_detail(br#"{"build": "2415", "result": "FAILURE", "md5": null}"#).unwrap();
         assert!(build_release(API, "1.21.4", "2415", failed_null_md5).is_err());
 
         let failed_with_md5 = decode_build_detail(
@@ -296,10 +350,9 @@ mod tests {
         .unwrap();
         assert!(build_release(API, "1.21.4", "2415", failed_with_md5).is_err());
 
-        let bad_md5 = decode_build_detail(
-            br#"{"build": "2416", "result": "SUCCESS", "md5": "too-short"}"#,
-        )
-        .unwrap();
+        let bad_md5 =
+            decode_build_detail(br#"{"build": "2416", "result": "SUCCESS", "md5": "too-short"}"#)
+                .unwrap();
         assert!(build_release(API, "1.21.4", "2416", bad_md5).is_err());
 
         let wrong_build = decode_build_detail(
@@ -308,10 +361,21 @@ mod tests {
         .unwrap();
         assert!(build_release(API, "1.21.4", "2416", wrong_build).is_err());
 
-        let unsafe_latest = decode_builds(
-            br#"{"builds": {"latest": "../evil", "all": ["2416"]}}"#,
+        let unsafe_latest =
+            decode_builds(br#"{"builds": {"latest": "../evil", "all": ["2416"]}}"#).unwrap();
+        assert!(select_latest_build(unsafe_latest, "1.21.4").is_err());
+
+        let null_latest =
+            decode_builds(br#"{"builds": {"latest": null, "all": ["2415", "2416"]}}"#).unwrap();
+        assert_eq!(select_latest_build(null_latest, "1.21.4").unwrap(), "2416");
+
+        let null_all = decode_builds(br#"{"builds": {"latest": null, "all": null}}"#).unwrap();
+        assert!(select_latest_build(null_all, "1.21.4").is_err());
+
+        let null_result = decode_build_detail(
+            br#"{"build": "2416", "result": null, "md5": "e3832b46efa4a2a56d31bc7ce26df6f0"}"#,
         )
         .unwrap();
-        assert!(select_latest_build(unsafe_latest, "1.21.4").is_err());
+        assert!(build_release(API, "1.21.4", "2416", null_result).is_err());
     }
 }

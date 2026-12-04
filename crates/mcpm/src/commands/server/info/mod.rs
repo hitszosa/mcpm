@@ -26,7 +26,7 @@ pub(super) struct InfoArgs {
     /// Server directory on the selected host; defaults to its current directory.
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
-    /// Upgrade legacy registration; confirm a detected Vanilla identity in the local console.
+    /// Upgrade legacy registration; confirm a detected Vanilla identity or unsupported legacy loader in the local console.
     #[arg(short = 'u', long)]
     upgrade: bool,
     /// Show the complete startup command generated from launch.toml and conf.toml.

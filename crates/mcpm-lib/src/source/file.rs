@@ -424,4 +424,67 @@ mod tests {
             Some(ProjectFileDownloadError::DownloadUnavailable { .. })
         ));
     }
+
+    #[test]
+    fn file_match_validate_checks_sha256_when_present() {
+        let sha1 = "a9993e364706816aba3e25717850c26c9cd0d89d";
+        let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let other_sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
+        let base_match = |hashes: Vec<FileHash>| FileMatch {
+            reference: FileRef {
+                project: ProjectRef {
+                    source: SourceId("modrinth".into()),
+                    id: ProjectId("AANobbMI".into()),
+                },
+                id: FileId("yaoBL9D9".into()),
+            },
+            filename: "sodium.jar".into(),
+            size: 3,
+            hashes,
+            role: MatchedFileRole::Primary,
+        };
+        let summary_with_sha256 = crate::source::FileSummary {
+            size: 3,
+            sha1: sha1.into(),
+            sha256: Some(sha256.into()),
+            murmur2: Some(1),
+        };
+        let summary_without_sha256 = crate::source::FileSummary {
+            sha256: None,
+            ..summary_with_sha256.clone()
+        };
+
+        assert!(
+            base_match(vec![
+                FileHash::Sha1(sha1.into()),
+                FileHash::Sha256(sha256.to_uppercase()),
+            ])
+            .validate(&summary_with_sha256)
+            .is_ok()
+        );
+        assert!(
+            base_match(vec![
+                FileHash::Sha1(sha1.into()),
+                FileHash::Sha256(other_sha256.into()),
+            ])
+            .validate(&summary_with_sha256)
+            .is_err()
+        );
+        assert!(
+            base_match(vec![
+                FileHash::Sha1(sha1.into()),
+                FileHash::Sha256("not-hex".into()),
+            ])
+            .validate(&summary_without_sha256)
+            .is_err()
+        );
+        assert!(
+            base_match(vec![
+                FileHash::Sha1(sha1.into()),
+                FileHash::Sha256(other_sha256.into()),
+            ])
+            .validate(&summary_without_sha256)
+            .is_ok()
+        );
+    }
 }

@@ -185,10 +185,8 @@ fn identify_launch(
         tracing::trace!(loader = %loader.name(), "checking server loader evidence");
         if let Some(identity) = loader.try_identify_server(launch).with_context(|| {
             format!(
-                "failed to identify {} at {:?}:{}",
-                loader.name(),
-                launch.script,
-                launch.line
+                "failed to identify server at {:?}:{}",
+                launch.script, launch.line
             )
         })? {
             tracing::info!(

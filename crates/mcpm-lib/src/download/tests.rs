@@ -105,7 +105,9 @@ fn observer_failure_during_transfer_aborts_without_fallback_or_publication() {
             error.as_ref()
         ));
         if fail_on_notification {
-            assert!(mcpm_exec::error::contains::<ChecksumMismatch>(error.as_ref()));
+            assert!(mcpm_exec::error::contains::<ChecksumMismatch>(
+                error.as_ref()
+            ));
         }
         assert!(
             !events
@@ -127,8 +129,14 @@ fn mapping_table_rejects_empty_duplicates_and_sorts_longest_prefix_first() {
     assert!(MappingTable::new(vec![]).is_err());
 
     let err = MappingTable::new(vec![
-        mapping("https://example.invalid/maven/", "https://m1.invalid/maven/"),
-        mapping("https://example.invalid/maven/", "https://m2.invalid/maven/"),
+        mapping(
+            "https://example.invalid/maven/",
+            "https://m1.invalid/maven/",
+        ),
+        mapping(
+            "https://example.invalid/maven/",
+            "https://m2.invalid/maven/",
+        ),
     ])
     .unwrap_err();
     assert!(err.to_string().contains("duplicate"));
@@ -496,10 +504,7 @@ fn official_catalog_decodes_neoforge_modrinth_manifest() {
 #[test]
 fn official_catalog_decodes_fabric_loaders_and_installers_tolerantly() {
     let official_catalog = OfficialCatalog::default();
-    let loaders_ep = official_catalog
-        .fabric_loaders("1.21.4")
-        .unwrap()
-        .unwrap();
+    let loaders_ep = official_catalog.fabric_loaders("1.21.4").unwrap().unwrap();
     let loaders = (loaders_ep.decode)(
         br#"[
             {
@@ -547,7 +552,10 @@ fn official_catalog_decodes_fabric_loaders_and_installers_tolerantly() {
 
 #[test]
 fn mojang_select_ignores_unrelated_empty_or_duplicate_entries() {
-    let endpoint = OfficialCatalog::default().minecraft_versions().unwrap().unwrap();
+    let endpoint = OfficialCatalog::default()
+        .minecraft_versions()
+        .unwrap()
+        .unwrap();
     let list = (endpoint.decode)(
         br#"{
             "latest": {"release": "1.21.4", "snapshot": ""},
@@ -633,8 +641,10 @@ fn catalog_lag_falls_back_and_fixed_installer_download_never_requeries_catalog()
         ],
     )
     .unwrap();
-    let sources: Vec<Arc<dyn DownloadSource>> =
-        vec![Arc::new(mirror1) as Arc<dyn DownloadSource>, Arc::new(mirror2)];
+    let sources: Vec<Arc<dyn DownloadSource>> = vec![
+        Arc::new(mirror1) as Arc<dyn DownloadSource>,
+        Arc::new(mirror2),
+    ];
     let downloader = Downloader::new(sources, DownloadOptions::default()).unwrap();
 
     let installer_bytes = b"forge-1.20.4-49.2.0-installer".to_vec();
@@ -680,7 +690,10 @@ fn catalog_lag_falls_back_and_fixed_installer_download_never_requeries_catalog()
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < deadline, "catalog fixture request timed out");
+                        assert!(
+                            Instant::now() < deadline,
+                            "catalog fixture request timed out"
+                        );
                         thread::sleep(Duration::from_millis(2));
                     }
                     Err(error) => panic!("catalog fixture accept: {error}"),
@@ -720,7 +733,7 @@ fn catalog_lag_falls_back_and_fixed_installer_download_never_requeries_catalog()
             Some("49.2.0"),
         ))
         .unwrap();
-    assert_eq!(release.family(), loader::InstallerKind::Forge);
+    assert_eq!(release.kind(), loader::InstallerKind::Forge);
     assert_eq!(release.loader_version(), "49.2.0");
 
     let root = tempfile::tempdir().unwrap();
@@ -819,7 +832,13 @@ fn forge_promotions_failure_and_missing_promoted_version_fall_back_to_latest() {
                     request.extend_from_slice(&buffer[..count]);
                 }
                 let head = String::from_utf8(request).unwrap();
-                let path = head.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+                let path = head
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap();
                 assert_eq!(path, expected_path);
                 write!(
                     stream,
@@ -839,7 +858,7 @@ fn forge_promotions_failure_and_missing_promoted_version_fall_back_to_latest() {
                 None,
             ))
             .unwrap();
-        assert_eq!(release.family(), loader::InstallerKind::Forge);
+        assert_eq!(release.kind(), loader::InstallerKind::Forge);
         assert_eq!(release.loader_version(), "49.2.0");
         assert!(release.has_checksum());
         server.join().unwrap();
@@ -874,7 +893,8 @@ fn loader_resolve_continues_without_checksum_when_all_sources_miss_sha1() {
     )
     .unwrap();
 
-    let manifest = br#"{"gameVersions":[{"id":"26.1","loaders":[{"id":"26.1.0.19-beta","stable":false}]}]}"#;
+    let manifest =
+        br#"{"gameVersions":[{"id":"26.1","loaders":[{"id":"26.1.0.19-beta","stable":false}]}]}"#;
     let installer_bytes = b"neoforge-installer-bytes";
     let exchanges = vec![
         (
@@ -921,7 +941,13 @@ fn loader_resolve_continues_without_checksum_when_all_sources_miss_sha1() {
                 request.extend_from_slice(&buffer[..count]);
             }
             let head = String::from_utf8(request).unwrap();
-            let path = head.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+            let path = head
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
             assert_eq!(path, expected_path);
             write!(
                 stream,
@@ -1136,4 +1162,147 @@ fn overwrite_replaces_only_after_verification_and_rejects_directories() {
         error.as_ref()
     ));
     fixture.thread.join().unwrap();
+}
+
+#[test]
+fn core_resolve_latest_probes_for_stable_and_falls_back_for_folia() {
+    const SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+
+    let mirror = MappedSource::new(
+        "mirror",
+        vec![
+            UrlMapping::new(
+                "https://fill.papermc.io/v3/".parse().unwrap(),
+                format!("http://{address}/fill/").parse().unwrap(),
+            )
+            .unwrap(),
+            UrlMapping::new(
+                "https://fill-data.papermc.io/".parse().unwrap(),
+                format!("http://{address}/data/").parse().unwrap(),
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let downloader = Downloader::new(
+        vec![Arc::new(mirror) as Arc<dyn DownloadSource>],
+        DownloadOptions::default(),
+    )
+    .unwrap();
+
+    let paper_versions = br#"{"versions":{"1.21":["1.21.5","1.21.4"]}}"#;
+    let paper_1215 = format!(
+        r#"[{{"id":5,"channel":"ALPHA","downloads":{{"server:default":{{"name":"paper-1.21.5-5.jar","checksums":{{"sha256":"{SHA256}"}},"size":10,"url":"https://fill-data.papermc.io/v1/objects/5/paper-1.21.5-5.jar"}}}}}}]"#
+    );
+    let paper_1214 = format!(
+        r#"[{{"id":212,"channel":"STABLE","downloads":{{"server:default":{{"name":"paper-1.21.4-212.jar","checksums":{{"sha256":"{SHA256}"}},"size":20,"url":"https://fill-data.papermc.io/v1/objects/212/paper-1.21.4-212.jar"}}}}}}]"#
+    );
+    let folia_versions = br#"{"versions":{"1.21":["1.21.5","1.21.4"]}}"#;
+    let folia_1215 = format!(
+        r#"[{{"id":12,"channel":"ALPHA","downloads":{{"server:default":{{"name":"folia-1.21.5-12.jar","checksums":{{"sha256":"{SHA256}"}},"size":30,"url":"https://fill-data.papermc.io/v1/objects/12/folia-1.21.5-12.jar"}}}}}}]"#
+    );
+    let folia_1214 = br#"[]"#;
+
+    let exchanges = vec![
+        (
+            "/fill/projects/paper".to_owned(),
+            "200 OK".to_owned(),
+            paper_versions.to_vec(),
+        ),
+        (
+            "/fill/projects/paper/versions/1.21.5/builds".to_owned(),
+            "200 OK".to_owned(),
+            paper_1215.into_bytes(),
+        ),
+        (
+            "/fill/projects/paper/versions/1.21.4/builds".to_owned(),
+            "200 OK".to_owned(),
+            paper_1214.into_bytes(),
+        ),
+        (
+            "/fill/projects/folia".to_owned(),
+            "200 OK".to_owned(),
+            folia_versions.to_vec(),
+        ),
+        (
+            "/fill/projects/folia/versions/1.21.5/builds".to_owned(),
+            "200 OK".to_owned(),
+            folia_1215.into_bytes(),
+        ),
+        (
+            "/fill/projects/folia/versions/1.21.4/builds".to_owned(),
+            "200 OK".to_owned(),
+            folia_1214.to_vec(),
+        ),
+    ];
+
+    let server = thread::spawn(move || {
+        for (expected_path, status, body) in exchanges {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "core probe fixture timed out");
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("core probe fixture accept: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let count = stream.read(&mut buffer).unwrap();
+                assert_ne!(count, 0);
+                request.extend_from_slice(&buffer[..count]);
+            }
+            let head = String::from_utf8(request).unwrap();
+            let path = head
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            assert_eq!(path, expected_path);
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    let paper = runtime()
+        .block_on(core::resolve(
+            &downloader,
+            core::CoreKind::Paper,
+            None,
+            None,
+        ))
+        .unwrap();
+    assert_eq!(paper.minecraft_version(), "1.21.4");
+    assert_eq!(paper.build(), "212");
+
+    let folia = runtime()
+        .block_on(core::resolve(
+            &downloader,
+            core::CoreKind::Folia,
+            None,
+            None,
+        ))
+        .unwrap();
+    assert_eq!(folia.minecraft_version(), "1.21.5");
+    assert_eq!(folia.build(), "12");
+    server.join().unwrap();
 }

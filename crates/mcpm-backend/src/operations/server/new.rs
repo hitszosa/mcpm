@@ -4,10 +4,10 @@
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use mcpm_exec::{
     error::PortableError,
     operation::{Operation, StreamSender, StreamingOutput},
@@ -99,6 +99,7 @@ impl Operation for New {
                                 drive_progress(
                                     &sender,
                                     &mut receiver,
+                                    true,
                                     prepare_vanilla(
                                         path,
                                         &version,
@@ -142,6 +143,7 @@ impl Operation for New {
                             drive_progress(
                                 &sender,
                                 &mut receiver,
+                                true,
                                 prepare_core(
                                     path,
                                     &version,
@@ -182,32 +184,18 @@ impl Operation for New {
                             } else {
                                 None
                             };
-                            let (mut installed, server_root) = {
-                                let (updates, mut receiver) =
-                                    tokio::sync::watch::channel::<Option<Update>>(None);
-                                let checkpoint = sender.clone();
-                                let observe = move |update| {
-                                    checkpoint.checkpoint()?;
-                                    updates.send_replace(Some(update));
-                                    Ok(())
-                                };
-                                drive_progress(
-                                    &sender,
-                                    &mut receiver,
-                                    install_vanilla(
-                                        path,
-                                        release,
-                                        accept_eula,
-                                        no_git,
-                                        git,
-                                        rcon,
-                                        &downloader,
-                                        backend_config.clone(),
-                                        observe,
-                                    ),
-                                )
-                                .await?
-                            };
+                            let (mut installed, server_root) = install_vanilla(
+                                path,
+                                release,
+                                accept_eula,
+                                no_git,
+                                git,
+                                rcon,
+                                &downloader,
+                                backend_config.clone(),
+                                &sender,
+                            )
+                            .await?;
 
                             if let Some(prepared_loader) = loader {
                                 match loader::install_on_existing_server(
@@ -245,38 +233,24 @@ impl Operation for New {
                             rcon_supported,
                             java_major,
                         } => {
-                            let (updates, mut receiver) =
-                                tokio::sync::watch::channel::<Option<Update>>(None);
-                            let checkpoint = sender.clone();
-                            let observe = move |update| {
-                                checkpoint.checkpoint()?;
-                                updates.send_replace(Some(update));
-                                Ok(())
-                            };
-                            drive_progress(
+                            install_core(
+                                path,
+                                release,
+                                rcon_supported,
+                                java_major,
+                                accept_eula,
+                                no_git,
+                                git,
+                                rcon,
+                                &downloader,
+                                backend_config.clone(),
                                 &sender,
-                                &mut receiver,
-                                install_core(
-                                    path,
-                                    release,
-                                    rcon_supported,
-                                    java_major,
-                                    accept_eula,
-                                    no_git,
-                                    git,
-                                    rcon,
-                                    &downloader,
-                                    backend_config.clone(),
-                                    observe,
-                                ),
                             )
                             .await?
                         }
                     };
 
-                    let _ = sender
-                        .send(NewEvent::Installed(Box::new(installed)))
-                        .await;
+                    let _ = sender.send(NewEvent::Installed(Box::new(installed))).await;
                     Ok(())
                 }
             }
@@ -458,6 +432,7 @@ fn map_loader_event(event: AddLoaderEvent) -> Option<NewEvent> {
 async fn drive_progress<T, Fut>(
     sender: &StreamSender<NewEvent>,
     receiver: &mut tokio::sync::watch::Receiver<Option<Update>>,
+    cancellable: bool,
     work: Fut,
 ) -> Result<T>
 where
@@ -465,17 +440,25 @@ where
 {
     tokio::pin!(work);
     let mut watch_closed = false;
+    let mut stream_closed = false;
     loop {
         tokio::select! {
             result = &mut work => return result,
+            _ = sender.closed(), if cancellable => bail!("server creation cancelled"),
             changed = receiver.changed(), if !watch_closed => {
                 if changed.is_err() {
                     watch_closed = true;
                     continue;
                 }
                 let update = receiver.borrow_and_update().clone();
-                if let Some((message, bytes)) = update {
-                    sender.send(NewEvent::Progress { message, bytes }).await?;
+                if !stream_closed
+                    && let Some((message, bytes)) = update
+                    && let Err(error) = sender.send(NewEvent::Progress { message, bytes }).await
+                {
+                    if cancellable {
+                        return Err(error.into());
+                    }
+                    stream_closed = true;
                 }
             }
         }
@@ -566,50 +549,75 @@ async fn install_vanilla(
     rcon: Option<RconOptions>,
     downloader: &Downloader,
     backend_config: std::sync::Arc<crate::config::BackendConfig>,
-    observe: impl Fn(Update) -> Result<()> + Send + Sync + 'static,
+    sender: &StreamSender<NewEvent>,
 ) -> Result<(Installed, PathBuf)> {
     git::validate_options(git, no_git)?;
-    observe(("Checking target directory...".into(), None))?;
-    let (path, missing) = target(&prepared_path)?;
-    let release = mojang::ServerRelease::decode(&prepared_release)?;
-    let rcon_supported = release.release_time().timestamp() >= RCON_PROPERTIES_SINCE;
-    validate_rcon(
-        release.id(),
-        rcon_supported,
-        rcon.as_ref()
-            .is_some_and(|options| options.port.is_some() || options.password.is_some()),
-    )?;
-    if missing {
-        fs::create_dir(&path).context("failed to create server directory")?;
-    }
-    let version = release.id().to_owned();
-    let java_major = release.java_major();
-    let vanilla_jar = backend_config.server.defaults.vanilla_jar.clone();
-    release
-        .download_to_with_progress(downloader, &path.join(&vanilla_jar), &|event| {
-            observe(download_update(event, &vanilla_jar))
+    let (updates, mut receiver) = tokio::sync::watch::channel::<Option<Update>>(None);
+    let checkpoint = sender.clone();
+    let observe = move |update| {
+        checkpoint.checkpoint()?;
+        updates.send_replace(Some(update));
+        Ok(())
+    };
+    let (path, version, java_major, rcon_supported, vanilla_jar) =
+        drive_progress(sender, &mut receiver, true, async {
+            observe(("Checking target directory...".into(), None))?;
+            let (path, missing) = target(&prepared_path)?;
+            let release = mojang::ServerRelease::decode(&prepared_release)?;
+            let rcon_supported = release.release_time().timestamp() >= RCON_PROPERTIES_SINCE;
+            validate_rcon(
+                release.id(),
+                rcon_supported,
+                rcon.as_ref()
+                    .is_some_and(|options| options.port.is_some() || options.password.is_some()),
+            )?;
+            if missing {
+                fs::create_dir(&path).context("failed to create server directory")?;
+            }
+            let version = release.id().to_owned();
+            let java_major = release.java_major();
+            let vanilla_jar = backend_config.server.defaults.vanilla_jar.clone();
+            release
+                .download_to_with_progress(downloader, &path.join(&vanilla_jar), &|event| {
+                    observe(download_update(event, &vanilla_jar))
+                })
+                .await
+                .with_context(|| {
+                    format!(
+                        "server creation failed in {path:?}; inspect the directory before retrying"
+                    )
+                })?;
+            Ok((path, version, java_major, rcon_supported, vanilla_jar))
         })
-        .await
-        .with_context(|| {
-            format!("server creation failed in {path:?}; inspect the directory before retrying")
-        })?;
-    let installed = finalize_single_jar_server(
-        path.clone(),
-        MinecraftServerMetadata {
-            version: SERVER_METADATA_VERSION,
-            minecraft_version: version,
-            loader: ServerLoader::Vanilla,
-        },
-        &vanilla_jar,
-        java_major,
-        rcon_supported,
-        accept_eula,
-        no_git,
-        git,
-        rcon,
-        downloader,
-        backend_config,
-        observe,
+        .await?;
+
+    let (updates, mut receiver) = tokio::sync::watch::channel::<Option<Update>>(None);
+    let observe = move |update| {
+        updates.send_replace(Some(update));
+        Ok(())
+    };
+    let installed = drive_progress(
+        sender,
+        &mut receiver,
+        false,
+        finalize_single_jar_server(
+            path.clone(),
+            MinecraftServerMetadata {
+                version: SERVER_METADATA_VERSION,
+                minecraft_version: version,
+                loader: ServerLoader::Vanilla,
+            },
+            &vanilla_jar,
+            java_major,
+            rcon_supported,
+            accept_eula,
+            no_git,
+            git,
+            rcon,
+            downloader,
+            backend_config,
+            observe,
+        ),
     )
     .await?;
     Ok((installed, path))
@@ -627,79 +635,101 @@ async fn install_core(
     rcon: Option<RconOptions>,
     downloader: &Downloader,
     backend_config: std::sync::Arc<crate::config::BackendConfig>,
-    observe: impl Fn(Update) -> Result<()> + Send + Sync + 'static,
+    sender: &StreamSender<NewEvent>,
 ) -> Result<Installed> {
     git::validate_options(git, no_git)?;
-    observe(("Checking target directory...".into(), None))?;
-    let (path, missing) = target(&prepared_path)?;
-    let release = core::CoreRelease::decode(&prepared_release)?;
-    validate_rcon(
-        release.minecraft_version(),
-        rcon_supported,
-        rcon.as_ref()
-            .is_some_and(|options| options.port.is_some() || options.password.is_some()),
-    )?;
-    if missing {
-        fs::create_dir(&path).context("failed to create server directory")?;
-    }
-    let server_jar = backend_config.server.defaults.vanilla_jar.clone();
-    let server_jar_path = path.join(&server_jar);
-    release
-        .download_to_with_progress(downloader, &server_jar_path, &|event| {
-            observe(download_update(event, &server_jar))
-        })
-        .await
-        .with_context(|| {
-            format!("server creation failed in {path:?}; inspect the directory before retrying")
-        })?;
-
-    observe(("Inspecting Paperclip vanilla patch metadata...".into(), None))?;
-    let inspect_jar_path = server_jar_path.clone();
-    if let Some(patch_target) = tokio::task::spawn_blocking(move || {
-        paperclip::inspect_vanilla_patch_target(&inspect_jar_path)
-    })
-    .await?
-    .with_context(|| {
-        format!(
-            "{server_jar} was downloaded to {path:?}, but inspecting Paperclip vanilla patch metadata failed"
-        )
-    })? {
-        let cache_rel = patch_target.cache_relative_path.clone();
-        prefetch_paperclip_vanilla_cache(
-            &path,
+    let (updates, mut receiver) = tokio::sync::watch::channel::<Option<Update>>(None);
+    let checkpoint = sender.clone();
+    let observe = move |update| {
+        checkpoint.checkpoint()?;
+        updates.send_replace(Some(update));
+        Ok(())
+    };
+    let (path, release, server_jar) = drive_progress(sender, &mut receiver, true, async {
+        observe(("Checking target directory...".into(), None))?;
+        let (path, missing) = target(&prepared_path)?;
+        let release = core::CoreRelease::decode(&prepared_release)?;
+        validate_rcon(
             release.minecraft_version(),
-            patch_target,
-            downloader,
-            &observe,
-        )
-        .await
+            rcon_supported,
+            rcon.as_ref()
+                .is_some_and(|options| options.port.is_some() || options.password.is_some()),
+        )?;
+        if missing {
+            fs::create_dir(&path).context("failed to create server directory")?;
+        }
+        let server_jar = backend_config.server.defaults.vanilla_jar.clone();
+        let server_jar_path = path.join(&server_jar);
+        release
+            .download_to_with_progress(downloader, &server_jar_path, &|event| {
+                observe(download_update(event, &server_jar))
+            })
+            .await
+            .with_context(|| {
+                format!("server creation failed in {path:?}; inspect the directory before retrying")
+            })?;
+
+        observe(("Inspecting Paperclip vanilla patch metadata...".into(), None))?;
+        let inspect_jar_path = server_jar_path.clone();
+        if let Some(patch_target) = tokio::task::spawn_blocking(move || {
+            paperclip::inspect_vanilla_patch_target(&inspect_jar_path)
+        })
+        .await?
         .with_context(|| {
             format!(
-                "{server_jar} was downloaded to {path:?}, but prefetching Paperclip vanilla cache {cache_rel:?} failed; inspect the directory before retrying"
+                "{server_jar} was downloaded to {path:?}, but inspecting Paperclip vanilla patch metadata failed"
             )
-        })?;
-    }
+        })? {
+            let cache_rel = patch_target.cache_relative_path.clone();
+            prefetch_paperclip_vanilla_cache(
+                &path,
+                release.minecraft_version(),
+                patch_target,
+                downloader,
+                &observe,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "{server_jar} was downloaded to {path:?}, but prefetching Paperclip vanilla cache {cache_rel:?} failed; inspect the directory before retrying"
+                )
+            })?;
+        }
 
-    finalize_single_jar_server(
-        path,
-        MinecraftServerMetadata {
-            version: SERVER_METADATA_VERSION,
-            minecraft_version: release.minecraft_version().to_owned(),
-            loader: ServerLoader::Known {
-                kind: release.kind().into(),
-                version: release.build().to_owned(),
+        Ok((path, release, server_jar))
+    })
+    .await?;
+
+    let (updates, mut receiver) = tokio::sync::watch::channel::<Option<Update>>(None);
+    let observe = move |update| {
+        updates.send_replace(Some(update));
+        Ok(())
+    };
+    drive_progress(
+        sender,
+        &mut receiver,
+        false,
+        finalize_single_jar_server(
+            path,
+            MinecraftServerMetadata {
+                version: SERVER_METADATA_VERSION,
+                minecraft_version: release.minecraft_version().to_owned(),
+                loader: ServerLoader::Known {
+                    kind: release.kind().into(),
+                    version: release.build().to_owned(),
+                },
             },
-        },
-        &server_jar,
-        java_major,
-        rcon_supported,
-        accept_eula,
-        no_git,
-        git,
-        rcon,
-        downloader,
-        backend_config,
-        observe,
+            &server_jar,
+            java_major,
+            rcon_supported,
+            accept_eula,
+            no_git,
+            git,
+            rcon,
+            downloader,
+            backend_config,
+            observe,
+        ),
     )
     .await
 }
@@ -711,6 +741,7 @@ async fn prefetch_paperclip_vanilla_cache(
     downloader: &Downloader,
     observe: &(impl Fn(Update) -> Result<()> + ?Sized),
 ) -> Result<()> {
+    let relative_path = safe_relative_cache_path(&patch_target.cache_relative_path)?;
     let request = match core::vanilla_patch_request(downloader, &patch_target)? {
         Some(request) => request,
         None => {
@@ -719,16 +750,34 @@ async fn prefetch_paperclip_vanilla_cache(
             })
             .await?;
             let checksum = Checksum::new(ChecksumAlgorithm::Sha256, &patch_target.sha256)?;
-            DownloadRequest::new(mojang_release.request().url().clone(), None, vec![checksum])?
+            DownloadRequest::new(
+                mojang_release.request().url().clone(),
+                mojang_release.request().size(),
+                vec![checksum],
+            )?
         }
     };
-    let destination = server_root.join(&patch_target.cache_relative_path);
+    let destination = server_root.join(relative_path);
+    let existing_ancestor = destination.parent().map(|parent| {
+        let mut cursor = parent;
+        while cursor != server_root && !cursor.exists() {
+            match cursor.parent() {
+                Some(next) => cursor = next,
+                None => break,
+            }
+        }
+        cursor.to_path_buf()
+    });
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create Paperclip cache directory {parent:?}"))?;
     }
-    let cache_label = patch_target
-        .cache_relative_path
+    let mut dir_guard = EmptyDirGuard {
+        leaf: destination.parent().map(Path::to_path_buf),
+        stop_at: existing_ancestor,
+        server_root: server_root.to_path_buf(),
+    };
+    let cache_label = relative_path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("vanilla cache");
@@ -737,7 +786,50 @@ async fn prefetch_paperclip_vanilla_cache(
             observe(download_update(event, cache_label))
         })
         .await?;
+    dir_guard.disarm();
     Ok(())
+}
+
+struct EmptyDirGuard {
+    leaf: Option<PathBuf>,
+    stop_at: Option<PathBuf>,
+    server_root: PathBuf,
+}
+
+impl EmptyDirGuard {
+    fn disarm(&mut self) {
+        self.leaf = None;
+    }
+}
+
+impl Drop for EmptyDirGuard {
+    fn drop(&mut self) {
+        let (Some(parent), Some(stop_at)) = (self.leaf.as_deref(), self.stop_at.as_deref()) else {
+            return;
+        };
+        let mut cursor = Some(parent);
+        while let Some(dir) = cursor.filter(|dir| *dir != stop_at && *dir != self.server_root) {
+            if fs::remove_dir(dir).is_err() {
+                break;
+            }
+            cursor = dir.parent();
+        }
+    }
+}
+
+fn safe_relative_cache_path(path: &Path) -> Result<&Path> {
+    let mut has_component = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => has_component = true,
+            _ => bail!("invalid Paperclip vanilla cache path: {path:?}"),
+        }
+    }
+    ensure!(
+        has_component,
+        "Paperclip vanilla cache path must not be empty"
+    );
+    Ok(path)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -768,24 +860,13 @@ async fn finalize_single_jar_server(
         accept_eula
     )
     .with_context(|| format!("{server_jar} was downloaded, but writing eula.txt failed"))?;
-    let rcon_status = if !rcon_supported {
-        RconStatus::UnsupportedVersion
-    } else if let Some(options) = rcon {
-        let port = options.port.unwrap_or(backend_config.server.rcon.port);
-        let password = options
-            .password
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        properties::create_rcon(&path.join("server.properties"), port, &password).with_context(
-            || {
-                format!(
-                    "{server_jar} and eula.txt were written, but creating RCON server.properties failed"
-                )
-            },
-        )?;
-        RconStatus::Created { port, password }
-    } else {
-        RconStatus::Disabled
-    };
+    let rcon_status = resolve_rcon_status(
+        &path,
+        server_jar,
+        rcon_supported,
+        rcon,
+        backend_config.server.rcon.port,
+    )?;
     let custom_template = backend_config.load_custom_conf_template()?;
     let template_options = config::TemplateOptions {
         custom_template: custom_template.as_deref(),
@@ -831,9 +912,8 @@ async fn finalize_single_jar_server(
         )
     })?;
     let mut server = ServerInfo::from_server(&initialized.server)?;
-    server.start =
-        launch::describe_with_java(&final_path, &backend_config.server.java.executable)?
-            .map(StartCommand::from);
+    server.start = launch::describe_with_java(&final_path, &backend_config.server.java.executable)?
+        .map(StartCommand::from);
     Ok(Installed {
         server,
         git: initialized.git,
@@ -843,10 +923,37 @@ async fn finalize_single_jar_server(
     })
 }
 
+fn resolve_rcon_status(
+    path: &Path,
+    server_jar: &str,
+    rcon_supported: bool,
+    rcon: Option<RconOptions>,
+    default_port: u16,
+) -> Result<RconStatus> {
+    let Some(options) = rcon else {
+        return Ok(RconStatus::Disabled);
+    };
+    if !rcon_supported {
+        return Ok(RconStatus::UnsupportedVersion);
+    }
+    let port = options.port.unwrap_or(default_port);
+    let password = options
+        .password
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    properties::create_rcon(&path.join("server.properties"), port, &password).with_context(
+        || {
+            format!(
+                "{server_jar} and eula.txt were written, but creating RCON server.properties failed"
+            )
+        },
+    )?;
+    Ok(RconStatus::Created { port, password })
+}
+
 fn validate_rcon(version: &str, rcon_supported: bool, explicitly_requested: bool) -> Result<()> {
     ensure!(
         !explicitly_requested || rcon_supported,
-        "--rcon-port and --rcon-password require a release at or after 1.9-pre4; Minecraft {version:?} was released earlier",
+        "explicit RCON port or password requires a release at or after 1.9-pre4; Minecraft {version:?} was released earlier",
     );
     Ok(())
 }
@@ -914,5 +1021,52 @@ fn download_update(event: download::Event<'_>, artifact: &str) -> Update {
             (format!("Download attempt failed · {source}"), None)
         }
         download::Event::Completed { .. } => ("Download complete".into(), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rcon_validation_and_disabled_precedence() {
+        assert!(validate_rcon("1.8.8", false, false).is_ok());
+        assert!(validate_rcon("1.8.8", false, true).is_err());
+        assert!(validate_rcon("1.21.4", true, true).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let disabled = resolve_rcon_status(dir.path(), "server.jar", false, None, 25575).unwrap();
+        assert!(matches!(disabled, RconStatus::Disabled));
+
+        let unsupported = resolve_rcon_status(
+            dir.path(),
+            "server.jar",
+            false,
+            Some(RconOptions {
+                port: None,
+                password: None,
+            }),
+            25575,
+        )
+        .unwrap();
+        assert!(matches!(unsupported, RconStatus::UnsupportedVersion));
+        assert!(!dir.path().join("server.properties").exists());
+    }
+
+    #[test]
+    fn safe_relative_cache_path_rejects_empty_absolute_and_traversal() {
+        assert!(safe_relative_cache_path(Path::new("cache/mojang_1.21.4.jar")).is_ok());
+        for bad in [
+            "",
+            ".",
+            "../escape.jar",
+            "cache/../escape.jar",
+            "/abs/file.jar",
+        ] {
+            assert!(
+                safe_relative_cache_path(Path::new(bad)).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
     }
 }

@@ -404,6 +404,7 @@ impl Source for CurseForgeSource {
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
             "invalid CurseForge project slug"
         );
+        // CurseForge slugs are scoped per classId; probe Mods first, then Bukkit Plugins.
         for (class_id, content_kind) in [
             (MODS_CLASS_ID, ContentKind::Mod),
             (BUKKIT_PLUGINS_CLASS_ID, ContentKind::Plugin),
@@ -418,7 +419,8 @@ impl Source for CurseForgeSource {
                 .send()
                 .await
                 .context("CurseForge slug resolution failed")?
-                .error_for_status()?
+                .error_for_status()
+                .context("CurseForge slug lookup HTTP error")?
                 .json()
                 .await
                 .context("invalid CurseForge slug response")?;

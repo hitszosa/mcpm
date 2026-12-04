@@ -258,7 +258,7 @@ where
     .await?;
 
     Ok(PreparedLoader {
-        family: release.family(),
+        family: release.kind(),
         loader_version: release.loader_version().to_owned(),
     })
 }
@@ -374,11 +374,7 @@ where
         .await??
     };
 
-    let installer_label = format!(
-        "{} {} installer",
-        release.family(),
-        release.loader_version()
-    );
+    let installer_label = format!("{} {} installer", release.kind(), release.loader_version());
     if !release.has_checksum() {
         send_mapped(
             sender,
@@ -536,7 +532,7 @@ where
         }
     });
 
-    let family = release.family();
+    let family = release.kind();
     let loader_version = release.loader_version().to_owned();
     let default_java = backend_config.server.java.executable.clone();
     let stage_span = tracing::Span::current();
@@ -919,14 +915,23 @@ mod tests {
             serde_json::to_vec(&journal).unwrap(),
         )
         .unwrap();
-        fs::write(pending.path().join(".mcpm/server.json"), b"corrupt-new-meta").unwrap();
+        fs::write(
+            pending.path().join(".mcpm/server.json"),
+            b"corrupt-new-meta",
+        )
+        .unwrap();
         let err = preflight_host(pending.path()).unwrap_err();
         assert!(
             format!("{err:#}")
                 .contains("recovered an interrupted previous configuration publication"),
             "unexpected error: {err:#}"
         );
-        assert!(!pending.path().join(".mcpm/launch-publication.json").exists());
+        assert!(
+            !pending
+                .path()
+                .join(".mcpm/launch-publication.json")
+                .exists()
+        );
         assert_eq!(
             fs::read(pending.path().join(".mcpm/server.json")).unwrap(),
             old_meta

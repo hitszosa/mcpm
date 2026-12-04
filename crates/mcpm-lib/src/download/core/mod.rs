@@ -132,13 +132,22 @@ impl CoreRelease {
             kind.name()
         );
         ensure!(
-            is_valid_segment(&filename),
+            is_safe_core_filename(&filename),
             "invalid download filename for {}: {filename:?}",
             kind.name()
         );
         ensure!(
             !request.checksums().is_empty(),
             "{} release must declare an upstream checksum",
+            kind.name()
+        );
+        ensure!(
+            kind == CoreKind::Purpur
+                || request
+                    .checksums()
+                    .iter()
+                    .all(|checksum| checksum.algorithm() != ChecksumAlgorithm::Md5),
+            "MD5 checksums are only permitted for Purpur releases, not {}",
             kind.name()
         );
         Ok(Self {
@@ -262,8 +271,8 @@ pub fn vanilla_patch_request(
     let Some(raw_url) = patch_target.upstream_url.as_deref() else {
         return Ok(None);
     };
-    let parsed =
-        Url::parse(raw_url).with_context(|| format!("invalid Paperclip vanilla URL {raw_url:?}"))?;
+    let parsed = Url::parse(raw_url)
+        .with_context(|| format!("invalid Paperclip vanilla URL {raw_url:?}"))?;
     let url = downloader.original_url(&parsed)?;
     let checksum = Checksum::new(ChecksumAlgorithm::Sha256, &patch_target.sha256)?;
     Ok(Some(DownloadRequest::new(url, None, vec![checksum])?))
@@ -372,33 +381,81 @@ fn parse_build_number(kind: CoreKind, raw: &str) -> Result<u64> {
     Ok(build)
 }
 
-/// Selects the latest release Minecraft version from a newest-first [`CoreVersionList`],
-/// preferring explicit `current`, then the first non-prerelease version (without `'-'`),
-/// and falling back to the first valid version only when all published versions are prereleases.
-pub(super) fn select_latest_mc_version(kind: CoreKind, list: &CoreVersionList) -> Result<String> {
+/// Maximum newest-first release MC versions probed when resolving `latest` to find a stable build.
+pub(super) const MAX_LATEST_PROBE_VERSIONS: usize = 6;
+
+pub(super) fn is_safe_core_filename(filename: &str) -> bool {
+    is_valid_segment(filename) && !filename.contains(':') && !filename.chars().any(char::is_control)
+}
+
+/// Returns whether a Minecraft version string represents a dot-separated numeric release
+/// (for example `1.21.4` or `26.3`), rejecting both hyphenated prereleases (`26.4-rc-1`)
+/// and traditional weekly snapshots (`24w45a`).
+pub(super) fn is_release_mc_version(version: &str) -> bool {
+    let mut count = 0usize;
+    for part in version.split('.') {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 2
+}
+
+/// Returns ordered newest-first candidate Minecraft versions for `latest` resolution:
+/// explicit `current` (when present), followed by all valid numeric release versions,
+/// falling back to the first valid version only when all published versions are prereleases.
+pub(super) fn candidate_latest_mc_versions(
+    kind: CoreKind,
+    list: &CoreVersionList,
+) -> Result<Vec<String>> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |version: String| {
+        if !candidates.contains(&version) {
+            candidates.push(version);
+        }
+    };
     if let Some(current) = list.current.as_deref().filter(|value| !value.is_empty()) {
         ensure!(
             is_valid_segment(current),
             "invalid Minecraft version {current:?} in {} catalog",
             kind.name()
         );
-        return Ok(current.to_owned());
+        push_unique(current.to_owned());
     }
 
-    let mut fallback = None;
+    let mut prerelease_fallback = None;
     for version in &list.versions {
         if !is_valid_segment(version) {
             continue;
         }
-        if !version.contains('-') {
-            return Ok(version.clone());
-        }
-        if fallback.is_none() {
-            fallback = Some(version.clone());
+        if is_release_mc_version(version) {
+            push_unique(version.clone());
+        } else if prerelease_fallback.is_none() {
+            prerelease_fallback = Some(version.clone());
         }
     }
 
-    fallback.with_context(|| format!("no Minecraft versions available for {}", kind.name()))
+    if candidates.is_empty()
+        && let Some(fallback) = prerelease_fallback
+    {
+        candidates.push(fallback);
+    }
+
+    ensure!(
+        !candidates.is_empty(),
+        "no Minecraft versions available for {}",
+        kind.name()
+    );
+    Ok(candidates)
+}
+
+/// Selects the top candidate Minecraft version from a newest-first [`CoreVersionList`].
+pub(super) fn select_latest_mc_version(kind: CoreKind, list: &CoreVersionList) -> Result<String> {
+    Ok(candidate_latest_mc_versions(kind, list)?
+        .into_iter()
+        .next()
+        .expect("candidate list is nonempty"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -498,7 +555,9 @@ mod tests {
             parse_requested_build(CoreKind::Paper, Some("212")).unwrap(),
             RequestedBuild::Exact(212)
         );
-        for bad in ["", "0", "-1", "+1", " 212", "212/1", "../1", "212?a", "212#b", "abc"] {
+        for bad in [
+            "", "0", "-1", "+1", " 212", "212/1", "../1", "212?a", "212#b", "abc",
+        ] {
             assert!(
                 parse_requested_build(CoreKind::Paper, Some(bad)).is_err(),
                 "expected build {bad:?} to be rejected"
@@ -544,6 +603,46 @@ mod tests {
             "checksum": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         }"#;
         assert!(CoreRelease::decode(bad_wire).is_err());
+
+        let colon_wire = br#"{
+            "kind": "paper",
+            "minecraft_version": "1.21.4",
+            "build": "212",
+            "filename": "C:paper.jar",
+            "url": "https://fill-data.papermc.io/v1/objects/212/paper.jar",
+            "checksum_algorithm": "sha256",
+            "checksum": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }"#;
+        assert!(CoreRelease::decode(colon_wire).is_err());
+
+        let non_purpur_md5_wire = br#"{
+            "kind": "paper",
+            "minecraft_version": "1.21.4",
+            "build": "212",
+            "filename": "paper-1.21.4-212.jar",
+            "url": "https://fill-data.papermc.io/v1/objects/212/paper.jar",
+            "checksum_algorithm": "md5",
+            "checksum": "e3832b46efa4a2a56d31bc7ce26df6f0"
+        }"#;
+        assert!(CoreRelease::decode(non_purpur_md5_wire).is_err());
+    }
+
+    #[test]
+    fn candidate_latest_versions_skips_weekly_snapshots_and_prereleases() {
+        let list = CoreVersionList {
+            current: None,
+            versions: vec![
+                "24w45a".into(),
+                "26.4-rc-1".into(),
+                "1.21.5-pre1".into(),
+                "1.21.4".into(),
+                "1.21.3".into(),
+            ],
+        };
+        assert_eq!(
+            candidate_latest_mc_versions(CoreKind::Paper, &list).unwrap(),
+            vec!["1.21.4", "1.21.3"]
+        );
     }
 
     #[test]

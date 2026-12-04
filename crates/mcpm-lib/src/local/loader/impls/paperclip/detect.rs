@@ -4,11 +4,14 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
-use super::format::{
-    BUILD_INFO_MEMBER, LEAVESCLIP_MODERN_MAIN, PAPERCLIP_LEGACY_MAIN, PAPERCLIP_MODERN_MAIN,
-    PATCH_PROPERTIES_MEMBER, VERSIONS_LIST_MEMBER, VersionsListEntry, file_sha256_hex,
-    normalize_sha256, parse_build_info, parse_patch_properties, parse_versions_list,
-    validate_single_filename,
+use super::{
+    PaperclipHostError,
+    format::{
+        BUILD_INFO_MEMBER, LEAVESCLIP_MODERN_MAIN, PAPERCLIP_LEGACY_MAIN, PAPERCLIP_MODERN_MAIN,
+        PATCH_PROPERTIES_MEMBER, VERSIONS_LIST_MEMBER, VersionsListEntry, file_sha256_hex,
+        normalize_sha256, parse_build_info, parse_patch_properties, parse_versions_list,
+        validate_single_filename,
+    },
 };
 use crate::local::{
     archive::zip::Archive,
@@ -61,13 +64,17 @@ fn identify_modern(
     main_class: &str,
     expected: LoaderKind,
 ) -> Result<Option<ServerLoaderIdentity>> {
-    let mut archive = jar::open(jar_path)?;
-    let list_bytes = archive
-        .read(VERSIONS_LIST_MEMBER, Some(jar::MAX_DOCUMENT))
-        .with_context(|| format!("failed to read {VERSIONS_LIST_MEMBER} in {jar_path:?}"))?
-        .with_context(|| format!("missing {VERSIONS_LIST_MEMBER} in {jar_path:?}"))?;
-    let entry = parse_versions_list(&list_bytes)
-        .with_context(|| format!("corrupted {VERSIONS_LIST_MEMBER} in {jar_path:?}"))?;
+    let (mut archive, entry) = (|| -> Result<_> {
+        let mut archive = jar::open(jar_path)?;
+        let list_bytes = archive
+            .read(VERSIONS_LIST_MEMBER, Some(jar::MAX_DOCUMENT))
+            .with_context(|| format!("failed to read {VERSIONS_LIST_MEMBER} in {jar_path:?}"))?
+            .with_context(|| format!("missing {VERSIONS_LIST_MEMBER} in {jar_path:?}"))?;
+        let entry = parse_versions_list(&list_bytes)
+            .with_context(|| format!("corrupted {VERSIONS_LIST_MEMBER} in {jar_path:?}"))?;
+        Ok((archive, entry))
+    })()
+    .map_err(|source| PaperclipHostError::Archive { source })?;
 
     let Some(brand) = detect_modern_brand(main_class, &entry.file_name) else {
         tracing::debug!(
@@ -82,7 +89,12 @@ fn identify_modern(
         return Ok(None);
     }
 
-    let version = resolve_modern_version(launch, jar_path, &mut archive, brand, &entry)?;
+    let version = resolve_modern_version(launch, jar_path, &mut archive, brand, &entry).map_err(
+        |source| PaperclipHostError::ServerIdentification {
+            loader: brand,
+            source,
+        },
+    )?;
     tracing::debug!(
         loader = %brand.name(),
         minecraft_version = %entry.mc_version,
@@ -154,62 +166,75 @@ fn identify_legacy(
     jar_path: &Path,
     expected: LoaderKind,
 ) -> Result<Option<ServerLoaderIdentity>> {
-    let mut archive = jar::open(jar_path)?;
-    let props_bytes = archive
-        .read(PATCH_PROPERTIES_MEMBER, Some(jar::MAX_DOCUMENT))
-        .with_context(|| format!("failed to read {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?
-        .with_context(|| format!("missing {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
-    let props = parse_patch_properties(&props_bytes)
-        .with_context(|| format!("corrupted {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
+    let Some((mc_version, patched_hash, brand, impl_version)) = (|| -> Result<_> {
+        let mut archive = jar::open(jar_path)?;
+        let props_bytes = archive
+            .read(PATCH_PROPERTIES_MEMBER, Some(jar::MAX_DOCUMENT))
+            .with_context(|| format!("failed to read {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?
+            .with_context(|| format!("missing {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
+        let props = parse_patch_properties(&props_bytes)
+            .with_context(|| format!("corrupted {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
 
-    let raw_version = props
-        .get("version")
-        .with_context(|| format!("missing version in {PATCH_PROPERTIES_MEMBER} of {jar_path:?}"))?;
-    let mc_version = validate_single_filename(raw_version, "version in patch.properties")
-        .with_context(|| format!("invalid {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
+        let raw_version = props.get("version").with_context(|| {
+            format!("missing version in {PATCH_PROPERTIES_MEMBER} of {jar_path:?}")
+        })?;
+        let mc_version = validate_single_filename(raw_version, "version in patch.properties")
+            .with_context(|| format!("invalid {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
 
-    let raw_patched_hash = props.get("patchedHash").with_context(|| {
-        format!("missing patchedHash in {PATCH_PROPERTIES_MEMBER} of {jar_path:?}")
-    })?;
-    let patched_hash = normalize_sha256(raw_patched_hash, "patchedHash in patch.properties")
-        .with_context(|| format!("invalid {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
+        let raw_patched_hash = props.get("patchedHash").with_context(|| {
+            format!("missing patchedHash in {PATCH_PROPERTIES_MEMBER} of {jar_path:?}")
+        })?;
+        let patched_hash = normalize_sha256(raw_patched_hash, "patchedHash in patch.properties")
+            .with_context(|| format!("invalid {PATCH_PROPERTIES_MEMBER} in {jar_path:?}"))?;
 
-    let patched_jar = launch
-        .directory
-        .join("cache")
-        .join(format!("patched_{mc_version}.jar"));
-    let Some(actual_sha256) = file_sha256_hex(&patched_jar)? else {
-        tracing::debug!(
-            jar = ?jar_path,
-            expected_patched = ?patched_jar,
-            "legacy Paperclip JAR has no expanded patched JAR for brand verification"
-        );
-        return Ok(None);
-    };
-    if actual_sha256 != patched_hash {
-        tracing::debug!(
-            path = ?patched_jar,
-            expected = %patched_hash,
-            actual = %actual_sha256,
-            "ignoring legacy patched JAR with mismatched SHA-256"
-        );
-        return Ok(None);
-    }
+        let patched_jar = launch
+            .directory
+            .join("cache")
+            .join(format!("patched_{mc_version}.jar"));
+        let Some(actual_sha256) = file_sha256_hex(&patched_jar)? else {
+            tracing::debug!(
+                jar = ?jar_path,
+                expected_patched = ?patched_jar,
+                "legacy Paperclip JAR has no expanded patched JAR for brand verification"
+            );
+            return Ok(None);
+        };
+        if actual_sha256 != patched_hash {
+            tracing::debug!(
+                path = ?patched_jar,
+                expected = %patched_hash,
+                actual = %actual_sha256,
+                "ignoring legacy patched JAR with mismatched SHA-256"
+            );
+            return Ok(None);
+        }
 
-    let manifest = jar::manifest(&patched_jar).with_context(|| {
-        format!("failed to read manifest of verified legacy patched JAR {patched_jar:?}")
-    })?;
-    let title = manifest
-        .get("implementation-title")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty());
-    let impl_version = manifest
-        .get("implementation-version")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty());
+        let manifest = jar::manifest(&patched_jar).with_context(|| {
+            format!("failed to read manifest of verified legacy patched JAR {patched_jar:?}")
+        })?;
+        let title = manifest
+            .get("implementation-title")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty());
+        let impl_version = manifest
+            .get("implementation-version")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
 
-    let Some(brand) = detect_legacy_brand(title, impl_version)
-        .with_context(|| format!("conflicting brand metadata in {patched_jar:?}"))?
+        let Some(brand) = detect_legacy_brand(title, impl_version.as_deref())
+            .with_context(|| format!("conflicting brand metadata in {patched_jar:?}"))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            mc_version.to_owned(),
+            patched_hash,
+            brand,
+            impl_version,
+        )))
+    })()
+    .map_err(|source| PaperclipHostError::Archive { source })?
     else {
         return Ok(None);
     };
@@ -217,9 +242,7 @@ fn identify_legacy(
         return Ok(None);
     }
 
-    let version = impl_version
-        .map(str::to_owned)
-        .unwrap_or_else(|| sha256_fingerprint(&patched_hash));
+    let version = impl_version.unwrap_or_else(|| sha256_fingerprint(&patched_hash));
     tracing::debug!(
         loader = %brand.name(),
         minecraft_version = %mc_version,
@@ -227,7 +250,7 @@ fn identify_legacy(
         "identified legacy Paperclip server from verified patched JAR"
     );
     Ok(Some(ServerLoaderIdentity {
-        minecraft_version: mc_version.to_owned(),
+        minecraft_version: mc_version,
         version,
     }))
 }
@@ -273,7 +296,6 @@ fn brand_from_title(title: &str) -> Option<LoaderKind> {
     match title.to_ascii_lowercase().as_str() {
         "paper" | "paperspigot" => Some(LoaderKind::Paper),
         "purpur" => Some(LoaderKind::Purpur),
-        "folia" => Some(LoaderKind::Folia),
         _ => None,
     }
 }
@@ -284,8 +306,6 @@ fn brand_from_impl_version(version: &str) -> Option<LoaderKind> {
         Some(LoaderKind::Paper)
     } else if lower.starts_with("git-purpur-") || lower.starts_with("purpur-") {
         Some(LoaderKind::Purpur)
-    } else if lower.starts_with("git-folia-") || lower.starts_with("folia-") {
-        Some(LoaderKind::Folia)
     } else {
         None
     }

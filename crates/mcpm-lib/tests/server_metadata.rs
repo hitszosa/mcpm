@@ -78,11 +78,25 @@ fn legacy_v4_known_loader_upgrades_losslessly_and_unsupported_loader_normalizes_
         .unwrap(),
     )
     .unwrap();
+    let error = MinecraftServer::inspect(known_root.path()).unwrap_err();
+    assert!(matches!(
+        error,
+        MinecraftServerError::UpgradeRequired { version: 4, .. }
+    ));
+    let error = MinecraftServer::load(known_root.path()).unwrap_err();
+    assert!(matches!(
+        error,
+        MinecraftServerError::UpgradeRequired { version: 4, .. }
+    ));
     let preview = upgrade::prepare(known_root.path()).unwrap();
     assert_eq!(preview.from_version, 4);
     assert_eq!(preview.to_version, SERVER_METADATA_VERSION);
-    let upgraded =
-        upgrade::apply(known_root.path(), &preview.revision, UpgradeDecision::Preserve).unwrap();
+    let upgraded = upgrade::apply(
+        known_root.path(),
+        &preview.revision,
+        UpgradeDecision::Preserve,
+    )
+    .unwrap();
     assert_eq!(
         upgraded.metadata().loader,
         ServerLoader::Known {
@@ -129,10 +143,14 @@ fn malformed_or_unsupported_v5_documents_are_rejected() {
         json!({"version":6,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}}),
         json!({"version":5,"minecraft_version":"1.21.1","loader":null}),
         json!({"version":5,"minecraft_version":"1.21.1"}),
+        json!({"version":5,"minecraft_version":" 1.21.1 ","loader":{"type":"vanilla"}}),
         json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla","version":"1"}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla","version":null}}),
         json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"unrecognized","version":"1"}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"unrecognized","version":null}}),
         json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"forge"}}),
         json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"forge","version":" "}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"forge","version":" 1.0 "}}),
         json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"external-loader","version":"2.1"}}),
         json!({"version":4,"minecraft_version":"1.21.1","loader":null}),
         json!({"version":3,"minecraft_version":"1.21.1"}),
@@ -141,5 +159,36 @@ fn malformed_or_unsupported_v5_documents_are_rejected() {
             serde_json::from_value::<MinecraftServerMetadata>(value.clone()).is_err(),
             "{value}"
         );
+    }
+}
+
+#[test]
+fn plugin_core_servers_never_create_mods_directory_on_create_or_load() {
+    for kind in [
+        LoaderKind::Paper,
+        LoaderKind::Purpur,
+        LoaderKind::Folia,
+        LoaderKind::Leaves,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let metadata = MinecraftServerMetadata {
+            version: SERVER_METADATA_VERSION,
+            minecraft_version: "1.21.4".into(),
+            loader: ServerLoader::Known {
+                kind,
+                version: "212".into(),
+            },
+        };
+        let created = MinecraftServer::create(root.path(), metadata).unwrap();
+        assert!(created.mods().is_none());
+        assert!(created.mod_loader().is_none());
+        assert!(created.plugin_loader().is_some());
+        assert!(!root.path().join("mods").exists());
+
+        let loaded = MinecraftServer::load(root.path()).unwrap();
+        assert!(loaded.mods().is_none());
+        assert!(loaded.mod_loader().is_none());
+        assert!(loaded.plugin_loader().is_some());
+        assert!(!root.path().join("mods").exists());
     }
 }

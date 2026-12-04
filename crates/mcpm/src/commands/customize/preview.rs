@@ -279,7 +279,7 @@ fn style(theme: &Theme, role: Role, tui: bool, light: bool, enabled: bool) -> St
 
 pub(super) fn interface_style(role: Role, enabled: bool) -> Style {
     style(
-        crate::theme::get(),
+        &crate::theme::get(),
         role,
         true,
         crate::terminal::light_background().unwrap_or(false),

@@ -8,11 +8,11 @@ goes with it. Shared execution and failure semantics are in [README](README.md).
 | `server.info` | Host | `InfoInput { path, full_command, allow_legacy }` | `ServerInfo` |
 | `server.metadata.upgrade.prepare` | Host | `PrepareUpgradeInput { path }` | `UpgradePreview` |
 | `server.metadata.upgrade.apply` | Host | `ApplyUpgradeInput { path, expected_revision, decision }` | `ServerInfo` |
-| `server.init.recognize` | Host | `Recognize { path, start_script, minecraft_version, loader, loader_version }` | `StreamingOutput<RecognizeEvent>` |
+| `server.init.recognize` | Host | `Recognize { path, start_script, ignore_unknown_vars }` | `StreamingOutput<RecognizeEvent>` |
 | `server.init` | Host | `Initialize { path, metadata, force, no_git, git, local }` | `StreamingOutput<InitEvent>` |
 | `server.init.prepare_remote` | Host | `PrepareRemoteInput { path, no_git, git }` | `Initialized` |
 
-`Recognize` filter fields may be null; `Initialize.local` may be null. `PrepareRemoteInput.git`
+`Recognize.start_script` and `Initialize.local` may be null. `Recognize.ignore_unknown_vars`, `PrepareRemoteInput.git`,
 and `no_git` are booleans.
 
 ## `server.info`
@@ -40,7 +40,6 @@ Reads the startup script and identity evidence statically, without executing scr
 installers. A damaged existing registration does not prevent recognition; recognition itself
 writes no files, creates no Git repository, and publishes no configuration.
 
-Version and Loader options filter recognized candidates; they do not fabricate missing fields.
 Each candidate contains metadata, source line, main class, and a configuration draft.
 
 The stream emits stage events and finally the candidate list. The frontend selects a candidate
