@@ -177,8 +177,11 @@ mod tests {
     #[tokio::test]
     async fn server_selections_hash_opaque_files_once_and_preserve_mixed_failures() {
         use super::super::loading::selection::{Query, QueryKind, Selection};
-        use mcpm_lib::local::mc::server::{
-            MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerModLoader,
+        use mcpm_lib::local::{
+            loader::LoaderKind,
+            mc::server::{
+                MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader,
+            },
         };
 
         let root = tempfile::tempdir().unwrap();
@@ -187,10 +190,10 @@ mod tests {
             MinecraftServerMetadata {
                 version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
-                loader: mcpm_lib::local::mc::server::ServerLoader::Modded(ServerModLoader {
-                    loader_type: "fabric".into(),
+                loader: ServerLoader::Known {
+                    kind: LoaderKind::Fabric,
                     version: "0.16.0".into(),
-                }),
+                },
             },
         )
         .unwrap();
@@ -265,7 +268,10 @@ mod tests {
             target: DigestTarget::Paths {
                 paths: paths.clone(),
             },
-            requirements: SummaryRequirements { murmur2: true },
+            requirements: SummaryRequirements {
+                murmur2: true,
+                ..Default::default()
+            },
             parallelism: Some(2),
         })
         .await
@@ -319,7 +325,10 @@ mod tests {
             target: DigestTarget::Paths {
                 paths: vec![plain, spaced, empty, root.path().to_owned()],
             },
-            requirements: SummaryRequirements { murmur2: true },
+            requirements: SummaryRequirements {
+                murmur2: true,
+                ..Default::default()
+            },
             parallelism: Some(1),
         })
         .await

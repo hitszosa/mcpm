@@ -47,6 +47,10 @@ impl Sources {
             .map(|source| source.cache_id.0.clone())
             .collect();
         let requirements = SummaryRequirements {
+            sha256: sources
+                .iter()
+                .filter_map(|source| source.description.as_ref().ok())
+                .any(|source| source.requirements.sha256),
             murmur2: sources
                 .iter()
                 .filter_map(|source| source.description.as_ref().ok())

@@ -73,6 +73,7 @@ pub(super) fn field_value(file: &ProjectFile, field: usize) -> (&'static str, St
                     use mcpm_lib::source::FileHash;
                     match hash {
                         FileHash::Sha1(value) => format!("SHA1 {value}"),
+                        FileHash::Sha256(value) => format!("SHA256 {value}"),
                         FileHash::Sha512(value) => format!("SHA512 {value}"),
                         FileHash::Md5(value) => format!("MD5 {value}"),
                     }
