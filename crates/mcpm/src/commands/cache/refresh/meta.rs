@@ -1,14 +1,56 @@
 //! Loader metadata refresh over cached bytes, with rendering delegated to display.
 
 use super::Presentation;
-use crate::commands::supports::mods::loaders::LoaderArgs;
+use crate::{commands::supports::mods::loaders::LoaderArgs, help::Help};
 use anyhow::Result;
 use clap::Args;
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Selection & Loaders",
+        &rich!(
+            "
+            - Place `HASH` arguments before `meta`, pipe one BLAKE3 per nonblank stdin line, or pass `--all` (bounded `--parallelism`, default [10](primary)).
+            - `--loader` and `--loaders` accept comma-separated values and may be repeated or combined (default: [forge](primary), [fabric](primary), [neoforge](primary)).
+            - Existing recognition and non-recognition results are reused unless `--force` is set; selected loader results are committed together after identification succeeds.
+            "
+        ),
+    );
+    help.section(
+        "Output",
+        &rich!(
+            "
+            - Console defaults to short output for more than 3 entries; use `--short` or `--details` to override (`--headers` has no effect).
+            - Errors are written to stderr with their cause chain.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} cache refresh HASH1 HASH2 meta --loaders fabric,forge`
+            - `{tools} cache refresh --all meta --details`
+            - `printf '%s\\n' HASH1 HASH2 | {tools} cache refresh meta`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default) and [Raw](primary) (`--raw` or redirected stdout; silent on success, exit code 0).
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = format!("Modes: Console and Raw (--raw or redirected stdout; silent on success, exit code 0).\n\nPlace HASH arguments before meta, pipe one HASH per nonblank stdin line, or use --all for the complete cache inventory. --all conflicts with HASH arguments and nonblank stdin. With --all, --parallelism COUNT limits concurrent entries (default 10; positive integers only). Use 1 for sequential work. Explicit HASH inputs stay sequential. Results retain BLAKE3 order. --loader and --loaders accept comma-separated values and may be repeated or combined. Defaults to forge,fabric,neoforge. Current recognition and non-recognition results are reused unless --force is set. Selected Loader results are committed together after identification succeeds.\nConsole defaults to short output for more than three selected entries. --short shows only BLAKE3 and success/failed; --details shows BLAKE3, Status and File followed by Loader details. These flags conflict. --headers has no effect. Errors are reported to stderr with their cause chain.\n\nExamples:\n  {tools} cache refresh HASH1 HASH2 meta --loaders fabric,forge\n  {tools} cache refresh --all meta --details\n  printf '%s\\n' HASH1 HASH2 | {tools} cache refresh meta", tools = crate::program::roots().tools)
-)]
+#[command(after_help = after_help())]
 pub(super) struct MetaArgs {
     #[command(flatten)]
     loaders: LoaderArgs,

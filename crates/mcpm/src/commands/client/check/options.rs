@@ -2,6 +2,9 @@
 
 use clap::{Args, ValueEnum};
 use mcpm_lib::local::mc::client::{CheckOptionValue, CheckOptions};
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Mode {
@@ -21,27 +24,63 @@ impl From<Mode> for CheckOptionValue {
 }
 
 #[derive(Args, Debug)]
+#[command(next_help_heading = "Verification options")]
 pub(super) struct OptionArgs {
-    /// Verify every category using size and SHA-1; conflicts with individual policies.
-    #[arg(long, conflicts_with_all = ["shallow", "libraries", "assets", "asset_index", "version_jar", "logging"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["shallow", "libraries", "assets", "asset_index", "version_jar", "logging"],
+        help = help::inline(&rich!(
+            "Verify every category using size and SHA-1; conflicts with individual policies"
+        ))
+    )]
     strict: bool,
-    /// Verify every category using size only; conflicts with individual policies.
-    #[arg(long, conflicts_with_all = ["libraries", "assets", "asset_index", "version_jar", "logging"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["libraries", "assets", "asset_index", "version_jar", "logging"],
+        help = help::inline(&rich!(
+            "Verify every category using size only; conflicts with individual policies"
+        ))
+    )]
     shallow: bool,
-    /// Library/native verification: size, size then SHA-1, or skip.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Library/native policy: `size`, `hash` (size then SHA-1), or `skip` (default: [hash](primary))"
+        ))
+    )]
     libraries: Option<Mode>,
-    /// Asset object verification: size, size then SHA-1, or skip.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Asset object policy: `size`, `hash` (size then SHA-1), or `skip` (default: [size](primary))"
+        ))
+    )]
     assets: Option<Mode>,
-    /// Asset index verification; skipped indexes are still read when assets need them.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Asset index policy (default: [hash](primary)); skipped indexes are still read when assets need them"
+        ))
+    )]
     asset_index: Option<Mode>,
-    /// Client JAR verification, respecting jar aliases and inherited base versions.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Client JAR policy (default: [hash](primary)), respecting `jar` aliases and inherited base versions"
+        ))
+    )]
     version_jar: Option<Mode>,
-    /// Verify the declared client logging configuration: size, hash, or skip.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Declared client logging config policy (default: [hash](primary))"
+        ))
+    )]
     logging: Option<Mode>,
 }
 

@@ -8,9 +8,13 @@ use mcpm_backend::operations::mods::source::{
     Configuration, Description, server::Context as ServerContext,
 };
 use mcpm_lib::source::{SearchQuery, SearchSort};
+use mcpm_rich::rich;
 
 use super::SourcesArgs;
-use crate::terminal;
+use crate::{
+    help::{self, Help},
+    terminal,
+};
 
 mod columns;
 mod expression;
@@ -19,35 +23,57 @@ mod tui;
 mod versions;
 
 #[derive(Args)]
-#[command(after_help = format!("{}\n\n{}", expression::HELP, ui_help()))]
+#[command(after_help = after_help())]
 pub(in crate::commands) struct SearchArgs {
-    /// Keywords followed by optional @version/@loader filters; quote the expression.
-    #[arg(value_name = "QUERY")]
+    #[arg(
+        value_name = "QUERY",
+        help = help::inline(&rich!(
+            "Keywords followed by optional `@version`/`@loader` filters; quote the expression"
+        ))
+    )]
     query: Option<String>,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
     /// Filter projects by Minecraft version.
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, help_heading = "Query options")]
     game_version: Option<String>,
-    /// Loader identifier, e.g. forge, neoforge, fabric, or quilt.
-    #[arg(short = 'l', long)]
+    #[arg(
+        short = 'l',
+        long,
+        help_heading = "Query options",
+        help = help::inline(&rich!(
+            "Loader identifier, e.g. `forge`, `neoforge`, `fabric`, or `quilt`"
+        ))
+    )]
     loader: Option<String>,
-    /// Sort order; "default" uses the selected source's own default ordering.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help_heading = "Query options",
+        help = help::inline(&rich!(
+            "Sort order (default: [downloads](primary) from `sources.toml`); `default` uses each source's own ordering"
+        ))
+    )]
     sort: Option<Sort>,
     /// Number of projects to skip.
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 0, help_heading = "Query options")]
     offset: u64,
-    /// Results per page (CurseForge: 1..=50, Modrinth: 1..=100).
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100))]
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(u32).range(1..=100),
+        help_heading = "Query options",
+        help = help::inline(&rich!(
+            "Results per page (default: [20](primary) from `sources.toml`; CurseForge: `1..=50`, Modrinth: `1..=100`)"
+        ))
+    )]
     limit: Option<u32>,
     /// Disable the interactive TUI and print a project list.
-    #[arg(short = 'N', long)]
+    #[arg(short = 'N', long, help_heading = "Mode options")]
     no_ui: bool,
     /// Include one header row in Raw TSV output; ignored by Console and TUI.
-    #[arg(short = 'H', long)]
+    #[arg(short = 'H', long, help_heading = "Output options")]
     headers: bool,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Output options")]
     columns: columns::ColumnArgs,
 }
 
@@ -267,33 +293,55 @@ impl From<Sort> for SearchSort {
     }
 }
 
-fn ui_help() -> String {
-    format!(
-        r#"Modes: TUI (default in terminals), Console (--no-ui), Raw (--raw or redirected stdout); Remote supported through --ssh.
-
-Quote the whole expression as one shell argument. Omit QUERY to browse.
-Without --source/--sources, configured default sources are queried independently without merging results.
-Use -g/--game-version and -l/--loader for default compatibility filters, and -H/--headers for a Raw TSV header row.
-Source requests, version catalogs and file browsing use the selected execution host.
-
-TUI: / edits the top search field; Enter submits, Esc discards edits.
-Value suggestions: Up/Down selects, Enter/Tab inserts, Esc closes; Enter again searches.
-Loader suggestions: Forge, NeoForge, Fabric. Versions load independently for each source tab.
-Version catalogs are cached per source for this session; Ctrl-R retries failed loads.
-[/] or 1-9 switches source tabs (each keeps independent pagination). Tab switches Search / Results / Details. Enter on a result opens files on that source.
-Syntax errors show a column and keep previous results.
-Details: Up/Down selects a field, c copies its full value, Enter expands/collapses.
-
-Examples:
-  {tools} mods source search create
-  {tools} mods source search 'create @version 1.20.1 @loader fabric'
-  {tools} mods source search 'create @loader (forge | neoforge)' --source curseforge
-  {tools} mods source search '@version * @loader *' --sources modrinth,curseforge
-  {tools} mods source search create --source 'curseforge@KEY'
-  {tools} mods source search create -g 1.20.1 -l fabric
-  {tools} mods source search --sort default
-  {tools} mods source search create -N -C IONP
-  {tools} --raw mods source search create -H --limit 10"#,
-        tools = crate::program::roots().tools
-    )
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section("Search Expression", &expression::help_rich());
+    help.section(
+        "Query Behavior",
+        &rich!(
+            "
+            - Without `--source`/`--sources`, configured default sources are queried independently without merging results.
+            - Source requests, version catalogs, and file browsing run on the selected host (supports `--ssh`).
+            "
+        ),
+    );
+    help.section(
+        "TUI Controls",
+        &rich!(
+            "
+            - `/` edits the search field; `Enter` submits, `Esc` discards edits. Syntax errors highlight the column and keep previous results.
+            - Value suggestions: `Up`/`Down` selects, `Enter`/`Tab` inserts, `Esc` closes; `Enter` again searches. Loader suggestions cover Forge, NeoForge, and Fabric; version catalogs load per source tab and stay cached while the TUI is open (`Ctrl-R` retries failed loads).
+            - `[[`/`]]` or `1`-`9` switches source tabs (each keeps independent pagination); `Tab` switches Search, Results, and Details; `Enter` on a result opens files on that source.
+            - Details pane: `Up`/`Down` selects a field, `c` copies its full value, `Enter` expands or collapses.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} mods source search create`
+            - `{tools} mods source search 'create @version 1.20.1 @loader fabric'`
+            - `{tools} mods source search 'create @loader (forge | neoforge)'`
+            - `{tools} mods source search '@version * @loader *'`
+            - `{tools} mods source search create --sources modrinth,curseforge`
+            - `{tools} mods source search create --source 'curseforge@KEY'`
+            - `{tools} mods source search create -g 1.20.1 -l fabric --sort default`
+            - `{tools} mods source search create -N -C IONP`
+            - `{tools} --raw mods source search create -H --limit 10`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [TUI](primary) (terminal default): interactive multi-source search and file browser.
+            - [Console](primary) (`--no-ui` or explicit `-C`/`--columns`): formatted project list.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows (`-H`/`--headers` adds a header row).
+            "
+        ),
+    );
+    help.finish()
 }

@@ -4,9 +4,11 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
+use mcpm_rich::rich;
 
 use crate::display::style::{OutputStyle, text};
 use crate::{
+    help::{self, Help},
     terminal,
     theme::config::{self, Config},
 };
@@ -15,18 +17,66 @@ mod preview;
 mod settings;
 mod tui;
 
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Configuration",
+        &rich!(
+            "
+            - Stored in `~/.mcpm/frontend/theme`; missing values fall back to bundled defaults.
+            - `NO_COLOR` disables terminal styling without preventing configuration changes.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} customize`
+            - `{tools} customize scheme create ocean --name Ocean`
+            - `{tools} customize scheme use ocean`
+            - `{tools} customize scheme rename ocean 'Ocean Blue'`
+            - `{tools} customize scheme delete ocean`
+            - `{tools} customize set 'TUI Dark Primary Color' Cyan`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [TUI](primary) (terminal default when no subcommand is given): preview, select, create, rename, and delete color schemes.
+            - [Console](primary) (`--no-ui` or any subcommand): run `list`, `scheme`, `get`, or `set` non-interactively.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated names and values.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
-#[command(
-    after_help = format!("Modes:\n  TUI (default): select a Color Scheme, preview, create and manage schemes.\n  Console (--no-ui): scheme list/use/create/rename/delete, list, get, set.\n  Raw (--raw or redirected stdout): tab-separated names and values.\n\nExamples:\n  {tools} customize scheme create ocean --name Ocean\n  {tools} customize scheme use ocean\n  {tools} customize scheme rename ocean 'Ocean Blue'\n  {tools} customize scheme delete ocean\n  {tools} customize scheme use ocean\n  {tools} customize set 'TUI Dark Primary Color' Cyan\n\nConfiguration: ~/.mcpm/frontend/theme; missing values use bundled defaults.\nNO_COLOR disables styling without preventing configuration changes.", tools = crate::program::roots().tools)
-)]
+#[command(after_help = after_help())]
 pub(crate) struct CustomizeArgs {
-    /// Use command-based configuration instead of the interactive editor.
-    #[arg(short = 'N', long)]
+    #[arg(
+        short = 'N',
+        long,
+        help = help::inline(&rich!(
+            "List effective settings instead of opening the interactive editor"
+        ))
+    )]
     no_ui: bool,
     #[command(subcommand)]
     command: Option<CustomizeCommand>,
-    /// Color Theme to manage.
-    #[arg(long, global = true, value_enum, default_value = "console-dark")]
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value = "console-dark",
+        help = help::inline(&rich!(
+            "Color theme slot managed by `scheme` subcommands"
+        ))
+    )]
     theme: Category,
 }
 
@@ -38,9 +88,17 @@ enum CustomizeCommand {
     #[command(subcommand)]
     Scheme(SchemeCommand),
     /// Read one effective setting (Console, Raw).
-    Get { key: String },
+    Get {
+        /// Setting key or display label (case-insensitive).
+        key: String,
+    },
     /// Validate and persist one setting (Console, Raw).
-    Set { key: String, value: String },
+    Set {
+        /// Setting key or display label (case-insensitive).
+        key: String,
+        /// New value to validate and save.
+        value: String,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
@@ -63,22 +121,31 @@ impl Category {
 
 #[derive(Subcommand, Debug)]
 enum SchemeCommand {
+    /// List available color schemes for the selected --theme slot.
     List,
+    /// Select the active color scheme for the selected --theme slot.
     Use {
+        /// Color scheme identifier.
         id: String,
     },
+    /// Create a new custom color scheme cloned from the selected --theme slot.
     Create {
-        /// Immutable identifier for the new theme.
+        /// Immutable identifier for the new scheme.
         id: String,
         /// Display name; defaults to the ID.
         #[arg(long)]
         name: Option<String>,
     },
+    /// Rename a custom color scheme.
     Rename {
+        /// Color scheme identifier.
         id: String,
+        /// New display name.
         name: String,
     },
+    /// Delete a custom color scheme.
     Delete {
+        /// Color scheme identifier.
         id: String,
     },
 }

@@ -10,24 +10,78 @@ use std::{
 use anyhow::{Result, ensure};
 use clap::Args;
 use mcpm_backend::operations::mods::source::identify::{Event, Identify, Input, Target};
+use mcpm_rich::rich;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::SourcesArgs;
-use crate::commands::execution::Runtime;
+use crate::{
+    commands::execution::Runtime,
+    help::{self, Help},
+};
 
 mod columns;
 mod model;
 mod output;
 pub(in crate::commands) use model::Location;
 
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Input & Sources",
+        &rich!(
+            "
+            - Paths are literal file paths on the selected host (supports `--ssh`); file reads, cache lookups, and source requests run there. Redirected stdin appends one path per line.
+            - Without `--source`/`--sources`, configured default sources are queried concurrently and printed in source order.
+            - Unmatched files are reported as `unmatched`; preparation or source failures exit non-zero while preserving available matches.
+            "
+        ),
+    );
+    help.section(
+        "Cache Reuse",
+        &rich!(
+            "
+            - The default cache is read-only: hits skip source requests, and misses never write.
+            - `-f`/`--force` bypasses cached hits and queries selected sources directly; `--no-cache` disables cache lookup; `--cache-dir` selects an initialized cache on the file host.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} mods source identify ./mods/create.jar`
+            - `{tools} mods source identify --sources modrinth,curseforge a.jar b.jar`
+            - `{tools} mods source identify --source 'curseforge@KEY' -f create.jar`
+            - `printf '%s\\n' ./mods/a.jar ./mods/b.jar | {tools} mods source identify`
+
+            `{tools} --raw mods source identify -H ./mods/create.jar --columns path,source,project,id,status,query_status,cache_coverage,origin`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): grouped fields; `-C`/`--columns`/`--column` filter fields.
+            - [Raw](primary) (TSV; `--raw` or redirected stdout): `-H`/`--headers` adds a header row; optional columns `query_status`, `cache_coverage`, and `origin` report lookup details.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
-#[command(
-    after_help = format!("Modes: Console (field groups) and Raw (TSV; --raw or redirected stdout); Remote supported through --ssh.\n\nPaths are literal file paths on the selected execution host; file reads, cache reuse and source requests run there. Redirected stdin is appended, one path per line.\nWithout --source/--sources, configured default sources are queried concurrently and printed in source order. --columns, --column and -C select fields; -H/--headers adds a Raw header. Optional Raw columns query_status, cache_coverage and origin describe Host query results.\nThe default cache is read-only: hits skip source requests, misses never write. -f/--force bypasses cached identification hits and queries selected sources directly; --no-cache disables cache lookup; --cache-dir selects an initialized cache on the file host.\nUnmatched files are reported as unmatched; preparation or source failures exit unsuccessfully while preserving available matches.\n\nExamples:\n  {tools} mods source identify ./mods/create.jar\n  {tools} mods source identify --sources modrinth,curseforge ./mods/a.jar ./mods/b.jar\n  {tools} mods source identify --source 'curseforge@KEY' -f ./mods/create.jar\n  printf '%s\\n' ./mods/a.jar ./mods/b.jar | {tools} mods source identify\n  {tools} --raw mods source identify -H ./mods/create.jar --columns path,source,project,id,status,query_status,cache_coverage,origin", tools = crate::program::roots().tools)
-)]
+#[command(after_help = after_help())]
 pub(in crate::commands) struct IdentifyArgs {
-    /// Files to identify (remote paths with --ssh) by their contents, not their names.
-    #[arg(value_name = "PATH", num_args = 0..)]
+    #[arg(
+        value_name = "PATH",
+        num_args = 0..,
+        help = help::inline(&rich!(
+            "Files to identify (remote paths with `--ssh`) by their contents, not their names"
+        ))
+    )]
     paths: Vec<PathBuf>,
     #[command(flatten)]
     options: IdentifyOptions,
@@ -44,18 +98,25 @@ pub(in crate::commands) struct IdentifyArgs {
 /// Source and presentation options, independent of local path selection.
 #[derive(Args)]
 pub(in crate::commands) struct IdentifyOptions {
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
     /// Bypass read-only identification cache hits and query selected sources directly.
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, help_heading = "Query options")]
     force: bool,
-    /// Maximum simultaneous file lookups; results retain input order.
-    #[arg(short = 'p', long, value_name = "COUNT")]
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "COUNT",
+        help_heading = "Query options",
+        help = help::inline(&rich!(
+            "Maximum simultaneous file lookups (default: [10](primary)); results retain input order"
+        ))
+    )]
     parallelism: Option<NonZeroUsize>,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Output options")]
     columns: columns::ColumnArgs,
     /// Include one header row in Raw TSV output; ignored by Console.
-    #[arg(short = 'H', long)]
+    #[arg(short = 'H', long, help_heading = "Output options")]
     headers: bool,
     #[command(flatten)]
     pub cache: QueryArgs,

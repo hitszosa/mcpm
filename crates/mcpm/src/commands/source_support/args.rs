@@ -6,6 +6,9 @@ use mcpm_backend::operations::mods::source::{
     Configuration, Description, ensure_selected_source, validate_unique_sources,
 };
 use mcpm_lib::source::ReleaseType;
+use mcpm_rich::rich;
+
+use crate::help;
 
 /// Shared release-channel CLI option for remote file listing and downloads.
 #[derive(Clone, Copy, ValueEnum, Debug)]
@@ -27,11 +30,23 @@ impl From<Channel> for ReleaseType {
 
 #[derive(Args)]
 pub(in crate::commands) struct SourcesArgs {
-    /// Comma-separated source list; explicit selections replace the default pair.
-    #[arg(long, value_name = "SOURCES", value_delimiter = ',')]
+    #[arg(
+        long,
+        value_name = "SOURCES",
+        value_delimiter = ',',
+        help = help::inline(&rich!(
+            "Comma-separated source list (default: [modrinth](primary), [curseforge](primary) from `sources.toml`); replaces the default pair"
+        ))
+    )]
     sources: Option<Vec<Configuration>>,
-    /// Select a source; repeat or combine with --sources. Accepts curseforge@KEY.
-    #[arg(long, value_name = "SOURCE", value_delimiter = ',')]
+    #[arg(
+        long,
+        value_name = "SOURCE",
+        value_delimiter = ',',
+        help = help::inline(&rich!(
+            "Select a source; repeat or combine with `--sources`. Accepts `curseforge@KEY`"
+        ))
+    )]
     source: Vec<Configuration>,
 }
 

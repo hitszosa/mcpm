@@ -5,22 +5,61 @@ use std::io::Write;
 use anyhow::Result;
 use clap::Args;
 use mcpm_backend::operations::cache::{Info, InfoInput, List, Selection};
+use mcpm_rich::rich;
 
 use super::columns::{self, Columns};
 use crate::{
     display::cache::{self, Column},
+    help::{self, Help},
     terminal,
 };
 
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Output",
+        &rich!(
+            "
+            - Shows only `blake3` by default; pass `--details` for all columns, or `-C` / `--column` / `--columns` to pick specific columns (explicit column selection takes precedence over `--details`).
+            - The `metadatas` column shows full metadata details in Console and metadata names only in Raw.
+            - In Console mode, prompts `Y/n` (default [Yes](primary)) before listing more than 80 entries (configurable in `frontend/cli.toml`).
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} cache list`
+            - `{tools} cache list --details`
+            - `{tools} --raw cache --headers list -C BSM`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): prints each selected field on its own line.
+            - [Raw](primary) (TSV; `--raw` or redirected stdout): `--headers` adds a header row.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (TSV; --raw or redirected stdout).\n\nDefault output contains only BLAKE3. --details selects all columns unless columns are explicitly selected. Metadatas lists named metadata; Console includes their complete details. Raw lists metadata names only. Console asks Y/n before listing more than 80 entries (Enter means Yes). --headers adds a Raw header; Console prints each selected field on its own line with the label immediately before its value."
-)]
+#[command(after_help = after_help())]
 pub(super) struct ListArgs {
     #[command(flatten)]
     columns: Columns,
-    /// Select all columns by default; explicit column selection takes precedence.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Select all columns by default; explicit column selection takes precedence"
+        ))
+    )]
     details: bool,
 }
 

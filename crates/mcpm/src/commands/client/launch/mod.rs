@@ -8,17 +8,76 @@ use std::{collections::HashSet, io, path::PathBuf};
 use anyhow::{Context, Result};
 use clap::Args;
 use mcpm_lib::local::mc::client::{MinecraftDirectory, launch::LaunchProcess};
+use mcpm_rich::rich;
 use thiserror::Error;
 
 use super::{input, output as client_output, platform, selector};
+use crate::help::{self, Help};
+
+fn after_help() -> clap::builder::StyledStr {
+    let client = &crate::program::roots().client;
+    let mut help = Help::new();
+    help.section(
+        "Selection & Execution",
+        &rich!(
+            "
+            - Pass one or more `VERSION` IDs, or omit them in an interactive terminal to choose one with `Up`/`Down`, `Home`/`End`, `Enter`, or `Esc`/`Ctrl-C`.
+            - Multiple selected versions are started in order before waiting for each process to exit; duplicate IDs are launched once.
+            - Defaults for `--java`, `--java-version-check`, `--username`, and `--verify` come from `frontend/client.toml`.
+            "
+        ),
+    );
+    help.section(
+        "Directories & Verification",
+        &rich!(
+            "
+            - By default, each version uses its own version directory as its game directory; pass `--shared-game-directory` to share the Minecraft root instead.
+            - Relative paths for `--libraries-directory`, `--assets-directory`, `--client-jar`, and `--natives-directory` resolve against the Minecraft root.
+            - Pre-launch `--verify` checks standard cache and JAR locations; [it cannot be combined with custom](warning) `--libraries-directory`, `--assets-directory`, or `--client-jar`.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{client} launch`
+            - `{client} launch 1.21.1 --username Steve --max-memory 4096`
+            - `{client} launch 1.21.1 --verify default --java /path/to/java`
+            - `{client} launch 1.21.1 --quick-play-multiplayer play.example.com`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): interactive selector when no version is given, formatted status lines on stdout.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated status lines without prompts; specify `VERSION`.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
+#[command(after_help = after_help())]
 pub(super) struct LaunchArgs {
-    /// Version directory IDs; omit to select one with Up/Down and Enter.
-    #[arg(value_name = "VERSION")]
+    #[arg(
+        value_name = "VERSION",
+        help = help::inline(&rich!(
+            "Version directory IDs; omit to select one interactively"
+        ))
+    )]
     versions: Vec<String>,
-    /// Minecraft root; defaults to the last .minecraft in pwd or pwd itself.
-    #[arg(short = 'd', long, value_name = "PATH")]
+    #[arg(
+        short = 'd',
+        long,
+        value_name = "PATH",
+        help = help::inline(&rich!(
+            "Minecraft root; defaults to the nearest `.minecraft` ancestor, or the current directory"
+        ))
+    )]
     directory: Option<PathBuf>,
     #[command(flatten)]
     options: options::OptionArgs,

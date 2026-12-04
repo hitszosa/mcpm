@@ -15,8 +15,37 @@ use mcpm_rich::rich;
 use crate::{
     commands::execution::Runtime,
     display::{rich::line, style::OutputStyle},
+    help::Help,
     ssh::SshArgs,
 };
+
+fn server_after_help() -> clap::builder::StyledStr {
+    let server = &crate::program::roots().server;
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Acquires the requested OS file lock on the selected host (local by default, or remote with `--ssh`) and holds it until `Ctrl+C`.
+            - Fails immediately if the lock cannot be acquired or if a `shared` lock file does not already exist.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{server} debug lock server ./my-server --name server --type exclusive`
+            - `{server} debug lock server ./my-server --name running --type shared`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw with `--raw` or redirected stdout."),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
 pub(super) struct LockArgs {
@@ -31,9 +60,7 @@ enum LockCommand {
 }
 
 #[derive(Args, Debug)]
-#[command(
-    after_help = "Acquires the requested OS file lock on the selected host (local by default, or remote with --ssh) and holds it until Ctrl+C is pressed. Fails immediately if the lock cannot be acquired or if a shared lock file does not exist."
-)]
+#[command(after_help = server_after_help())]
 struct ServerLockArgs {
     /// Server directory on the selected host.
     #[arg(value_name = "SERVER")]

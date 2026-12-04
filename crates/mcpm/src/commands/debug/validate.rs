@@ -12,14 +12,45 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use mcpm_exec::error::CombinedError;
 use mcpm_lib::download::{Checksum, ChecksumAlgorithm};
+use mcpm_rich::rich;
 use serde::Deserialize;
 
-use crate::display::style::OutputStyle;
+use crate::{display::style::OutputStyle, help::Help};
 
 const NONSTANDARD: &str =
     "not a standard mcpm installation directory; this may be a debug or modified environment";
 
+fn after_help() -> clap::builder::StyledStr {
+    let server = &crate::program::roots().server;
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Expects a standard release layout (`<installation>/bin/<executable>` with `<installation>/manifest.json`).
+            - Verifies that the running executable is listed in `manifest.json` and that every listed entry is a regular file matching its SHA-256 digest.
+            - `--exact` also fails if `<installation>/bin/` contains any entry not listed in `manifest.json`.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{server} debug validate`
+            - `{server} debug validate --exact`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw with `--raw` or redirected stdout."),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
+#[command(after_help = after_help())]
 pub(super) struct ValidateArgs {
     /// Also reject any bin entry not listed in the release manifest.
     #[arg(long)]
