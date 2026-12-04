@@ -50,7 +50,7 @@ Commands follow the five sections shown by `mcpm --help`:
 | Command | Purpose | Documentation |
 | --- | --- | --- |
 | `stash` | Save, verify, inspect, and switch complete `mods/` snapshots (`create` / `switch` / `status` / `list` / `info` / `rename` / `delete` / `verify`). | [Stash](stash.md) |
-| `mods` | Inspect, cache, verify dependencies, and query/download/identify mods from remote sources using server metadata. | [Server mod sources](mods-source.md), [Server mods (legacy)](../legacy/server/mods.md) |
+| `mods` | Inspect, cache, verify dependencies, and query/download/identify mods from remote sources using server metadata. | [Server mods](mods.md), [Server mod sources](mods-source.md) |
 
 ### Other
 

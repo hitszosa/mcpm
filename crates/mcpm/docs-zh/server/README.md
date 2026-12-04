@@ -50,7 +50,7 @@ Server 命令族覆盖 Minecraft 服务端的创建、登记、加载器安装�
 | 命令 | 用途 | 文档 |
 | --- | --- | --- |
 | `stash` | 保存、校验、查看与切换 `mods/` 完整快照（`create` / `switch` / `status` / `list` / `info` / `rename` / `delete` / `verify`）。 | [Stash](stash.md) |
-| `mods` | 结合服务端身份检查、缓存、依赖分析，以及在远程平台搜索、下载与识别 Mod。 | [服务端 Mod 来源](mods-source.md)、[服务端 Mod（旧文档）](../legacy/server/mods.md) |
+| `mods` | 结合服务端身份检查、缓存、依赖分析，以及在远程平台搜索、下载与识别 Mod。 | [服务端 Mod 管理](mods.md)、[服务端 Mod 来源](mods-source.md) |
 
 ### 杂项（Other）
 
