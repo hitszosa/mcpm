@@ -3,6 +3,7 @@
 use std::{collections::HashSet, io::Read};
 
 use anyhow::{Result, ensure};
+use md5::Md5;
 use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha512};
 use url::Url;
@@ -56,6 +57,7 @@ pub struct Checksum {
 impl Checksum {
     pub fn new(algorithm: ChecksumAlgorithm, value: &str) -> Result<Self> {
         let length = match algorithm {
+            ChecksumAlgorithm::Md5 => 32,
             ChecksumAlgorithm::Sha1 => 40,
             ChecksumAlgorithm::Sha256 => 64,
             ChecksumAlgorithm::Sha512 => 128,
@@ -98,6 +100,12 @@ impl Checksum {
 /// Digest algorithms supplied by supported upstream download metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChecksumAlgorithm {
+    /// MD5 digest (32 hexadecimal characters).
+    ///
+    /// Exists solely for official upstream core APIs (such as Purpur v2) that only
+    /// publish MD5 build digests. Must not be enabled for third-party mod or plugin
+    /// upload verification.
+    Md5,
     Sha1,
     Sha256,
     Sha512,
@@ -126,6 +134,7 @@ impl Verifier {
                 .iter()
                 .map(|checksum| {
                     let hasher = match checksum.algorithm {
+                        ChecksumAlgorithm::Md5 => Hasher::Md5(Md5::new()),
                         ChecksumAlgorithm::Sha1 => Hasher::Sha1(Sha1::new()),
                         ChecksumAlgorithm::Sha256 => Hasher::Sha256(Sha256::new()),
                         ChecksumAlgorithm::Sha512 => Hasher::Sha512(Sha512::new()),
@@ -152,6 +161,7 @@ impl Verifier {
         }
         for (_, hasher) in &mut self.digests {
             match hasher {
+                Hasher::Md5(hasher) => hasher.update(bytes),
                 Hasher::Sha1(hasher) => hasher.update(bytes),
                 Hasher::Sha256(hasher) => hasher.update(bytes),
                 Hasher::Sha512(hasher) => hasher.update(bytes),
@@ -172,6 +182,7 @@ impl Verifier {
         }
         for (checksum, hasher) in self.digests {
             let actual = match hasher {
+                Hasher::Md5(hasher) => format!("{:x}", hasher.finalize()),
                 Hasher::Sha1(hasher) => format!("{:x}", hasher.finalize()),
                 Hasher::Sha256(hasher) => format!("{:x}", hasher.finalize()),
                 Hasher::Sha512(hasher) => format!("{:x}", hasher.finalize()),
@@ -190,6 +201,7 @@ impl Verifier {
 }
 
 enum Hasher {
+    Md5(Md5),
     Sha1(Sha1),
     Sha256(Sha256),
     Sha512(Sha512),
@@ -218,4 +230,35 @@ pub struct ChecksumMismatch {
 pub struct SizeMismatch {
     pub expected: u64,
     pub actual: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn md5_checksum_validates_hex_normalizes_and_verifies_stream() {
+        let checksum = Checksum::new(
+            ChecksumAlgorithm::Md5,
+            "900150983CD24FB0D6963F7D28E17F72",
+        )
+        .unwrap();
+        assert_eq!(checksum.value(), "900150983cd24fb0d6963f7d28e17f72");
+        checksum.verify_reader(&mut Cursor::new(b"abc")).unwrap();
+
+        let err = checksum.verify_reader(&mut Cursor::new(b"abd")).unwrap_err();
+        let mismatch = err.downcast_ref::<ChecksumMismatch>().unwrap();
+        assert_eq!(mismatch.algorithm, ChecksumAlgorithm::Md5);
+
+        assert!(Checksum::new(ChecksumAlgorithm::Md5, "90015098").is_err());
+        assert!(
+            Checksum::new(
+                ChecksumAlgorithm::Md5,
+                "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+            )
+            .is_err()
+        );
+    }
 }

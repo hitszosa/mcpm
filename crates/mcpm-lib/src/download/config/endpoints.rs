@@ -22,6 +22,9 @@ const FABRIC_LOADERS_ROOT: &str = "https://meta.fabricmc.net/v2/versions/loader"
 const FABRIC_INSTALLERS: &str = "https://meta.fabricmc.net/v2/versions/installer";
 const AUTHLIB_LATEST: &str = "https://authlib-injector.yushi.moe/artifact/latest.json";
 const AUTHLIB_ARTIFACT_ROOT: &str = "https://authlib-injector.yushi.moe/artifact/";
+const PAPERMC_FILL_API: &str = "https://fill.papermc.io/v3/";
+const PURPUR_API: &str = "https://api.purpurmc.org/v2/";
+const LEAVES_API: &str = "https://api.leavesmc.org/v2/";
 
 /// Canonical upstream catalog and Maven root URLs (`[official]` in `backend/mirrors.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +42,9 @@ pub struct OfficialEndpoints {
     pub fabric_installers: String,
     pub authlib_latest: String,
     pub authlib_artifact_root: String,
+    pub papermc_fill_api: String,
+    pub purpur_api: String,
+    pub leaves_api: String,
 }
 
 impl Default for OfficialEndpoints {
@@ -56,6 +62,9 @@ impl Default for OfficialEndpoints {
             fabric_installers: FABRIC_INSTALLERS.to_owned(),
             authlib_latest: AUTHLIB_LATEST.to_owned(),
             authlib_artifact_root: AUTHLIB_ARTIFACT_ROOT.to_owned(),
+            papermc_fill_api: PAPERMC_FILL_API.to_owned(),
+            purpur_api: PURPUR_API.to_owned(),
+            leaves_api: LEAVES_API.to_owned(),
         }
     }
 }
@@ -75,6 +84,9 @@ impl OfficialEndpoints {
             ("fabric_installers", &self.fabric_installers),
             ("authlib_latest", &self.authlib_latest),
             ("authlib_artifact_root", &self.authlib_artifact_root),
+            ("papermc_fill_api", &self.papermc_fill_api),
+            ("purpur_api", &self.purpur_api),
+            ("leaves_api", &self.leaves_api),
         ] {
             crate::config::validate_http_url(raw, &format!("official.{name}"), false)?;
         }
