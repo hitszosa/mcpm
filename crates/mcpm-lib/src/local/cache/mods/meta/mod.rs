@@ -7,10 +7,9 @@ use crate::local::{
         mods::{CacheStatus, MetadataRefresh},
     },
     mcmod::CachedModMeta,
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
 };
 use anyhow::Result;
-use std::collections::HashMap;
 
 mod codec;
 pub use codec::METANAME as NAME;
@@ -52,7 +51,7 @@ impl super::ModsCacheDir {
     pub fn refresh_metadata(
         &self,
         key: Blake3Hash,
-        loaders: &HashMap<LoaderId, ModLoaderMeta>,
+        loaders: &[ModLoaderKind],
         mode: MetadataRefresh,
     ) -> Result<CacheEntry> {
         refresh::refresh(&self.cache, key, loaders, mode)

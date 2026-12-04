@@ -1,7 +1,8 @@
 //! Shared frontend theme semantics, independent of commands and backend operations.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
+use clap::builder::styling::{Style as ClapStyle, Styles};
 use crossterm::style::{Attribute, ContentStyle};
 use owo_colors::Style;
 
@@ -14,7 +15,15 @@ pub(crate) mod config;
 pub(crate) mod widgets;
 pub(crate) use color::{Color, RgbColor};
 
-static THEME: OnceLock<Theme> = OnceLock::new();
+static THEME: OnceLock<RwLock<Arc<Theme>>> = OnceLock::new();
+
+fn slot() -> &'static RwLock<Arc<Theme>> {
+    THEME.get_or_init(|| {
+        RwLock::new(Arc::new(Theme {
+            config: config::Config::defaults(),
+        }))
+    })
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Theme {
@@ -84,20 +93,56 @@ impl Theme {
         }
         style
     }
+
+    /// Clap styling counterpart of [`Self::console`], preserving the exact semantic role mapping.
+    pub(crate) fn clap_role(&self, role: Role) -> ClapStyle {
+        let palette = self.config.palette(false);
+        let fg = |color: Color| ClapStyle::new().fg_color(color.clap());
+        match role {
+            Role::Primary => fg(palette.primary).bold(),
+            Role::Code => fg(palette.primary),
+            Role::Secondary => fg(palette.secondary),
+            Role::Important => fg(palette.important).bold(),
+            Role::Normal => fg(palette.normal),
+            Role::Muted => fg(palette.muted).dimmed(),
+            Role::Warning => fg(palette.warning).bold(),
+            Role::Success => fg(palette.success).bold(),
+            Role::Danger => fg(palette.danger).bold(),
+        }
+    }
+
+    /// Theme-matched Clap help and error styles.
+    pub(crate) fn clap_styles(&self) -> Styles {
+        let header = self.clap_role(Role::Primary).underline();
+        Styles::styled()
+            .header(header)
+            .usage(header)
+            .literal(self.clap_role(Role::Code))
+            .placeholder(self.clap_role(Role::Secondary))
+            .valid(self.clap_role(Role::Success))
+            .invalid(self.clap_role(Role::Warning))
+            .error(self.clap_role(Role::Danger))
+    }
 }
 
+/// Best-effort read-only theme load before CLI parsing so `--help` uses configured colors
+/// without locking out [`init`] after v1→v2 config migration.
+pub(crate) fn preload() {
+    if let Ok(config) = config::directory().and_then(|dir| config::Config::load(&dir)) {
+        *slot().write().expect("theme lock poisoned") = Arc::new(Theme { config });
+    }
+}
+
+/// Authoritative theme load after config initialization and migration.
 pub(crate) fn init() -> anyhow::Result<()> {
-    let config = config::Config::load(&config::directory()?)?;
-    THEME
-        .set(Theme { config })
-        .expect("theme must be initialized once");
+    let dir = config::directory()?;
+    let config = config::Config::load(&dir)?;
+    *slot().write().expect("theme lock poisoned") = Arc::new(Theme { config });
     Ok(())
 }
 
-pub(crate) fn get() -> &'static Theme {
-    THEME.get_or_init(|| Theme {
-        config: config::Config::defaults(),
-    })
+pub(crate) fn get() -> Arc<Theme> {
+    Arc::clone(&slot().read().expect("theme lock poisoned"))
 }
 
 pub(crate) fn console(role: Role) -> Style {
@@ -106,6 +151,10 @@ pub(crate) fn console(role: Role) -> Style {
 
 pub(crate) fn tui(role: Role) -> ContentStyle {
     get().tui(role, terminal::stderr_color_enabled())
+}
+
+pub(crate) fn clap_role(role: Role) -> ClapStyle {
+    get().clap_role(role)
 }
 
 /// Apply the configured primary color only to progress widgets on stderr.

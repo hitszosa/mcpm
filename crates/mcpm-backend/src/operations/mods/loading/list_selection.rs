@@ -5,9 +5,7 @@ use super::{
     selection::{ResolveError, Resolver, Scope, SelectedFile, Selection},
 };
 use anyhow::Result;
-use mcpm_lib::local::modloader::{LoaderId, ModLoaderMeta};
-use mcpm_lib::local::runtime::RuntimeEnvironment;
-use std::collections::HashMap;
+use mcpm_lib::local::{modloader::ModLoaderKind, runtime::RuntimeEnvironment};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,7 +18,7 @@ pub struct Counts {
 pub fn load(
     selection: Selection,
     scope: Scope,
-    loaders: HashMap<LoaderId, ModLoaderMeta>,
+    loaders: Vec<ModLoaderKind>,
     environment: &RuntimeEnvironment,
     loading: impl Into<scan::Options>,
     checkpoint: impl Fn() -> Result<()>,

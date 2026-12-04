@@ -16,7 +16,7 @@ use super::{
     validate_safe_relative_path,
 };
 use crate::{
-    download::loader::LoaderFamily,
+    download::loader::InstallerKind,
     local::{
         java::{
             command::{self, JavaEntry},
@@ -43,7 +43,7 @@ pub(super) enum FmlPlan {
 }
 
 pub(super) fn prepare(
-    family: LoaderFamily,
+    family: InstallerKind,
     snapshot: &PreflightSnapshot,
     staging: &StagingDir,
 ) -> Result<(Vec<String>, FmlPlan)> {
@@ -64,7 +64,7 @@ pub(super) fn prepare(
     let mc = snapshot.minecraft_version.as_str();
     let plan = if let Some(install) = profile.install {
         ensure!(
-            family == LoaderFamily::Forge,
+            family == InstallerKind::Forge,
             "unexpected legacy Forge install_profile.json layout for {family}"
         );
         ensure!(

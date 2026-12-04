@@ -1,8 +1,8 @@
 //! CLI server identification and initialization using declarations rather than launch validation.
 
 use mcpm_lib::local::{
+    loader::LoaderKind,
     mc::server::{MinecraftServer, identify},
-    modloader::BUILTIN_LOADERS,
 };
 use std::{
     fs,
@@ -74,13 +74,13 @@ fn init_identifies_loaders_and_publishes_configuration_without_legacy_command() 
             server
                 .metadata()
                 .loader
-                .declaration()
-                .map(|l| l.loader_type.as_str()),
+                .known()
+                .map(|(kind, _)| kind.as_str()),
             loader,
             "{case}"
         );
-        if let Some(info) = server.resolved_loader() {
-            assert_eq!(info.version, version);
+        if let Some((_, detected_version)) = server.metadata().loader.known() {
+            assert_eq!(detected_version, version);
         }
         let launch = mcpm_lib::local::mc::server::config::decode_launch(
             &fs::read_to_string(temp.path().join("launch.toml")).unwrap(),
@@ -153,13 +153,13 @@ fn fml_uses_command_evidence_without_opening_dependency_jars() {
                 "helper \"$UNRESOLVED_HELPER\"\njava -jar absent-helper.jar\n"
             };
             fs::write(&path, format!("{helper}{original}")).unwrap();
-            let candidates = identify::identify(temp.path(), script, &BUILTIN_LOADERS).unwrap();
+            let candidates = identify::identify(temp.path(), script, LoaderKind::ALL).unwrap();
             assert_eq!(
                 candidates[0].metadata.minecraft_version, mc,
                 "{case}: {script}"
             );
             assert_eq!(
-                candidates[0].metadata.loader.declaration().unwrap().version,
+                candidates[0].metadata.loader.known().unwrap().1,
                 version,
                 "{case}: {script}"
             );
@@ -178,10 +178,10 @@ fn fabric_uses_minimum_version_evidence_and_falls_back_only_when_needed() {
             // The intermediary coordinate already supplies the game version.
             fs::remove_file(temp.path().join("server.jar")).unwrap();
         }
-        let candidates = identify::identify(temp.path(), "run.sh", &BUILTIN_LOADERS).unwrap();
+        let candidates = identify::identify(temp.path(), "run.sh", LoaderKind::ALL).unwrap();
         assert_eq!(candidates[0].metadata.minecraft_version, "1.20.1", "{case}");
         assert_eq!(
-            candidates[0].metadata.loader.declaration().unwrap().version,
+            candidates[0].metadata.loader.known().unwrap().1,
             "0.16.10",
             "{case}"
         );
@@ -191,10 +191,10 @@ fn fabric_uses_minimum_version_evidence_and_falls_back_only_when_needed() {
     copy(&fixture("fabric"), temp.path());
     fs::write(temp.path().join("run.sh"), "java -cp libraries/net/fabricmc/fabric-loader/0.16.10/fabric-loader-0.16.10.jar net.fabricmc.loader.impl.launch.knot.KnotServer\n").unwrap();
     fs::remove_dir_all(temp.path().join("libraries")).unwrap();
-    let candidates = identify::identify(temp.path(), "run.sh", &BUILTIN_LOADERS).unwrap();
+    let candidates = identify::identify(temp.path(), "run.sh", LoaderKind::ALL).unwrap();
     assert_eq!(candidates[0].metadata.minecraft_version, "1.20.1");
     fs::remove_file(temp.path().join("server.jar")).unwrap();
-    assert!(identify::identify(temp.path(), "run.sh", &BUILTIN_LOADERS).is_err());
+    assert!(identify::identify(temp.path(), "run.sh", LoaderKind::ALL).is_err());
 }
 
 #[test]

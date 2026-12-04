@@ -10,7 +10,9 @@
 
 | Operation | 作用 |
 | --- | --- |
-| `server.info` | 读取服务端的登记信息 |
+| `server.info` | 读取服务端的登记信息（v5 强类型身份） |
+| `server.metadata.upgrade.prepare` | 只读检查 v1–v4 旧登记并生成升级预览（`UpgradePreview`） |
+| `server.metadata.upgrade.apply` | 校验修订号并将旧登记原子升级到 v5 |
 | `server.init.recognize` | 从启动脚本推断服务端身份，给出候选，不写入任何内容 |
 | `server.init` | 把选定的身份写入服务端目录，并按需发布启动配置 |
 | `server.init.prepare_remote` | 建立指向远端服务端的 Remote workspace 之前，先在远端做好准备 |
@@ -19,19 +21,29 @@
 
 ## `server.info`
 
-返回服务端名称、路径、Minecraft 版本、Loader 及版本、启动命令、RCON 状态以及启动配置文件是否存在。登记缺失或损坏时报错。
+返回服务端名称、路径、Minecraft 版本、强类型 `loader: ServerLoaderInfo`（`Vanilla`、`Unrecognized` 或 `Known(LoaderInfo { kind: LoaderKind, name, version })`）、启动命令、RCON 状态以及启动配置文件是否存在。登记缺失或损坏时报错。
+
+当前登记格式为 `.mcpm/server.json` **版本 5**，使用闭合的 `LoaderKind` 枚举（`forge`、`neoforge`、`fabric`、`paper`、`purpur`、`folia`、`leaves`）。旧版 1–4 需先显式升级才可执行常规服务端操作。加载服务端时仅在宿主 Loader 具备 Mod 能力时自动创建缺失的 `mods/` 目录；插件核心（`paper`、`purpur`、`folia`、`leaves`）绝不创建 `mods/`，且对其执行 `mods` 操作时会明确报错指出当前服务端使用插件核心且不含 Mod 加载器。
 
 RCON 使用服务端目录的 `server.properties`。结果区分 Disabled、Enabled、RCON 字段解析失败和 properties 文件解析失败；Enabled 仅携带端口及脱敏密码。密码至少有两个字符时返回首字符加 `****`，否则返回 `****`。
 
 `server.info`、`server.init`、`server.new`、Remote 初始化准备和升级结果共用完整的服务端信息构造入口，统一读取配置文件状态和脱敏 RCON 信息。旧登记的升级前检查仍只读取身份。
+
+## `server.metadata.upgrade.prepare` 与 `server.metadata.upgrade.apply`
+
+将 `.mcpm/server.json` 版本 1–4 显式升级到版本 5，且不在等待用户确认期间持有写锁：
+
+- `prepare` 在读锁下检查登记文件（`Unrecognized` 时同时读取 `launch.toml`），返回 `UpgradePreview { from_version, to_version, revision, vanilla, dropped_unsupported_loader, reason }`：
+  - `vanilla: Option<VanillaCandidate>`：静态启动证据匹配已知原版入口时填充。
+  - `dropped_unsupported_loader: Option<String>`：旧版 v1–v4 声明了不受支持的 Loader 类型时记录原名称，供前端在将其转为 `Unrecognized` 前向用户确认。
+- `apply` 获取写锁并校验 `expected_revision` 未过期，按 `UpgradeDecision`（`Preserve` 或 `UseVanilla`）写入并发布 v5 `.mcpm/server.json`。
 
 ## `server.init.recognize`
 
 读取启动脚本，推断它启动的是什么服务端。它只读取脚本文本和相关文件，不会运行脚本、Java 或安装器。
 已有登记损坏也不影响识别；识别不写文件，不创建 Git 仓库，也不改动现有配置。
 
-每个候选包含推断出的身份、依据所在的脚本行、主类，以及初始化时将发布的配置草稿。调用方可以传入
-Minecraft 版本或 Loader 来筛选候选，这些值只用来过滤，不会补出脚本里没有的信息。
+每个候选包含推断出的身份、依据所在的脚本行、主类，以及初始化时将发布的配置草稿。
 
 候选列表返回给调用方，由调用方在本机选择。选定后，调用方把所选候选的内容交给 `server.init`，识别阶段
 不保留任何状态。

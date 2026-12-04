@@ -15,12 +15,12 @@ use mcpm_lib::local::{
             },
         },
     },
-    modloader::{BUILTIN_LOADERS, LoaderId},
+    modloader::ModLoaderKind,
 };
 
 fn metadata(loader: &str, id: &str, dependencies: &[&str]) -> ModMeta {
     ModMeta {
-        loader: BUILTIN_LOADERS.get(loader).unwrap().clone(),
+        loader: loader.parse().unwrap(),
         mods: vec![ModInfo {
             name: id.into(),
             modid: id.into(),
@@ -102,7 +102,7 @@ fn only_multiple_primary_candidates_in_one_loader_identity_are_duplicates() {
     }
     graph.add_modfile(&primary);
     graph.add_modfile(&metadata("forge", "mixed", &[]));
-    let identifier = DependencyIdentifier::from_parts(LoaderId::new("fabric"), "mixed".into());
+    let identifier = DependencyIdentifier::from_parts(ModLoaderKind::Fabric, "mixed".into());
     graph.add_external(ExternalCandidate {
         identifier: identifier.clone(),
         version: None,
@@ -300,7 +300,7 @@ fn snapshot_roundtrip_keeps_duplicate_evidence_and_does_not_change_dependency_ma
     let graph = duplicate_graph();
     let mut snapshot = Vec::new();
     storage::write_json(&graph, &mut snapshot).unwrap();
-    let restored = storage::read_json(snapshot.as_slice(), &BUILTIN_LOADERS).unwrap();
+    let restored = storage::read_json(snapshot.as_slice()).unwrap();
     let problem = inspect(
         &restored,
         FilterInput {

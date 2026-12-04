@@ -63,7 +63,7 @@ impl From<&SelectedFile> for File {
                 .scanned
                 .failures
                 .iter()
-                .map(|failure| failure.loader.id().as_str().to_owned())
+                .map(|failure| failure.loader.as_str().to_owned())
                 .collect(),
         }
     }
@@ -79,7 +79,7 @@ pub struct Metadata {
 impl Metadata {
     fn from_records(metadata: &ModMeta, records: Vec<mod_records::ModRecord<'_>>) -> Self {
         Self {
-            loader: metadata.loader.id().as_str().to_owned(),
+            loader: metadata.loader.as_str().to_owned(),
             loader_name: metadata.loader.name().to_owned(),
             records: records
                 .into_iter()

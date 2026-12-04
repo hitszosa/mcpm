@@ -88,12 +88,18 @@ pub(crate) fn publish(
     let actual = FileSummary::read(
         &cache.content_path(&key),
         SummaryRequirements {
+            sha256: expected.sha256.is_some(),
             murmur2: expected.murmur2.is_some(),
         },
     )?;
     ensure!(
         actual.size == expected.size
             && actual.sha1.eq_ignore_ascii_case(&expected.sha1)
+            && match (&actual.sha256, &expected.sha256) {
+                (Some(actual), Some(expected)) => actual.eq_ignore_ascii_case(expected),
+                (None, None) => true,
+                _ => false,
+            }
             && actual.murmur2 == expected.murmur2,
         "cached content changed after identification preparation"
     );

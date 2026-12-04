@@ -34,6 +34,7 @@ pub(in crate::commands) async fn run(
             target,
             requirements: SummaryRequirements {
                 murmur2: options.murmur2,
+                ..Default::default()
             },
             parallelism: options.parallelism.map(NonZeroUsize::get),
         })

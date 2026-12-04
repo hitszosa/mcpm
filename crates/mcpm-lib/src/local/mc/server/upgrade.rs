@@ -71,6 +71,7 @@ pub struct UpgradePreview {
     pub to_version: u32,
     pub revision: String,
     pub vanilla: Option<VanillaCandidate>,
+    pub dropped_unsupported_loader: Option<String>,
     pub reason: Option<String>,
 }
 
@@ -96,11 +97,18 @@ fn inspect(root: &Path) -> Result<(MinecraftServerMetadata, UpgradePreview)> {
     let mut revision = blake3::Hasher::new();
     fingerprint(&mut revision, root.as_os_str().as_encoded_bytes());
     fingerprint(&mut revision, &bytes);
+    let mut dropped_unsupported_loader = None;
     let (vanilla, reason) = if decoded.source_version == SERVER_METADATA_VERSION {
         (
             None,
             Some("Server registration is already at the current version.".into()),
         )
+    } else if let Some(unsupported) = decoded.dropped_unsupported_loader {
+        let notice = format!(
+            "Unsupported legacy loader {unsupported:?} will be upgraded to Unrecognized."
+        );
+        dropped_unsupported_loader = Some(unsupported);
+        (None, Some(notice))
     } else if matches!(decoded.metadata.loader, ServerLoader::Unrecognized) {
         inspect_launch(root, &mut revision)?
     } else {
@@ -116,6 +124,7 @@ fn inspect(root: &Path) -> Result<(MinecraftServerMetadata, UpgradePreview)> {
             to_version: SERVER_METADATA_VERSION,
             revision: revision.finalize().to_hex().to_string(),
             vanilla,
+            dropped_unsupported_loader,
             reason,
         },
     ))

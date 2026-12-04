@@ -4,21 +4,21 @@ use anyhow::Result;
 
 use crate::local::{
     mcmod::{ModDirectory, ModEntry},
-    modloader::LoaderInfo,
+    modloader::ModLoaderInfo,
 };
 
 #[derive(Debug, Clone)]
 pub struct ModContainer {
-    loader: LoaderInfo,
+    loader: ModLoaderInfo,
     dir: ModDirectory,
 }
 
 impl ModContainer {
-    pub fn new(loader: LoaderInfo, dir: ModDirectory) -> Self {
+    pub fn new(loader: ModLoaderInfo, dir: ModDirectory) -> Self {
         Self { loader, dir }
     }
 
-    pub fn loader(&self) -> &LoaderInfo {
+    pub fn loader(&self) -> &ModLoaderInfo {
         &self.loader
     }
 

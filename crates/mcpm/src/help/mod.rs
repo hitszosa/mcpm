@@ -1,8 +1,13 @@
-//! Native Clap help ordering and categorized subcommand presentation.
+//! Native Clap help ordering, categorized subcommand presentation and Rich help rendering.
 
 use std::fmt::Write as _;
 
 use clap::{Arg, ArgAction, Command, builder::StyledStr};
+
+// Re-exported Modules
+
+mod rich;
+pub(crate) use rich::{Help, inline};
 
 /// Run through `Command::defer`, before Clap builds its argument lookup tables.
 /// Argument definitions and Clap's own help rendering remain authoritative.
@@ -41,15 +46,11 @@ pub(crate) fn grouped_subcommands(
         .get_subcommands()
         .filter(|sub| !sub.is_hide_set())
         .map(|sub| {
-            let about = sub
-                .get_about()
-                .map(ToString::to_string)
-                .unwrap_or_default();
+            let about = sub.get_about().map(ToString::to_string).unwrap_or_default();
             (sub.get_name(), about)
         })
         .collect();
-    if !command.is_disable_help_subcommand_set()
-        && !entries.iter().any(|(name, _)| *name == "help")
+    if !command.is_disable_help_subcommand_set() && !entries.iter().any(|(name, _)| *name == "help")
     {
         entries.push((
             "help",

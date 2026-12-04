@@ -2,7 +2,7 @@
 
 use std::{fs, io::Write, path::Path};
 
-use mcpm_lib::local::{mc::server::identify::identify, modloader::BUILTIN_LOADERS};
+use mcpm_lib::local::{loader::LoaderKind, mc::server::identify::identify};
 use tempfile::tempdir;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -38,7 +38,7 @@ fn fml_family_evidence_does_not_default_or_hide_a_conflict() {
             format!("java {prefix} {BOOTSTRAP} {versions} {suffix}\n"),
         )
         .unwrap();
-        let error = identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err();
+        let error = identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err();
         assert!(format!("{error:#}").contains(cause), "{error:#}");
     }
 }
@@ -60,7 +60,7 @@ fn expanded_maven_args_supply_versions_and_cannot_disagree_with_options() {
     .unwrap();
     let error = format!(
         "{:#}",
-        identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err()
+        identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err()
     );
     for expected in ["47.3.0", "47.4.0", relative, "--fml.forgeVersion"] {
         assert!(error.contains(expected), "{error}");
@@ -71,7 +71,7 @@ fn expanded_maven_args_supply_versions_and_cannot_disagree_with_options() {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, format!("-p {FORGE_COMPONENT}\n{BOOTSTRAP}\n")).unwrap();
     fs::write(&script, format!("java @{relative}\n")).unwrap();
-    let error = identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err();
+    let error = identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err();
     assert!(
         format!("{error:#}").contains("invalid FML distribution version"),
         "{error:#}"
@@ -100,7 +100,7 @@ fn expanded_maven_args_supply_versions_and_cannot_disagree_with_options() {
         )
         .unwrap();
         fs::write(&script, format!("java '@{relative}'\n")).unwrap();
-        let error = identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err();
+        let error = identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err();
         assert!(
             format!("{error:#}").contains("loader version is missing"),
             "{error:#}"
@@ -119,10 +119,10 @@ fn server_main_uses_manifest_continuations_without_importing_defaults() {
         "  --fml.forgeGroup net.minecraftforge --fml.mcVersion 1.16.5\r\n\r\n",
     );
     write_jar(root.path(), [("META-INF/MANIFEST.MF", manifest.as_bytes())]);
-    let candidates = identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap();
+    let candidates = identify(root.path(), "run.sh", LoaderKind::ALL).unwrap();
     let metadata = &candidates[0].metadata;
     assert_eq!(metadata.minecraft_version, "1.16.5");
-    assert_eq!(metadata.loader.declaration().unwrap().version, "36.2.39");
+    assert_eq!(metadata.loader.known().unwrap().1, "36.2.39");
     assert_eq!(candidates[0].launch.command.application, ["nogui"]);
 
     let conflicting = concat!(
@@ -133,7 +133,7 @@ fn server_main_uses_manifest_continuations_without_importing_defaults() {
         root.path(),
         [("META-INF/MANIFEST.MF", conflicting.as_bytes())],
     );
-    let error = identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err();
+    let error = identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err();
     assert!(
         format!("{error:#}").contains("--fml.forgeGroup"),
         "{error:#}"
@@ -166,7 +166,7 @@ fn shim_versions_are_checked_even_when_explicit_versions_are_complete() {
     fs::write(&script, format!("{launch} 49.3.0\n")).unwrap();
     let error = format!(
         "{:#}",
-        identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err()
+        identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err()
     );
     for expected in [
         "49.3.0",
@@ -182,7 +182,7 @@ fn shim_versions_are_checked_even_when_explicit_versions_are_complete() {
     write_shim(&malformed);
     let error = format!(
         "{:#}",
-        identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err()
+        identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err()
     );
     assert!(
         error.contains("bootstrap-shim.list") && error.contains("2"),
@@ -214,7 +214,7 @@ fn legacy_forge_constants_take_precedence_over_the_vanilla_entry_class() {
         if let Some(expected) = expected {
             let error = format!(
                 "{:#}",
-                identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap_err()
+                identify(root.path(), "run.sh", LoaderKind::ALL).unwrap_err()
             );
             assert!(
                 error.contains(FORGE_CLASS) && error.contains(expected),
@@ -227,16 +227,16 @@ fn legacy_forge_constants_take_precedence_over_the_vanilla_entry_class() {
 }
 
 fn assert_identity(root: &Path, family: &str, mc: &str, version: &str) {
-    let candidates = identify(root, "run.sh", &BUILTIN_LOADERS).unwrap();
+    let candidates = identify(root, "run.sh", LoaderKind::ALL).unwrap();
     let [candidate] = candidates.as_slice() else {
         panic!("expected one launch: {candidates:?}")
     };
-    let loader = candidate.metadata.loader.declaration().unwrap();
+    let (kind, loader_version) = candidate.metadata.loader.known().unwrap();
     assert_eq!(
         (
-            &*loader.loader_type,
+            kind.as_str(),
             &*candidate.metadata.minecraft_version,
-            &*loader.version
+            loader_version
         ),
         (family, mc, version)
     );

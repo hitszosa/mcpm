@@ -1,10 +1,6 @@
 //! Explicit mod caching workflow; selection and library storage remain independent owners.
 
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-};
+use std::{cell::RefCell, collections::HashSet, path::PathBuf};
 
 use anyhow::{Context, Result};
 use mcpm_lib::local::cache::CacheLinkPreference;
@@ -12,8 +8,7 @@ use mcpm_lib::local::cache::ImportOutcome;
 use mcpm_lib::local::cache::mods::MetadataRefresh;
 use mcpm_lib::local::cache::mods::meta::CacheEntry;
 use mcpm_lib::local::mcmod::ModEntry;
-use mcpm_lib::local::modloader::LoaderId;
-use mcpm_lib::local::modloader::ModLoaderMeta;
+use mcpm_lib::local::modloader::ModLoaderKind;
 use mcpm_lib::local::runtime::RuntimeEnvironment;
 
 use super::loading::{
@@ -31,7 +26,7 @@ pub use model::*;
 
 /// Command policy over the library's explicit import/refresh operations.
 pub struct Options {
-    pub loaders: HashMap<LoaderId, ModLoaderMeta>,
+    pub loaders: Vec<ModLoaderKind>,
     pub mode: CacheLinkPreference,
     pub refresh: MetadataRefresh,
     pub parallelism: usize,

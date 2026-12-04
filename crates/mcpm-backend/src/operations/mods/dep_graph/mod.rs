@@ -5,16 +5,13 @@ pub mod view;
 use crate::operations::stream::blocking_stream;
 use anyhow::{Context, Result};
 use mcpm_exec::operation::{Operation, StreamingOutput};
-use mcpm_lib::local::{
-    mcmod::{
-        ModDirectory,
-        dependency::graph::{
-            self,
-            candidate::{DependencyCandidate, ExternalCandidate},
-            storage,
-        },
+use mcpm_lib::local::mcmod::{
+    ModDirectory,
+    dependency::graph::{
+        self,
+        candidate::{DependencyCandidate, ExternalCandidate},
+        storage,
     },
-    modloader::BUILTIN_LOADERS,
 };
 pub use model::*;
 use std::{collections::HashSet, fs::File, io::Write};
@@ -61,19 +58,14 @@ impl Operation for Build {
             )?;
             sender.checkpoint()?;
             let mut added = HashSet::new();
-            for candidate in resolved
-                .external
-                .into_iter()
-                .chain(
-                    input
-                        .external
-                        .into_iter()
-                        .map(|candidate| ExternalCandidate {
-                            identifier: candidate.identifier.into_runtime(),
-                            version: candidate.version,
-                        }),
-                )
-            {
+            let mut external = resolved.external;
+            for candidate in input.external {
+                external.push(ExternalCandidate {
+                    identifier: candidate.identifier.try_into_runtime()?,
+                    version: candidate.version,
+                });
+            }
+            for candidate in external {
                 sender.checkpoint()?;
                 if added.insert((candidate.identifier.clone(), candidate.version.clone())) {
                     graph.add_external(candidate);
@@ -113,10 +105,10 @@ impl Operation for Inspect {
                 GraphInput::File(path) => {
                     let file = File::open(&path)
                         .with_context(|| format!("failed to open dependency graph {path:?}"))?;
-                    storage::read_json(file, &BUILTIN_LOADERS)
+                    storage::read_json(file)
                         .with_context(|| format!("failed to restore dependency graph {path:?}"))?
                 }
-                GraphInput::Bytes(bytes) => storage::read_json(bytes.as_slice(), &BUILTIN_LOADERS)
+                GraphInput::Bytes(bytes) => storage::read_json(bytes.as_slice())
                     .context("failed to read dependency graph from stdin")?,
             };
             match input.action {

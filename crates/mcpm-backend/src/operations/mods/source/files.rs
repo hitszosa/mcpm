@@ -1,10 +1,10 @@
 //! Complete Host file-browser requests, including optional Server compatibility defaults.
 
 use super::{
-    Configuration, ProjectTarget, build_source, combine_source_errors, server,
-    validate_unique_sources,
+    Configuration, ProjectTarget, build_source, combine_source_errors, ensure_selected_source,
+    server, validate_unique_sources,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use mcpm_exec::operation::Operation;
 use mcpm_lib::source::{FileId, FilePage, FileQuery, FileRef, ProjectFile, ProjectRef, Source};
 use serde::{Deserialize, Serialize};
@@ -84,14 +84,11 @@ async fn files(
         Project::Target(target) => target,
     };
     target.validate()?;
-    if let Some(explicit) = &target.source {
-        ensure!(
-            descriptions.iter().any(|d| d.id.0 == *explicit),
-            "target {:?} specifies source {:?}, which is not in the selected sources",
-            target.raw,
-            explicit
-        );
-    }
+    ensure_selected_source(
+        descriptions.iter().map(|d| d.id.0.as_str()),
+        target.source.as_deref(),
+        &target.raw,
+    )?;
     let query = query.await?;
     let mut errors = Vec::new();
     for (description, configuration) in candidates {
@@ -154,6 +151,7 @@ async fn fetch(
 mod tests {
     use super::super::test_source::{Calls, TestSource};
     use super::*;
+    use anyhow::ensure;
     use mcpm_exec::error::CombinedError;
     use mcpm_lib::source::{ProjectId, SourceId};
 

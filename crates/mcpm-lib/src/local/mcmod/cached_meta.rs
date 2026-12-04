@@ -1,14 +1,12 @@
-//! Portable mod metadata snapshots; runtime loader instances are supplied by callers.
-
-use std::collections::HashMap;
+//! Portable mod metadata snapshots resolved back to built-in [`ModLoaderKind`] identities.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{ModInfo, ModMeta, NestedModMeta};
-use crate::local::modloader::{LoaderId, ModLoaderMeta};
+use crate::local::modloader::ModLoaderKind;
 
-/// Complete metadata from one supplying loader, without its runtime instance.
+/// Complete metadata from one supplying mod loader, without runtime state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CachedModMeta {
@@ -26,9 +24,9 @@ impl TryFrom<&ModMeta> for CachedModMeta {
 }
 
 impl CachedModMeta {
-    /// Captures metadata only if every descendant uses its parent's loader.
+    /// Captures metadata only if every descendant uses its parent's mod loader.
     pub fn capture(meta: &ModMeta) -> Result<Self, MetadataConversionError> {
-        let loader = meta.loader.id().as_str();
+        let loader = meta.loader.as_str();
         let snapshot = Self {
             loader: loader.to_owned(),
             mods: meta.mods.clone(),
@@ -36,7 +34,7 @@ impl CachedModMeta {
                 .nested
                 .iter()
                 .map(|child| {
-                    if child.meta.loader.id() != meta.loader.id() {
+                    if child.meta.loader != meta.loader {
                         return Err(MetadataConversionError::MixedLoaders);
                     }
                     Ok(CachedNestedModMeta {
@@ -50,17 +48,15 @@ impl CachedModMeta {
         Ok(snapshot)
     }
 
-    /// Restores loader behavior by identity from the caller's registry.
-    pub fn to_mod_meta(
-        &self,
-        loaders: &HashMap<LoaderId, ModLoaderMeta>,
-    ) -> Result<ModMeta, MetadataConversionError> {
+    /// Restores strongly typed mod metadata by parsing the stored loader identifier.
+    pub fn to_mod_meta(&self) -> Result<ModMeta, MetadataConversionError> {
         self.validate(&self.loader)?;
-        let loader = loaders
-            .get(self.loader.as_str())
-            .ok_or_else(|| MetadataConversionError::UnknownLoader(self.loader.clone()))?;
+        let loader: ModLoaderKind = self
+            .loader
+            .parse()
+            .map_err(|_| MetadataConversionError::UnknownLoader(self.loader.clone()))?;
         Ok(ModMeta {
-            loader: loader.clone(),
+            loader,
             mods: self.mods.clone(),
             nested: self
                 .nested
@@ -68,7 +64,7 @@ impl CachedModMeta {
                 .map(|child| {
                     Ok(NestedModMeta {
                         path: child.path.clone(),
-                        meta: child.meta.to_mod_meta(loaders)?,
+                        meta: child.meta.to_mod_meta()?,
                     })
                 })
                 .collect::<Result<_, MetadataConversionError>>()?,
@@ -108,7 +104,7 @@ pub struct CachedNestedModMeta {
 pub enum MetadataConversionError {
     #[error("metadata tree must use one nonempty loader identity")]
     MixedLoaders,
-    #[error("loader {0:?} is not present in the supplied registry")]
+    #[error("loader {0:?} is not a supported built-in mod loader")]
     UnknownLoader(String),
     #[error("invalid or repeated nested archive member path {0:?}")]
     InvalidNestedPath(String),

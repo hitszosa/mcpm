@@ -75,7 +75,16 @@ pub struct ResolvedProject {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProjectId(pub String);
 
-/// Common search criteria for remote mod projects.
+/// Kind of remote Minecraft content targeted by a search query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentKind {
+    #[default]
+    Mod,
+    Plugin,
+}
+
+/// Common search criteria for remote projects.
 ///
 /// Fields are combined with AND; alternatives within each list use OR.
 /// Version and loader strings are
@@ -83,6 +92,8 @@ pub struct ProjectId(pub String);
 /// particular downloadable release is compatible with the caller's environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchQuery {
+    #[serde(default)]
+    pub content_kind: ContentKind,
     pub query: String,
     /// Match any listed Minecraft version; empty means unrestricted.
     pub game_versions: Vec<String>,
@@ -98,6 +109,7 @@ pub struct SearchQuery {
 impl Default for SearchQuery {
     fn default() -> Self {
         Self {
+            content_kind: ContentKind::default(),
             query: String::new(),
             game_versions: Vec::new(),
             loaders: Vec::new(),

@@ -2,22 +2,45 @@
 
 use mcpm_backend::operations::server::init::Candidate;
 use mcpm_exec::error::TippedError;
-use mcpm_lib::local::mc::server::config::{ImportedValue, JavaEntry, LaunchConfig, Platform};
+use mcpm_lib::local::mc::server::{
+    ServerLoader,
+    config::{ImportedValue, JavaEntry, LaunchConfig, Platform},
+};
 use mcpm_rich::{Role, rich};
 
-use crate::display::style::text;
+use crate::display::style::{OutputStyle, text};
 
 /// Identity, source, main class, entry, and application summary from the existing draft.
 pub(super) fn summary(candidate: &Candidate) -> Summary {
-    let loader = &candidate.metadata.loader;
-    let identity = match loader.declaration() {
-        Some(loader) => format!(
-            "{} {} / Minecraft {}",
-            loader.loader_type, loader.version, candidate.metadata.minecraft_version
+    let (loader_id, loader_label, loader_version, identity) = match &candidate.metadata.loader {
+        ServerLoader::Known { kind, version } => (
+            Some(kind.as_str()),
+            kind.name(),
+            Some(text(version)),
+            format!(
+                "{} {} / Minecraft {}",
+                kind.name(),
+                version,
+                candidate.metadata.minecraft_version
+            ),
         ),
-        None => format!(
-            "Vanilla / Minecraft {}",
-            candidate.metadata.minecraft_version
+        ServerLoader::Vanilla => (
+            Some("vanilla"),
+            "Vanilla",
+            None,
+            format!(
+                "Vanilla / Minecraft {}",
+                candidate.metadata.minecraft_version
+            ),
+        ),
+        ServerLoader::Unrecognized => (
+            None,
+            "Unrecognized",
+            None,
+            format!(
+                "Unrecognized / Minecraft {}",
+                candidate.metadata.minecraft_version
+            ),
         ),
     };
     let (entry, application) = match &candidate.configuration {
@@ -67,6 +90,10 @@ pub(super) fn summary(candidate: &Candidate) -> Summary {
         None => ("unavailable".into(), "unavailable".into()),
     };
     Summary {
+        loader_id,
+        loader_label,
+        loader_version,
+        minecraft_version: text(&candidate.metadata.minecraft_version),
         identity: text(&identity),
         script: format!("{}:", text(&candidate.script.display().to_string())),
         line: candidate.line.to_string(),
@@ -78,6 +105,10 @@ pub(super) fn summary(candidate: &Candidate) -> Summary {
 
 /// Console candidate details with semantic styles for each field.
 pub(super) struct Summary {
+    loader_id: Option<&'static str>,
+    loader_label: &'static str,
+    loader_version: Option<String>,
+    minecraft_version: String,
     pub identity: String,
     script: String,
     line: String,
@@ -86,6 +117,20 @@ pub(super) struct Summary {
     application: String,
 }
 impl Summary {
+    pub(super) fn styled_identity(&self, style: &OutputStyle) -> String {
+        let loader = match self.loader_id {
+            Some(id) => style.loader(id, self.loader_label),
+            None => style.primary(self.loader_label),
+        };
+        let suffix = match &self.loader_version {
+            Some(version) => {
+                style.primary(format!(" {version} / Minecraft {}", self.minecraft_version))
+            }
+            None => style.primary(format!(" / Minecraft {}", self.minecraft_version)),
+        };
+        format!("{loader}{suffix}")
+    }
+
     pub(super) fn details(&self) -> [[(Role, &str); 2]; 4] {
         [
             [(Role::Normal, &self.script), (Role::Primary, &self.line)],
@@ -113,11 +158,17 @@ pub(super) fn manual_command(
         "--minecraft-version",
         &metadata.minecraft_version,
     )?;
-    if let Some(loader) = metadata.loader.declaration() {
-        append_option(&mut command, "--loader", &loader.loader_type)?;
-        append_option(&mut command, "--loader-version", &loader.version)?;
-    } else {
-        command.push_str(" --loader vanilla");
+    match &metadata.loader {
+        ServerLoader::Known { kind, version } => {
+            append_option(&mut command, "--loader", kind.as_str())?;
+            append_option(&mut command, "--loader-version", version)?;
+        }
+        ServerLoader::Vanilla => {
+            command.push_str(" --loader vanilla");
+        }
+        ServerLoader::Unrecognized => {
+            command.push_str(" --loader unrecognized");
+        }
     }
     if let Some(draft) = &candidate.configuration {
         append_launch_options(&mut command, &draft.launch)?;
@@ -223,6 +274,7 @@ pub(super) fn ambiguous(candidates: &[Candidate]) -> anyhow::Error {
             main,
             entry,
             application,
+            ..
         } = summary(candidate);
         let location = format!("{script}{line}");
         tip.extend(rich!(

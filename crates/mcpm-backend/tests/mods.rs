@@ -23,7 +23,7 @@ use mcpm_lib::local::{
         CacheLinkPreference,
         mods::{MetadataRefresh, ModsCacheDir, ModsCacheSelection},
     },
-    modloader::BUILTIN_LOADERS,
+    modloader::ModLoaderKind,
 };
 use serde_json::json;
 use std::{
@@ -133,7 +133,7 @@ async fn list_cache_counts_are_per_file_not_query_or_nested_row_and_do_not_publi
         fs::create_dir(&mods)?;
         let cache = ModsCacheDir::initialize(root.path().join("cache"))?;
         let full = cache.import(&fixture("complex-mod.jar"), CacheLinkPreference::Copy)?;
-        cache.refresh_metadata(full, &BUILTIN_LOADERS, MetadataRefresh::Force)?;
+        cache.refresh_metadata(full, ModLoaderKind::ALL, MetadataRefresh::Force)?;
         cache.export_file(
             &full,
             &mods.join("full.jar.disabled"),
@@ -143,12 +143,7 @@ async fn list_cache_counts_are_per_file_not_query_or_nested_row_and_do_not_publi
             &fixture("dependency-problems/mods/fabric_only.jar"),
             CacheLinkPreference::Copy,
         )?;
-        let fabric = BUILTIN_LOADERS
-            .iter()
-            .filter(|(id, _)| id.as_str() == "fabric")
-            .map(|(id, loader)| (id.clone(), loader.clone()))
-            .collect();
-        cache.refresh_metadata(partial, &fabric, MetadataRefresh::Force)?;
+        cache.refresh_metadata(partial, &[ModLoaderKind::Fabric], MetadataRefresh::Force)?;
         cache.export_file(
             &partial,
             &mods.join("partial.jar"),

@@ -1,13 +1,6 @@
 //! Directory graph construction across file status, cache and worker boundaries.
 
-use std::{
-    collections::HashMap,
-    fs,
-    io::Write,
-    path::Path,
-    sync::{Arc, Condvar, Mutex},
-    time::Duration,
-};
+use std::{fs, io::Write, path::Path};
 
 use anyhow::Result;
 use mcpm_exec::error::ErrorReport;
@@ -17,7 +10,7 @@ use mcpm_lib::local::{
         mods::{MetadataRefresh, ModsCacheDir, ModsCacheSelection},
     },
     mcmod::{
-        ModDirectory, ModEntry, ModMeta,
+        ModDirectory,
         dependency::graph::{
             DependencyGraph,
             build::{self, BuildOptions},
@@ -26,68 +19,10 @@ use mcpm_lib::local::{
             storage,
         },
     },
-    modloader::{BUILTIN_LOADERS, LoaderId, ModLoader, ModLoaderMeta},
+    modloader::ModLoaderKind,
     runtime::RuntimeEnvironment,
 };
 use serde_json::{Value, json};
-
-type Loaders = HashMap<LoaderId, ModLoaderMeta>;
-
-#[derive(Debug, Default)]
-struct Calls {
-    filenames: Vec<String>,
-    active: usize,
-    peak: usize,
-}
-
-#[derive(Debug, Default)]
-struct CountingLoader {
-    calls: Mutex<Calls>,
-    overlap: Condvar,
-    wait_for_overlap: bool,
-}
-
-impl ModLoader for CountingLoader {
-    fn metadata(&self) -> &ModLoaderMeta {
-        &BUILTIN_LOADERS["fabric"]
-    }
-
-    fn try_identify(&self, entry: &ModEntry) -> Result<Option<ModMeta>> {
-        let mut calls = self.calls.lock().unwrap();
-        calls.filenames.push(entry.filename().into());
-        calls.active += 1;
-        calls.peak = calls.peak.max(calls.active);
-        self.overlap.notify_all();
-        let mut timed_out = false;
-        if self.wait_for_overlap && calls.peak == 1 {
-            // Hold the first inspection until another worker enters, with a bounded wait.
-            let (guard, timeout) = self
-                .overlap
-                .wait_timeout_while(calls, Duration::from_secs(3), |calls| calls.peak < 2)
-                .unwrap();
-            calls = guard;
-            timed_out = timeout.timed_out();
-        }
-        if timed_out {
-            calls.active -= 1;
-            drop(calls);
-            panic!("parallel inspections did not overlap");
-        }
-        drop(calls);
-        let result = self.metadata().instance().try_identify(entry);
-        self.calls.lock().unwrap().active -= 1;
-        result
-    }
-}
-
-fn loaders(wait_for_overlap: bool) -> (Loaders, Arc<CountingLoader>) {
-    let probe = Arc::new(CountingLoader {
-        wait_for_overlap,
-        ..Default::default()
-    });
-    let fabric = ModLoaderMeta::new("fabric".into(), "Fabric".into(), probe.clone());
-    ([(fabric.id().clone(), fabric)].into(), probe)
-}
 
 fn jar(path: &Path, manifest: Option<Value>) -> Result<()> {
     let mut zip = zip::ZipWriter::new(fs::File::create(path)?);
@@ -116,10 +51,7 @@ fn fixture(dir: &Path) -> Result<()> {
 
 fn versions<'a>(graph: &'a DependencyGraph, id: &str) -> Vec<&'a str> {
     graph
-        .node(&DependencyIdentifier::new(
-            &BUILTIN_LOADERS["fabric"],
-            id.into(),
-        ))
+        .node(&DependencyIdentifier::new(ModLoaderKind::Fabric, id.into()))
         .unwrap()
         .candidates()
         .iter()
@@ -132,7 +64,7 @@ fn versions<'a>(graph: &'a DependencyGraph, id: &str) -> Vec<&'a str> {
 
 fn scan(
     directory: &ModDirectory,
-    loaders: &Loaders,
+    loaders: &[ModLoaderKind],
     options: &BuildOptions<'_>,
     total: usize,
 ) -> Result<(DependencyGraph, Vec<ErrorReport>)> {
@@ -163,13 +95,12 @@ fn disabled_files_only_contribute_when_requested() -> Result<()> {
     let dir = ModDirectory::new(root.path().into())?;
     let env = RuntimeEnvironment::new().with_mods_cache(None);
     let options = BuildOptions::new(&env);
-    let (loaders, probe) = loaders(false);
+    let loaders = [ModLoaderKind::Fabric];
     let (graph, errors) = scan(&dir, &loaders, &options, 1)?;
     assert_eq!(versions(&graph, "a"), ["2.0"]);
     assert!(versions(&graph, "lib").is_empty());
     assert!(graph.identification_failures().is_empty());
     assert!(errors.is_empty());
-    assert_eq!(probe.calls.lock().unwrap().filenames, ["a-2.0.jar"]);
 
     let (graph, errors) = scan(&dir, &loaders, &options.with_include_disabled(true), 4)?;
     assert_eq!(versions(&graph, "a"), ["1.0", "2.0"]);
@@ -183,14 +114,14 @@ fn disabled_files_only_contribute_when_requested() -> Result<()> {
 }
 
 #[test]
-fn recognized_and_unrecognized_cache_hits_bypass_inspection_without_importing_misses() -> Result<()>
-{
+fn recognized_and_unrecognized_cache_hits_preserve_read_only_cache_without_importing_misses()
+-> Result<()> {
     let root = tempfile::tempdir()?;
     let mods = root.path().join("mods");
     fs::create_dir(&mods)?;
     let dir = ModDirectory::new(mods.clone())?;
     let cache = ModsCacheDir::initialize(root.path().join("cache"))?;
-    let (loaders, probe) = loaders(false);
+    let loaders = [ModLoaderKind::Fabric];
     let mut saved = Vec::new();
     for (filename, manifest) in [
         (
@@ -200,16 +131,22 @@ fn recognized_and_unrecognized_cache_hits_bypass_inspection_without_importing_mi
         ("plain.jar", None),
     ] {
         let source = root.path().join(filename);
+        let has_manifest = manifest.is_some();
         jar(&source, manifest)?;
         let key = cache.import(&source, CacheLinkPreference::Copy)?;
         let digest = cache.refresh_metadata(key, &loaders, MetadataRefresh::Force)?;
+        if has_manifest {
+            // A distinct cached version makes a silent fallback to live identification observable.
+            let mut metadata: Value = serde_json::from_slice(&fs::read(digest.digest_path())?)?;
+            metadata["loaders"]["fabric"]["mods"][0]["version"] = "cached".into();
+            fs::write(digest.digest_path(), serde_json::to_vec(&metadata)?)?;
+        }
         cache.export_file(&key, &mods.join(filename), CacheLinkPreference::HardLink)?;
         saved.push((
             digest.digest_path().to_owned(),
             fs::read(digest.digest_path())?,
         ));
     }
-    probe.calls.lock().unwrap().filenames.clear();
     let uncached = mods.join("uncached.jar");
     jar(
         &uncached,
@@ -221,10 +158,9 @@ fn recognized_and_unrecognized_cache_hits_bypass_inspection_without_importing_mi
     }));
     let (graph, errors) = scan(&dir, &loaders, &BuildOptions::new(&env), 3)?;
     assert!(errors.is_empty());
-    assert_eq!(versions(&graph, "cached"), ["1"]);
+    assert_eq!(versions(&graph, "cached"), ["cached"]);
     assert_eq!(versions(&graph, "uncached"), ["2"]);
     assert_eq!(graph.nodes().count(), 2);
-    assert_eq!(probe.calls.lock().unwrap().filenames, ["uncached.jar"]);
     assert!(cache.find_metadata(&uncached)?.is_none());
     assert_eq!(cache.scan()?.len(), 2);
     for (path, bytes) in saved {
@@ -244,7 +180,7 @@ fn invalid_cache_fails_before_progress_with_only_disabled_files() -> Result<()> 
     let expected = env.mods_cache().unwrap_err();
     let error = build::build_with_progress(
         &ModDirectory::new(root.path().into())?,
-        &BUILTIN_LOADERS,
+        ModLoaderKind::ALL,
         &BuildOptions::new(&env),
         |_| panic!("unexpected diagnostic"),
         |_, _| panic!("unexpected progress"),
@@ -269,17 +205,10 @@ fn overlapping_inspections_preserve_snapshot_and_failure_order() -> Result<()> {
     fs::write(root.path().join("worse.jar"), b"bad zip")?;
     let env = RuntimeEnvironment::new().with_mods_cache(None);
     let dir = ModDirectory::new(root.path().into())?;
+    let loaders = [ModLoaderKind::Fabric, ModLoaderKind::Forge];
     let run = |workers| -> Result<_> {
-        let (mut loaders, probe) = loaders(workers > 1);
-        loaders.insert("forge".into(), BUILTIN_LOADERS["forge"].clone());
         let options = BuildOptions::new(&env).with_parallelism(workers);
         let (graph, errors) = scan(&dir, &loaders, &options, 12)?;
-        let peak = probe.calls.lock().unwrap().peak;
-        if workers == 1 {
-            assert_eq!(peak, 1);
-        } else {
-            assert!((2..=workers).contains(&peak));
-        }
         let failures = graph.identification_failures();
         assert_eq!(errors.len(), 4);
         let order: Vec<_> = failures

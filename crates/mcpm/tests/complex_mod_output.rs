@@ -5,7 +5,7 @@ use std::process::Command;
 
 use mcpm_lib::local::{
     mcmod::{self, IdentificationErrorAction, ModEntry, ModMeta},
-    modloader::BUILTIN_LOADERS,
+    modloader::ModLoaderKind,
 };
 
 /// Exercise the real clap dispatch, all three parsers, nested archives, and output.
@@ -14,7 +14,7 @@ fn complex_mod_tree_and_output_match_reviewed_expectations() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let file = mcmod::open(
         ModEntry::new(fixtures.join("complex-mod.jar")).unwrap(),
-        BUILTIN_LOADERS.clone(),
+        ModLoaderKind::ALL,
         &mcpm_lib::local::runtime::RuntimeEnvironment::new().with_mods_cache(None),
         |_, _, _, _| IdentificationErrorAction::Abort,
     )
@@ -22,7 +22,7 @@ fn complex_mod_tree_and_output_match_reviewed_expectations() {
     .file;
     assert_eq!(file.metadata.len(), 3);
     for metadata in &file.metadata {
-        let fml = matches!(metadata.loader.id().as_str(), "forge" | "neoforge");
+        let fml = matches!(metadata.loader, ModLoaderKind::Forge | ModLoaderKind::NeoForge);
         assert_eq!(metadata.mods.len(), if fml { 2 } else { 1 });
         assert_eq!(metadata.nested.len(), 3);
         assert_eq!(metadata.nested[1].meta.mods.len(), if fml { 3 } else { 1 });
@@ -30,7 +30,7 @@ fn complex_mod_tree_and_output_match_reviewed_expectations() {
             !metadata.nested[2].meta.has_mods(),
             "plain library must be retained without inventing mods"
         );
-        assert_loader_tree(metadata, metadata.loader.id().as_str());
+        assert_loader_tree(metadata, metadata.loader.as_str());
     }
 
     for (command, options, expected) in [
@@ -95,7 +95,7 @@ fn complex_mod_tree_and_output_match_reviewed_expectations() {
 }
 
 fn assert_loader_tree(metadata: &ModMeta, loader: &str) {
-    assert_eq!(metadata.loader.id().as_str(), loader);
+    assert_eq!(metadata.loader.as_str(), loader);
     for child in &metadata.nested {
         assert!(!child.path.starts_with('/'));
         assert!(!child.path.contains('!'));

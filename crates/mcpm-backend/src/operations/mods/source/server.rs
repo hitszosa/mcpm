@@ -1,32 +1,43 @@
 //! Host-owned compatibility defaults, with explicit per-field intent from CLI expressions.
 
+use std::path::PathBuf;
+
 use anyhow::{Context as _, Result};
 use mcpm_lib::local::{
     mc::server::{MinecraftServer, ServerLoader},
-    modloader::LoaderInfo,
+    modloader::ModLoaderInfo,
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
-/// Loads a registered local server and verifies that it declares a supported built-in mod loader.
-pub(crate) fn load_modded_server(path: PathBuf) -> Result<(MinecraftServer, LoaderInfo)> {
+/// Explains why a registered server does not provide a mod loader capability.
+pub(crate) fn no_mod_loader_reason(server: &MinecraftServer) -> String {
+    match &server.metadata().loader {
+        ServerLoader::Vanilla => format!(
+            "server {:?} is Vanilla and has no mod loader",
+            server.path()
+        ),
+        ServerLoader::Unrecognized => {
+            format!("server {:?} has an unrecognized loader", server.path())
+        }
+        ServerLoader::Known { kind, .. } if server.plugin_loader().is_some() => format!(
+            "server {:?} uses {} (a plugin server core) and has no mod loader",
+            server.path(),
+            kind.name()
+        ),
+        ServerLoader::Known { kind, .. } => format!(
+            "server {:?} uses {} and has no mod loader",
+            server.path(),
+            kind.name()
+        ),
+    }
+}
+
+/// Loads a registered local server and verifies that its host loader supports mods.
+pub(crate) fn load_modded_server(path: PathBuf) -> Result<(MinecraftServer, ModLoaderInfo)> {
     let server = crate::workspace::load_local(path)?;
     let loader = server
-        .resolved_loader()
-        .with_context(|| match &server.metadata().loader {
-            ServerLoader::Vanilla => format!(
-                "server {:?} is Vanilla and has no mod loader",
-                server.path()
-            ),
-            ServerLoader::Unrecognized => {
-                format!("server {:?} has an unrecognized loader", server.path())
-            }
-            ServerLoader::Modded(loader) => format!(
-                "server {:?} declares unsupported mod loader {:?}",
-                server.path(),
-                loader.loader_type
-            ),
-        })?;
+        .mod_loader()
+        .with_context(|| no_mod_loader_reason(&server))?;
     Ok((server, loader))
 }
 
@@ -50,7 +61,7 @@ impl Context {
             versions.push(server.metadata().minecraft_version.clone());
         }
         if need_loader {
-            loaders.push(loader.loader.id().as_str().to_owned());
+            loaders.push(loader.loader.instance().source_loader_id().to_owned());
         }
         Ok(())
     }

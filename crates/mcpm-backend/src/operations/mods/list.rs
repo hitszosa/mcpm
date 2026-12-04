@@ -40,8 +40,8 @@ impl Operation for List {
             let mut source_loaders = if resolved.hide_unrecognized {
                 resolved
                     .loaders
-                    .keys()
-                    .map(|id| id.as_str().to_owned())
+                    .iter()
+                    .map(|kind| kind.instance().source_loader_id().to_owned())
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()

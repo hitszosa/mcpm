@@ -126,15 +126,15 @@ impl Formatter {
             return Value::Flat(vec![
                 Piece::new(format!("[{file}-"), Paint::Plain),
                 Piece::new(
-                    record.loader.id().as_str(),
-                    loader_style(record.loader.id().as_str()),
+                    record.loader.as_str(),
+                    loader_style(record.loader.as_str()),
                 ),
                 Piece::new(format!("{suffix}]"), Paint::Plain),
             ]);
         }
         let mut parts = vec![format!("[{file}]")];
         if multiple_loaders {
-            parts.push(format!("[{}]", record.loader.id().as_str()));
+            parts.push(format!("[{}]", record.loader.as_str()));
         }
         parts.extend(
             record
@@ -147,7 +147,7 @@ impl Formatter {
         }
         self.tree(
             parts,
-            multiple_loaders.then(|| loader_style(record.loader.id().as_str())),
+            multiple_loaders.then(|| loader_style(record.loader.as_str())),
         )
     }
 

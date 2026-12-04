@@ -3,7 +3,7 @@
 use mcpm_lib::local::runtime::RuntimeEnvironment;
 use std::{collections::HashMap, sync::Arc};
 
-use mcpm_lib::local::modloader::BUILTIN_LOADERS;
+use mcpm_lib::local::modloader::ModLoaderKind;
 
 use super::ScanSession;
 
@@ -30,7 +30,7 @@ fn normalized_duplicates_share_success_and_failure_but_disabled_alias_is_separat
         root.path().join("invalid.txt"),
     ];
     let environment = RuntimeEnvironment::new().with_mods_cache(None);
-    let mut scan = ScanSession::new(BUILTIN_LOADERS.clone(), &environment).with_parallelism(3);
+    let mut scan = ScanSession::new(ModLoaderKind::ALL.to_vec(), &environment).with_parallelism(3);
     let mut files = HashMap::new();
     let mut fresh = 0;
     scan.batch(

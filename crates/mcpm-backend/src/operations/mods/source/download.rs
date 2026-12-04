@@ -25,7 +25,8 @@ use thiserror::Error;
 use tokio::sync::{OnceCell, watch};
 
 use super::{
-    Configuration, TargetSpecError, build_source_with_config, combine_source_errors, server,
+    Configuration, TargetSpecError, build_source_with_config, combine_source_errors,
+    ensure_selected_source, server,
     target::{parse_prefix, validate_project, validate_segment},
     validate_unique_sources,
 };
@@ -344,14 +345,11 @@ fn validate_items(items: &[DownloadItem], sources: &[PlannedSource]) -> Result<(
     for item in items {
         if let DownloadItem::Spec(spec) = item {
             spec.validate()?;
-            if let Some(source) = &spec.source {
-                ensure!(
-                    sources.iter().any(|candidate| candidate.id.0 == *source),
-                    "target {:?} specifies source {:?}, which is not in the selected sources",
-                    spec.raw,
-                    source
-                );
-            }
+            ensure_selected_source(
+                sources.iter().map(|candidate| candidate.id.0.as_str()),
+                spec.source.as_deref(),
+                &spec.raw,
+            )?;
         }
     }
     Ok(())
@@ -414,7 +412,7 @@ fn resolve_target(
             let mods = server
                 .mods()
                 .with_context(|| format!("server {:?} has no mod directory", server.path()))?;
-            query.loaders = vec![loader.loader.id().as_str().to_owned()];
+            query.loaders = vec![loader.loader.instance().source_loader_id().to_owned()];
             if default_version && query.game_versions.is_empty() {
                 query
                     .game_versions
@@ -1009,8 +1007,9 @@ mod tests {
     use async_trait::async_trait;
     use mcpm_lib::{
         download::DownloadOptions,
-        local::mc::server::{
-            MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, ServerModLoader,
+        local::{
+            loader::LoaderKind,
+            mc::server::{MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader},
         },
         source::{
             FilePage, Project, ProjectInfo, ProjectRef, ResolvedProject, SearchPage, SearchQuery,
@@ -1118,10 +1117,10 @@ mod tests {
             MinecraftServerMetadata {
                 version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
-                loader: ServerLoader::Modded(ServerModLoader {
-                    loader_type: "fabric".into(),
+                loader: ServerLoader::Known {
+                    kind: LoaderKind::Fabric,
                     version: "0.16.10".into(),
-                }),
+                },
             },
         )
         .unwrap();

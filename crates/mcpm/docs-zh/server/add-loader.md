@@ -1,6 +1,6 @@
 # `mcpm add-loader`
 
-为已登记的 v4 原版（Vanilla）服务端原地安装 `forge`、`fabric` 或 `neoforge`。
+为已登记的 v5 原版（Vanilla）服务端原地安装 `forge`、`fabric` 或 `neoforge`。`add-loader` 不接受独立服务端核心（`paper`、`purpur`、`folia`、`leaves`）；请改用 [`mcpm new --loader <核心>`](new.md) 创建新服务端。
 
 ```text
 mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
@@ -10,7 +10,7 @@ mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
 
 | 参数或选项 | 说明 |
 | --- | --- |
-| `<LOADER[:VERSION]>` | 加载器家族（`forge`、`fabric`、`neoforge`），可附带 `:<version>`（如 `fabric:0.16.10`）。 |
+| `<LOADER[:VERSION]>` | Mod 加载器（`forge`、`fabric`、`neoforge`），可附带 `:<version>`（如 `fabric:0.16.10`）。独立服务端核心（`paper`、`purpur`、`folia`、`leaves`）会被拒绝。 |
 | `-s`, `--server <PATH>` | 已登记的原版服务端目录，默认 `.`。 |
 | `-L`, `--loader-version <VERSION>` | 精确加载器版本，与内联 `:<version>` 互斥。省略时选择当前 Minecraft 版本的推荐或最新版本。 |
 | `--source <SOURCE1,SOURCE2,...>` | 按顺序使用的下载源：`bmclapi`、`official`。可重复传入或逗号分隔，替换默认的 `bmclapi,official`。 |
@@ -31,7 +31,7 @@ mcpm --ssh 'ssh user@host' add-loader fabric --server /srv/minecraft
 
 目标服务端需同时满足：
 
-- 在 `.mcpm/server.json` 中登记为 v4 `Vanilla` 服务端。
+- 在 `.mcpm/server.json` 中登记为 v5 `Vanilla` 服务端（模组端、插件核心、Unrecognized 与旧版 v1–v4 登记均会被拒绝；旧版登记需先执行 `mcpm info --upgrade` 升级）。
 - 当前未运行。
 - `launch.toml` 适用于当前主机平台（或平台无关），使用 `-jar` 入口，且指向的原版 JAR 与登记的 Minecraft 版本一致。
 - `process.workingDirectory` 位于服务端目录以内。

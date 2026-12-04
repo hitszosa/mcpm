@@ -1,24 +1,12 @@
-//! Typed errors owned by this module.
+//! Typed errors owned by Fabric mod archive identification.
 
 use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// Errors reported by the Fabric identification boundary.
+/// Errors reported by the Fabric mod archive identification boundary.
 #[derive(Debug, Error)]
 pub enum FabricError {
-    #[error("Fabric: failed to identify server launch")]
-    ServerIdentification {
-        #[source]
-        source: anyhow::Error,
-    },
-    /// Recognized client library declarations are invalid.
-    #[error("Fabric: failed to identify client loader version")]
-    ClientIdentification {
-        #[source]
-        source: crate::local::modloader::impls::ClientLibraryError,
-    },
-
     /// The archive could not be opened or decoded as ZIP.
     #[error("Fabric: failed to open mod archive {path:?}")]
     OpenArchive {

@@ -24,14 +24,14 @@ pub(crate) mod neoforge;
 /// Supported mod loader families whose installers can be resolved and downloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum LoaderFamily {
+pub enum InstallerKind {
     Forge,
     NeoForge,
     Fabric,
 }
 
-impl LoaderFamily {
-    pub fn as_str(&self) -> &'static str {
+impl InstallerKind {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Forge => "forge",
             Self::NeoForge => "neoforge",
@@ -40,7 +40,17 @@ impl LoaderFamily {
     }
 }
 
-impl fmt::Display for LoaderFamily {
+impl From<InstallerKind> for crate::local::loader::LoaderKind {
+    fn from(family: InstallerKind) -> Self {
+        match family {
+            InstallerKind::Forge => Self::Forge,
+            InstallerKind::NeoForge => Self::NeoForge,
+            InstallerKind::Fabric => Self::Fabric,
+        }
+    }
+}
+
+impl fmt::Display for InstallerKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
@@ -53,26 +63,26 @@ impl fmt::Display for LoaderFamily {
 /// version catalogs again.
 #[derive(Debug, Clone)]
 pub struct InstallerRelease {
-    family: LoaderFamily,
+    kind: InstallerKind,
     loader_version: String,
     request: DownloadRequest,
 }
 
 impl InstallerRelease {
     pub(super) fn new(
-        family: LoaderFamily,
+        kind: InstallerKind,
         loader_version: String,
         request: DownloadRequest,
     ) -> Self {
         Self {
-            family,
+            kind,
             loader_version,
             request,
         }
     }
 
-    pub fn family(&self) -> LoaderFamily {
-        self.family
+    pub fn kind(&self) -> InstallerKind {
+        self.kind
     }
 
     pub fn loader_version(&self) -> &str {
@@ -107,7 +117,7 @@ impl InstallerRelease {
             .with_context(|| {
                 format!(
                     "failed to download {} {} installer",
-                    self.family, self.loader_version
+                    self.kind, self.loader_version
                 )
             })
     }
@@ -116,7 +126,7 @@ impl InstallerRelease {
 /// Resolves a compatible loader installer for `minecraft_version` without progress events.
 pub async fn resolve(
     downloader: &Downloader,
-    family: LoaderFamily,
+    family: InstallerKind,
     minecraft_version: &str,
     loader_version: Option<&str>,
 ) -> Result<InstallerRelease> {
@@ -134,7 +144,7 @@ pub async fn resolve(
 /// catalog and `.sha1` metadata progress events.
 pub async fn resolve_with_progress(
     downloader: &Downloader,
-    family: LoaderFamily,
+    family: InstallerKind,
     minecraft_version: &str,
     loader_version: Option<&str>,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
@@ -151,13 +161,13 @@ pub async fn resolve_with_progress(
     };
 
     match family {
-        LoaderFamily::Forge => {
+        InstallerKind::Forge => {
             forge::resolve(downloader, minecraft_version, loader_version, progress).await
         }
-        LoaderFamily::NeoForge => {
+        InstallerKind::NeoForge => {
             neoforge::resolve(downloader, minecraft_version, loader_version, progress).await
         }
-        LoaderFamily::Fabric => {
+        InstallerKind::Fabric => {
             fabric::resolve(downloader, minecraft_version, loader_version, progress).await
         }
     }
@@ -171,22 +181,23 @@ pub async fn resolve_with_progress(
 
 pub(super) async fn finalize_release(
     downloader: &Downloader,
-    family: LoaderFamily,
+    family: InstallerKind,
     loader_version: String,
     jar_url: Url,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
 ) -> Result<InstallerRelease> {
-    let checksums = match fetch_sha1_optional(downloader, family, &loader_version, &jar_url, progress).await? {
-        Some(sha1) => vec![sha1],
-        None => Vec::new(),
-    };
+    let checksums =
+        match fetch_sha1_optional(downloader, family, &loader_version, &jar_url, progress).await? {
+            Some(sha1) => vec![sha1],
+            None => Vec::new(),
+        };
     let request = DownloadRequest::new(jar_url, None, checksums)?;
     Ok(InstallerRelease::new(family, loader_version, request))
 }
 
 async fn fetch_sha1_optional(
     downloader: &Downloader,
-    family: LoaderFamily,
+    family: InstallerKind,
     loader_version: &str,
     jar_url: &Url,
     progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
@@ -334,7 +345,7 @@ mod tests {
         let error = runtime
             .block_on(finalize_release(
                 &downloader,
-                LoaderFamily::NeoForge,
+                InstallerKind::NeoForge,
                 "26.1.0.19-beta".into(),
                 jar_url,
                 &|event| {
@@ -345,14 +356,16 @@ mod tests {
                 },
             ))
             .unwrap_err();
-        assert!(mcpm_exec::error::contains::<ObserverAborted>(error.as_ref()));
+        assert!(mcpm_exec::error::contains::<ObserverAborted>(
+            error.as_ref()
+        ));
     }
 
     #[test]
     fn quiet_loader_apis_are_send() {
         fn assert_send(_: impl Send) {}
         fn check(downloader: &Downloader, release: &InstallerRelease, destination: &Path) {
-            assert_send(resolve(downloader, LoaderFamily::Forge, "1.20.4", None));
+            assert_send(resolve(downloader, InstallerKind::Forge, "1.20.4", None));
             assert_send(release.download_to(downloader, destination));
         }
         let _ = check;

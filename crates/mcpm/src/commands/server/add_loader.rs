@@ -1,4 +1,4 @@
-//! Installs a mod loader onto an existing registered v4 Vanilla server via `server.loader.add`.
+//! Installs a mod loader onto an existing registered Vanilla server via `server.loader.add`.
 //!
 //! Keeps all version resolution, installer execution, verification, and publication on the
 //! selected Host while rendering streaming progress, live 4-line installer activity, notices,
@@ -18,7 +18,7 @@ use mcpm_backend::operations::server::{
 };
 use mcpm_rich::rich;
 
-use super::loader_spec::LoaderSpec;
+use super::loader_spec::InstallerSpec;
 use crate::{
     cli::source::SourceArgs,
     commands::execution::Runtime,
@@ -37,8 +37,8 @@ fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.heading("Eligibility");
     help.blank();
-    help.line("  Converts an existing v4 Vanilla server registered in .mcpm/server.json in place.");
-    help.line("  Modded, unrecognized, legacy (v1-v3), or currently running servers are rejected.");
+    help.line("  Converts an existing Vanilla server registered in .mcpm/server.json in place.");
+    help.line("  Modded, plugin-core, unrecognized, legacy (v1-v4), or currently running servers are rejected.");
     help.line("  The server's launch.toml must use a -jar entry matching its registered version.");
     help.blank();
     help.heading("Files");
@@ -69,7 +69,7 @@ fn after_help() -> clap::builder::StyledStr {
 pub(super) struct AddLoaderArgs {
     /// Target mod loader: <forge|fabric|neoforge>[:<version>].
     #[arg(value_name = "LOADER[:VERSION]")]
-    loader: LoaderSpec,
+    loader: InstallerSpec,
     /// Registered Vanilla server directory; defaults to the current directory.
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,

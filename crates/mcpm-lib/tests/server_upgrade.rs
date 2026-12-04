@@ -64,7 +64,10 @@ fn legacy_confirmation_can_promote_or_preserve_without_touching_configuration() 
                 old
             );
             let updated = upgrade::apply(root.path(), &preview.revision, decision).unwrap();
-            assert_eq!(updated.metadata_version(), 4);
+            assert_eq!(
+                updated.metadata_version(),
+                mcpm_lib::local::mc::server::SERVER_METADATA_VERSION
+            );
             assert_eq!(updated.metadata().loader, expected);
             assert_eq!(updated.metadata().minecraft_version, "1.12.2");
             assert_eq!(fs::read(root.path().join("launch.toml")).unwrap(), before);
@@ -204,20 +207,63 @@ fn concrete_loader_is_preserved_and_current_registration_is_a_bytewise_noop() {
     legacy(
         root.path(),
         3,
-        json!({"type":"unsupported-loader","version":"2.0"}),
+        json!({"type":"fabric","version":"0.16.10"}),
     );
     fs::write(root.path().join("launch.toml"), "broken irrelevant TOML [").unwrap();
     let preview = upgrade::prepare(root.path()).unwrap();
     let server = upgrade::apply(root.path(), &preview.revision, UpgradeDecision::Preserve).unwrap();
-    let declaration = server.metadata().loader.declaration().unwrap();
-    assert_eq!(declaration.loader_type, "unsupported-loader");
-    assert_eq!(declaration.version, "2.0");
+    let (kind, version) = server.metadata().loader.known().unwrap();
+    assert_eq!(kind.as_str(), "fabric");
+    assert_eq!(version, "0.16.10");
     let before = fs::read(root.path().join(".mcpm/server.json")).unwrap();
     let current = upgrade::prepare(root.path()).unwrap();
-    assert_eq!(current.from_version, 4);
+    assert_eq!(
+        current.from_version,
+        mcpm_lib::local::mc::server::SERVER_METADATA_VERSION
+    );
     upgrade::apply(root.path(), &current.revision, UpgradeDecision::Preserve).unwrap();
     assert_eq!(
         fs::read(root.path().join(".mcpm/server.json")).unwrap(),
         before
     );
+}
+
+#[test]
+fn v4_upgrade_preserves_known_and_normalizes_unknown_loader_types_to_unrecognized() {
+    let root = tempfile::tempdir().unwrap();
+    legacy(
+        root.path(),
+        4,
+        json!({"type": "custom-hybrid", "version": "1.2.3"}),
+    );
+    let preview = upgrade::prepare(root.path()).unwrap();
+    assert_eq!(preview.from_version, 4);
+    assert!(preview.vanilla.is_none());
+    assert_eq!(
+        preview.dropped_unsupported_loader.as_deref(),
+        Some("custom-hybrid")
+    );
+    assert!(
+        preview
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("custom-hybrid"))
+    );
+    let updated = upgrade::apply(root.path(), &preview.revision, UpgradeDecision::Preserve).unwrap();
+    assert_eq!(
+        updated.metadata_version(),
+        mcpm_lib::local::mc::server::SERVER_METADATA_VERSION
+    );
+    assert_eq!(updated.metadata().loader, ServerLoader::Unrecognized);
+
+    let root = tempfile::tempdir().unwrap();
+    legacy(root.path(), 4, json!({"type": "vanilla"}));
+    let preview = upgrade::prepare(root.path()).unwrap();
+    assert_eq!(preview.from_version, 4);
+    assert_eq!(
+        preview.reason.as_deref(),
+        Some("The declared loader identity will be preserved.")
+    );
+    let updated = upgrade::apply(root.path(), &preview.revision, UpgradeDecision::Preserve).unwrap();
+    assert_eq!(updated.metadata().loader, ServerLoader::Vanilla);
 }

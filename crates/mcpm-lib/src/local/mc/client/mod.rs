@@ -33,6 +33,6 @@ pub use path::ResourcePathError;
 pub use version::{BrokenVersion, MinecraftVersion, MinecraftVersionError, NormalVersion};
 
 /// Compatibility name for a recognized loader and its declared version.
-pub use crate::local::modloader::LoaderInfo as MinecraftModLoader;
+pub use crate::local::loader::LoaderInfo as MinecraftModLoader;
 
 pub use rules::{ClientPlatform, RuleEnvironment};

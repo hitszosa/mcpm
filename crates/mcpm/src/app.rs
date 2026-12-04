@@ -19,6 +19,8 @@ pub fn run(program: Program) -> ExitCode {
         .iter()
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--raw");
+    terminal::init(raw);
+    theme::preload();
     let cli = cli::parse(
         program,
         args,
@@ -28,7 +30,6 @@ pub fn run(program: Program) -> ExitCode {
             ColorChoice::Never
         },
     );
-    terminal::init(cli.common.raw);
     let result = (|| {
         let frontend = config::init()?;
         let console_level = cli

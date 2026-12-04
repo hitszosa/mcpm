@@ -2,7 +2,9 @@
 
 use anyhow::{Result, ensure};
 use clap::{Args, ValueEnum};
-use mcpm_backend::operations::mods::source::{Configuration, Description, validate_unique_sources};
+use mcpm_backend::operations::mods::source::{
+    Configuration, Description, ensure_selected_source, validate_unique_sources,
+};
 use mcpm_lib::source::ReleaseType;
 
 /// Shared release-channel CLI option for remote file listing and downloads.
@@ -77,13 +79,11 @@ impl SourcesArgs {
         explicit: Option<&str>,
         raw: &str,
     ) -> Result<()> {
-        if let Some(explicit) = explicit {
-            ensure!(
-                described.iter().any(|(_, desc)| desc.id.0 == explicit),
-                "target {raw:?} specifies source {explicit:?}, which is not in the selected sources",
-            );
-        }
-        Ok(())
+        ensure_selected_source(
+            described.iter().map(|(_, desc)| desc.id.0.as_str()),
+            explicit,
+            raw,
+        )
     }
 }
 

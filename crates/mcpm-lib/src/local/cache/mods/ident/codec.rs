@@ -33,6 +33,7 @@ impl Snapshot {
         let summary = FileSummary {
             size,
             sha1: self.sha1.clone(),
+            sha256: None,
             murmur2: None,
         };
         self.version == VERSION

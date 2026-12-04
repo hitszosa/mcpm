@@ -122,7 +122,7 @@ printf '%s\n' create create-steam-n-rails | mcpm-tools mods source files -H --ra
 
 - **固定文件（`--selected`）**：仅在传入单个项目时可用。文件不存在或不属于该项目时会报错。TUI 中固定文件置顶显示在 `Selected` 区域并在原列表位置保留条目（名称使用主色区分）；Console 与 Raw 中仅在首位输出一次。Raw 模式下固定文件的 `index` 为空、`selected` 为 `true`。
 - **依赖列（`dependencies` / `-C D`）**：以逗号分隔的 `<类型>:<目标>` 列表输出文件声明的依赖，例如 `required:P7dR8mSH,optional:gvQqBUqZ`；指向具体文件时表示为 `<project>@file:<file_id>` 或 `file:<file_id>`。Console 卡片在存在依赖时额外展示 `Dependencies` 行。
-- **统一列集合**：Raw 模式与显式选列使用同一组 14 列顺序：`index`、`selected`、`source`、`project`、`id`、`name`、`version`、`release`、`game_versions`、`loaders`、`filename`、`size`、`dependencies`、`url`。
+- **统一列集合**：Raw 模式与显式选列使用同一组 14 列顺序：`index`、`selected`、`source`、`project`、`id`、`name`、`version`、`release`、`game_versions`、`loaders`、`filename`、`size`、`dependencies`、`url`（`--columns` 同时接受 `game-versions` 与 `game_versions`，Raw 表头输出 `game_versions`）。
 - **TUI 浏览**：单项目且未指定 `-N` 或显式列时在终端默认进入 TUI，绑定到命中来源进行分页。按 `Tab` / `Shift-Tab` 在文件列表与详情间切换，`Up`/`Down` 或 `j`/`k` 移动选择，`PageUp`/`PageDown` 翻屏，`Left`/`Right` 或 `p`/`n` 请求上一页/下一页远程结果，`Home`/`End` 跳至首尾，`Enter` 展开/折叠详情，`c` 复制当前字段，`Esc` 或 `q` 退出。传入多个项目时自动使用列表输出。
 
 ---
@@ -187,7 +187,7 @@ mcpm-tools mods source identify [OPTIONS] [PATH]...
 | `--source <SOURCE>` | 指定来源，可重复或逗号分隔；替换默认来源列表。 |
 | `--sources <SOURCES>` | 逗号分隔的来源列表；替换默认来源列表。 |
 | `-f`, `--force` | 绕过只读识别缓存命中，强制向所有已选来源重新发起远程查询。 |
-| `-p`, `--parallelism <COUNT>` | 最大并发文件识别数（正整数，默认 `10`）；输出仍保持输入顺序。 |
+| `-p`, `--parallelism <COUNT>` | 最大并发文件识别数（正整数，默认取执行主机 `backend/runtime.toml` 的 `[execution].parallelism`，初始为 `10`）；输出仍保持输入顺序。 |
 | `-C <IPOJFABRSQCG>` | 按紧凑字母选择列：默认 `IPOJFABRS`（`index`、`path`、`source`、`project`、`id`、`filename`、`size`、`role`、`status`），可选 `Q`=query_status、`C`=cache_coverage、`G`=origin。 |
 | `--columns <COLUMNS>` | 逗号分隔的列名，与 `-C`、`--column` 合并生效。 |
 | `--column <COLUMN>` | 单个列名，可重复指定。 |

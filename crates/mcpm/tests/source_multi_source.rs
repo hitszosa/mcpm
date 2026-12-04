@@ -131,6 +131,18 @@ fn duplicate_and_unselected_sources_fail_locally_without_emitting_headers() {
         String::from_utf8_lossy(&unselected_download.stderr)
             .contains("not in the selected sources")
     );
+
+    let missing_identify = run_bin(
+        tools,
+        root.path(),
+        &["mods", "source", "identify", "-H", "missing.jar"],
+    );
+    assert!(!missing_identify.status.success(), "{missing_identify:?}");
+    assert!(
+        missing_identify.stdout.is_empty(),
+        "failed identify must not emit orphan headers: {:?}",
+        String::from_utf8_lossy(&missing_identify.stdout)
+    );
 }
 
 #[test]

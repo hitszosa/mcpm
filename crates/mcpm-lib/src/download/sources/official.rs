@@ -6,9 +6,11 @@ use anyhow::Result;
 use crate::download::{
     OfficialEndpoints, authlib_injector,
     catalog::{
-        AuthlibBuildInfo, Catalog, CatalogEndpoint, FabricInstallerEntry, FabricLoaderEntry,
-        ForgePromotions, ForgeVersionEntry, MinecraftVersionList, NeoForgeVersionEntry,
+        AuthlibBuildInfo, Catalog, CatalogEndpoint, CoreBuildEntry, CoreVersionList,
+        FabricInstallerEntry, FabricLoaderEntry, ForgePromotions, ForgeVersionEntry,
+        MinecraftVersionList, NeoForgeVersionEntry, PurpurBuildDetail, PurpurBuildList,
     },
+    core::{CoreKind, leaves, papermc, purpur},
     loader::{fabric, forge, neoforge},
     mojang,
 };
@@ -59,6 +61,28 @@ impl OfficialCatalog {
     pub fn fabric_installers_endpoint() -> Result<CatalogEndpoint<Vec<FabricInstallerEntry>>> {
         fabric::official_installers_endpoint(&OfficialEndpoints::default())
     }
+
+    pub fn core_versions_endpoint(kind: CoreKind) -> Result<CatalogEndpoint<CoreVersionList>> {
+        core_versions_for(&OfficialEndpoints::default(), kind)
+    }
+
+    pub fn core_builds_endpoint(
+        kind: CoreKind,
+        mc: &str,
+    ) -> Result<Option<CatalogEndpoint<Vec<CoreBuildEntry>>>> {
+        core_builds_for(&OfficialEndpoints::default(), kind, mc)
+    }
+
+    pub fn purpur_builds_endpoint(mc: &str) -> Result<CatalogEndpoint<PurpurBuildList>> {
+        purpur::official_builds_endpoint(&OfficialEndpoints::default(), mc)
+    }
+
+    pub fn purpur_build_detail_endpoint(
+        mc: &str,
+        build: &str,
+    ) -> Result<CatalogEndpoint<PurpurBuildDetail>> {
+        purpur::official_build_detail_endpoint(&OfficialEndpoints::default(), mc, build)
+    }
 }
 
 impl Catalog for OfficialCatalog {
@@ -103,5 +127,58 @@ impl Catalog for OfficialCatalog {
 
     fn fabric_installers(&self) -> Result<Option<CatalogEndpoint<Vec<FabricInstallerEntry>>>> {
         Ok(Some(fabric::official_installers_endpoint(&self.endpoints)?))
+    }
+
+    fn core_versions(&self, kind: CoreKind) -> Result<Option<CatalogEndpoint<CoreVersionList>>> {
+        Ok(Some(core_versions_for(&self.endpoints, kind)?))
+    }
+
+    fn core_builds(
+        &self,
+        kind: CoreKind,
+        mc: &str,
+    ) -> Result<Option<CatalogEndpoint<Vec<CoreBuildEntry>>>> {
+        core_builds_for(&self.endpoints, kind, mc)
+    }
+
+    fn purpur_builds(&self, mc: &str) -> Result<Option<CatalogEndpoint<PurpurBuildList>>> {
+        Ok(Some(purpur::official_builds_endpoint(&self.endpoints, mc)?))
+    }
+
+    fn purpur_build_detail(
+        &self,
+        mc: &str,
+        build: &str,
+    ) -> Result<Option<CatalogEndpoint<PurpurBuildDetail>>> {
+        Ok(Some(purpur::official_build_detail_endpoint(
+            &self.endpoints,
+            mc,
+            build,
+        )?))
+    }
+}
+
+fn core_versions_for(
+    endpoints: &OfficialEndpoints,
+    kind: CoreKind,
+) -> Result<CatalogEndpoint<CoreVersionList>> {
+    match kind {
+        CoreKind::Paper | CoreKind::Folia => papermc::official_versions_endpoint(endpoints, kind),
+        CoreKind::Purpur => purpur::official_versions_endpoint(endpoints),
+        CoreKind::Leaves => leaves::official_versions_endpoint(endpoints),
+    }
+}
+
+fn core_builds_for(
+    endpoints: &OfficialEndpoints,
+    kind: CoreKind,
+    mc: &str,
+) -> Result<Option<CatalogEndpoint<Vec<CoreBuildEntry>>>> {
+    match kind {
+        CoreKind::Paper | CoreKind::Folia => {
+            Ok(Some(papermc::official_builds_endpoint(endpoints, kind, mc)?))
+        }
+        CoreKind::Leaves => Ok(Some(leaves::official_builds_endpoint(endpoints, mc)?)),
+        CoreKind::Purpur => Ok(None),
     }
 }

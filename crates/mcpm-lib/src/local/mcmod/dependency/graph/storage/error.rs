@@ -37,13 +37,8 @@ pub enum ReadGraphError {
 pub enum GraphValidationError {
     #[error("duplicate dependency node {node:?}")]
     DuplicateNode { node: DependencyIdentifier },
-    #[error("no loader instance registered for candidate on node {node:?}")]
-    UnknownLoader { node: DependencyIdentifier },
-    #[error("loader registry entry for node {node:?} has mismatched ID {registered:?}")]
-    LoaderRegistryMismatch {
-        node: DependencyIdentifier,
-        registered: String,
-    },
+    #[error("unsupported mod loader {loader:?} on node {id:?}")]
+    UnknownLoader { loader: String, id: String },
     #[error("candidate mod ID {modid:?} does not match node {node:?}")]
     CandidateIdMismatch {
         node: DependencyIdentifier,

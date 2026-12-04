@@ -10,7 +10,7 @@ use mcpm_lib::local::{
             },
         },
     },
-    modloader::{BUILTIN_LOADERS, LoaderId},
+    modloader::ModLoaderKind,
 };
 
 /// Any matching candidate wins, then uncertainty, then no match; missing targets are unmatched.
@@ -37,7 +37,7 @@ pub(super) fn target(
 /// Versioned candidates use their loader's rules; unversioned externals match identity alone.
 pub(super) fn candidate_match(
     candidate: &DependencyCandidate,
-    loader: &LoaderId,
+    loader: ModLoaderKind,
     dependency: &Dependency,
 ) -> DependencyMatch {
     let identity = candidate.identifier();
@@ -46,17 +46,14 @@ pub(super) fn candidate_match(
     }
     match candidate {
         DependencyCandidate::PrimaryMod(candidate) => {
-            dependency.matches(&candidate.modinfo, candidate.loader.instance().as_ref())
+            dependency.matches(&candidate.modinfo, candidate.loader.instance())
         }
         DependencyCandidate::NestedMod(candidate) => {
-            dependency.matches(&candidate.modinfo, candidate.loader.instance().as_ref())
+            dependency.matches(&candidate.modinfo, candidate.loader.instance())
         }
         DependencyCandidate::External(candidate) => {
             let Some(version) = &candidate.version else {
                 return DependencyMatch::Matched;
-            };
-            let Some(loader) = BUILTIN_LOADERS.get(candidate.identifier.loader()) else {
-                return DependencyMatch::Unknown;
             };
             dependency.matches(
                 &ModInfo {
@@ -65,7 +62,7 @@ pub(super) fn candidate_match(
                     version: version.clone(),
                     dependencies: Vec::new(),
                 },
-                loader.instance().as_ref(),
+                candidate.identifier.loader().instance(),
             )
         }
     }

@@ -5,21 +5,34 @@ goes with it. Shared execution and failure semantics are in [README](README.md).
 
 | Operation | Classification | Input | Output |
 | --- | --- | --- | --- |
-| `server.info` | Host | `InfoInput { path }` | `ServerInfo` |
-| `server.init.recognize` | Host | `Recognize { path, start_script, minecraft_version, loader, loader_version }` | `StreamingOutput<RecognizeEvent>` |
+| `server.info` | Host | `InfoInput { path, full_command, allow_legacy }` | `ServerInfo` |
+| `server.metadata.upgrade.prepare` | Host | `PrepareUpgradeInput { path }` | `UpgradePreview` |
+| `server.metadata.upgrade.apply` | Host | `ApplyUpgradeInput { path, expected_revision, decision }` | `ServerInfo` |
+| `server.init.recognize` | Host | `Recognize { path, start_script, ignore_unknown_vars }` | `StreamingOutput<RecognizeEvent>` |
 | `server.init` | Host | `Initialize { path, metadata, force, no_git, git, local }` | `StreamingOutput<InitEvent>` |
 | `server.init.prepare_remote` | Host | `PrepareRemoteInput { path, no_git, git }` | `Initialized` |
 
-`Recognize` filter fields may be null; `Initialize.local` may be null. `PrepareRemoteInput.git`
+`Recognize.start_script` and `Initialize.local` may be null. `Recognize.ignore_unknown_vars`, `PrepareRemoteInput.git`,
 and `no_git` are booleans.
 
 ## `server.info`
 
-Returns server name, path, Minecraft version, Loader and version, startup command, RCON status, and launch-configuration file presence. Missing or invalid registration returns an error.
+Returns server name, path, Minecraft version, strongly typed `loader: ServerLoaderInfo` (`Vanilla`, `Unrecognized`, or `Known(LoaderInfo { kind: LoaderKind, name, version })`), startup command, RCON status, and launch-configuration file presence. Missing or invalid registration returns an error.
+
+Current registrations use `.mcpm/server.json` **version 5** with a closed `LoaderKind` enum (`forge`, `neoforge`, `fabric`, `paper`, `purpur`, `folia`, `leaves`). Legacy versions 1–4 require explicit upgrade before normal server operations run. Loading a server only creates a missing `mods/` directory when the host loader has Mod capability; plugin cores (`paper`, `purpur`, `folia`, `leaves`) never create `mods/`, and `mods` operations reject them with an explicit diagnostic stating the server uses a plugin server core and has no mod loader.
 
 RCON uses `server.properties` in the server directory. Results distinguish Disabled, Enabled, invalid RCON fields, and an invalid properties document. Enabled contains only the port and a masked password: the first character plus `****` for passwords of at least two characters, otherwise `****`.
 
 `server.info`, `server.init`, `server.new`, Remote initialization preparation, and upgrade results share one complete server-information constructor. It reads configuration-file status and masked RCON information consistently. Pre-upgrade inspection of legacy registrations remains identity-only.
+
+## `server.metadata.upgrade.prepare` & `server.metadata.upgrade.apply`
+
+Explicitly upgrades `.mcpm/server.json` versions 1–4 to version 5 without holding a write lock across user confirmation:
+
+- `prepare` inspects the registration (and `launch.toml` when `loader` is `Unrecognized`) under a read lock and returns `UpgradePreview { from_version, to_version, revision, vanilla, dropped_unsupported_loader, reason }`.
+  - `vanilla: Option<VanillaCandidate>` is populated when static launch evidence matches a known Vanilla entry.
+  - `dropped_unsupported_loader: Option<String>` carries the original unsupported loader name from a legacy V1–V4 file that will be normalized to `Unrecognized` upon confirmation.
+- `apply` acquires the write lock, verifies `expected_revision` matches the current evidence, applies `UpgradeDecision` (`Preserve` or `UseVanilla`), and publishes V5 `.mcpm/server.json`.
 
 ## `server.init.recognize`
 
@@ -27,7 +40,6 @@ Reads the startup script and identity evidence statically, without executing scr
 installers. A damaged existing registration does not prevent recognition; recognition itself
 writes no files, creates no Git repository, and publishes no configuration.
 
-Version and Loader options filter recognized candidates; they do not fabricate missing fields.
 Each candidate contains metadata, source line, main class, and a configuration draft.
 
 The stream emits stage events and finally the candidate list. The frontend selects a candidate

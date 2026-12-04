@@ -25,7 +25,14 @@ fn ambiguous_verified_candidates_are_unmatched_and_preserve_positive_cache() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("input.jar");
         std::fs::write(&path, b"abc").unwrap();
-        let summary = FileSummary::read(&path, SummaryRequirements { murmur2: true }).unwrap();
+        let summary = FileSummary::read(
+            &path,
+            SummaryRequirements {
+                murmur2: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let file = |name: &str, id, size| {
             if curseforge {
                 json!({"id": 7, "file": {

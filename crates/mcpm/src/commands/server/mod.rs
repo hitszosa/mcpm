@@ -30,11 +30,11 @@ pub(crate) struct ServerArgs {
 
 #[derive(Subcommand, Debug)]
 enum ServerCommand {
-    /// Create a vanilla server (optionally with a mod loader) in a new or empty directory (Console, Raw).
+    /// Create a vanilla, modded, or plugin-core server in a new or empty directory (Console, Raw).
     New(new::NewArgs),
     /// Register a Local Server or a Remote workspace.
     Init(init::InitArgs),
-    /// Install a mod loader onto a registered v4 Vanilla server in place (Console, Raw).
+    /// Install a mod loader onto a registered Vanilla server in place (Console, Raw).
     AddLoader(add_loader::AddLoaderArgs),
     /// Launch Java in an independent shim; attach by default (TUI, Console, Raw).
     Launch(launch::LaunchArgs),

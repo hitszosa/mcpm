@@ -1,11 +1,12 @@
 //! Per-loader cache usage reports for Mod operations using the shared runtime environment.
 
+use std::{collections::HashMap, path::PathBuf};
+
 use crate::local::{
     cache::{hash::Blake3Hash, mods::CacheStatus},
     mcmod::ModFile,
-    modloader::LoaderId,
+    modloader::ModLoaderKind,
 };
-use std::{collections::HashMap, path::PathBuf};
 
 /// Runtime metadata plus a description of cache reuse; owns no cache lock.
 #[derive(Debug)]
@@ -24,7 +25,7 @@ pub enum ModOpenCacheReport {
         root: PathBuf,
         id: Blake3Hash,
         status: CacheStatus,
-        loaders: HashMap<LoaderId, LoaderCacheUsage>,
+        loaders: HashMap<ModLoaderKind, LoaderCacheUsage>,
     },
 }
 

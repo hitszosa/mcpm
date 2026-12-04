@@ -87,6 +87,59 @@ pub(super) fn choose(candidate: &VanillaCandidate) -> Result<Option<UpgradeDecis
     }
 }
 
+pub(super) fn confirm_drop_unsupported_loader(loader_type: &str) -> Result<bool> {
+    ensure!(
+        terminal::stdout_is_tty() && terminal::stderr_is_tty(),
+        "unsupported legacy loader {loader_type:?} requires Console confirmation; run info --upgrade in a terminal without --raw; registration was not changed"
+    );
+    let term = Term::stderr();
+    let style = OutputStyle::stderr();
+    term.write_line(&format!(
+        "{} {}",
+        style.muted("Unsupported legacy loader:"),
+        style.warning(text(loader_type))
+    ))?;
+    term.write_line("")?;
+    term.write_line(&line(
+        &rich!(
+            "`Yes` upgrades the registration and records the loader as [Unrecognized](warning); [Cancel](primary) leaves the registration unchanged."
+        ),
+        &style,
+    ))?;
+    term.write_line("")?;
+    loop {
+        let choices = [
+            Choice {
+                label: "y(es)",
+                default: false,
+            },
+            Choice {
+                label: "C(ancel)",
+                default: true,
+            },
+        ];
+        term.write_str(&prompt(
+            &rich!("Upgrade and replace unsupported loader with [Unrecognized](warning)?"),
+            &choices,
+            &style,
+        ))
+        .context("failed to write upgrade confirmation")?;
+        let answer = read_answer(&term).context("failed to read upgrade confirmation")?;
+        term.write_line("")?;
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "" | "c" | "cancel" | "n" | "no" => return Ok(false),
+            _ => {
+                term.write_line(&line(
+                    &rich!("[Please enter y(es) or C(ancel).](warning)"),
+                    &style,
+                ))?;
+                term.write_line("")?;
+            }
+        }
+    }
+}
+
 pub(super) fn cancelled() -> Result<()> {
     let term = Term::stderr();
     term.write_line(&line(

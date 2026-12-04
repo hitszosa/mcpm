@@ -9,7 +9,7 @@ use mcpm_backend::operations::mods::loading::scan::ScannedFile;
 use mcpm_lib::local::runtime::RuntimeEnvironment;
 use mcpm_lib::local::{
     mcmod::{self, IdentificationErrorAction, ModEntry},
-    modloader::BUILTIN_LOADERS,
+    modloader::ModLoaderKind,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use std::{path::Path, sync::Arc};
@@ -35,7 +35,7 @@ fn fixture(expanded: bool) -> Browser {
     let file = mcmod::open(
         ModEntry::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complex-mod.jar"))
             .unwrap(),
-        BUILTIN_LOADERS.clone(),
+        ModLoaderKind::ALL,
         &RuntimeEnvironment::new().with_mods_cache(None),
         |_, _, _, _| IdentificationErrorAction::Abort,
     )

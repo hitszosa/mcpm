@@ -9,6 +9,8 @@ use anyhow::Result;
 use chrono::{DateTime, FixedOffset};
 use url::Url;
 
+use super::core::CoreKind;
+
 /// Optional mirror-specific version catalog protocol.
 ///
 /// Returning `Ok(None)` delegates to the official catalog protocol translated
@@ -46,6 +48,30 @@ pub trait Catalog: Send + Sync {
     }
 
     fn fabric_installers(&self) -> Result<Option<CatalogEndpoint<Vec<FabricInstallerEntry>>>> {
+        Ok(None)
+    }
+
+    fn core_versions(&self, _kind: CoreKind) -> Result<Option<CatalogEndpoint<CoreVersionList>>> {
+        Ok(None)
+    }
+
+    fn core_builds(
+        &self,
+        _kind: CoreKind,
+        _mc: &str,
+    ) -> Result<Option<CatalogEndpoint<Vec<CoreBuildEntry>>>> {
+        Ok(None)
+    }
+
+    fn purpur_builds(&self, _mc: &str) -> Result<Option<CatalogEndpoint<PurpurBuildList>>> {
+        Ok(None)
+    }
+
+    fn purpur_build_detail(
+        &self,
+        _mc: &str,
+        _build: &str,
+    ) -> Result<Option<CatalogEndpoint<PurpurBuildDetail>>> {
         Ok(None)
     }
 }
@@ -144,4 +170,43 @@ pub struct FabricInstallerEntry {
     pub version: String,
     pub maven_coord: String,
     pub stable: bool,
+}
+
+/// Normalized Minecraft version list published by a server core project, ordered newest-first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreVersionList {
+    /// Upstream-declared current release when provided explicitly (for example Purpur `metadata.current`).
+    pub current: Option<String>,
+    /// Supported Minecraft versions ordered newest-first.
+    pub versions: Vec<String>,
+}
+
+/// One normalized server core build entry, ordered newest-first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreBuildEntry {
+    pub build: u64,
+    /// Upstream release channel label (for example `"STABLE"`, `"ALPHA"`, `"default"`, `"experimental"`).
+    pub channel: String,
+    pub filename: String,
+    /// Direct upstream artifact URL when supplied by the API (PaperMC Fill v3);
+    /// `None` when constructed from the core API base URL (LeavesMC v2).
+    pub download_url: Option<String>,
+    pub sha256: String,
+    pub size: Option<u64>,
+}
+
+/// Normalized Purpur build index for one Minecraft version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurpurBuildList {
+    pub latest: Option<String>,
+    /// All known build identifiers in upstream ascending order.
+    pub all: Vec<String>,
+}
+
+/// Normalized Purpur single-build metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurpurBuildDetail {
+    pub build: String,
+    pub result: String,
+    pub md5: Option<String>,
 }

@@ -9,7 +9,8 @@ use std::{
 };
 
 use mcpm_lib::source::{
-    SearchQuery, Source, SourceId, curseforge::CurseForgeSource, modrinth::ModrinthSource,
+    ContentKind, ProjectId, ProjectRef, SearchQuery, Source, SourceId,
+    curseforge::CurseForgeSource, modrinth::ModrinthSource,
 };
 use serde_json::{Value, json};
 
@@ -216,6 +217,241 @@ fn search_filters_use_native_or_groups_and_keep_platform_pagination() {
                     query.game_versions.clear();
                     query.loaders.clear();
                 }
+            }
+        });
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn plugin_search_uses_provider_plugin_filters_and_accepts_plugin_projects() {
+    for curseforge in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for step in 0..2 {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "plugin request timed out");
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(error) => panic!("{error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    let count = stream.read(&mut buffer).unwrap();
+                    assert!(count > 0);
+                    request.extend_from_slice(&buffer[..count]);
+                }
+                let request = String::from_utf8(request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap();
+                let url = url::Url::parse(&format!("http://localhost{path}")).unwrap();
+                let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+
+                let body = match (curseforge, step) {
+                    (false, 0) => {
+                        assert_eq!(url.path(), "/search");
+                        let facets: Value = serde_json::from_str(&params["facets"]).unwrap();
+                        assert_eq!(
+                            facets,
+                            json!([
+                                ["project_type:plugin"],
+                                ["versions:1.21.4"],
+                                ["categories:paper", "categories:folia"]
+                            ])
+                        );
+                        json!({
+                            "hits": [
+                                {
+                                    "project_id": "plug1",
+                                    "project_type": "plugin",
+                                    "title": "Spark",
+                                    "description": "Profiler plugin",
+                                    "slug": "spark",
+                                    "categories": [
+                                        "optimization",
+                                        "paper",
+                                        "purpur",
+                                        "spigot",
+                                        "bukkit",
+                                        "folia",
+                                        "leaves"
+                                    ],
+                                    "versions": ["1.21.4"]
+                                },
+                                {
+                                    "project_id": "dual1",
+                                    "project_type": "mod",
+                                    "title": "LuckPerms",
+                                    "description": "Dual mod and plugin",
+                                    "slug": "luckperms",
+                                    "categories": ["utility", "fabric", "paper"],
+                                    "versions": ["1.21.4"]
+                                }
+                            ],
+                            "offset": 0,
+                            "total_hits": 2
+                        })
+                    }
+                    (false, _) => {
+                        assert_eq!(url.path(), "/project/plug1");
+                        json!({
+                            "id": "plug1",
+                            "project_type": "plugin",
+                            "slug": "spark",
+                            "title": "Spark",
+                            "description": "Profiler plugin",
+                            "body": "# Spark",
+                            "categories": ["optimization"],
+                            "game_versions": ["1.21.4"],
+                            "loaders": ["paper", "folia"]
+                        })
+                    }
+                    (true, 0) => {
+                        assert_eq!(url.path(), "/mods/search");
+                        assert_eq!(params["gameId"], "432");
+                        assert_eq!(params["classId"], "5");
+                        assert_eq!(params["gameVersion"], "1.21.4");
+                        assert!(
+                            !params.contains_key("modLoaderType")
+                                && !params.contains_key("modLoaderTypes")
+                        );
+                        json!({
+                            "data": [{
+                                "id": 31043,
+                                "gameId": 432,
+                                "classId": 5,
+                                "name": "WorldEdit for Bukkit",
+                                "summary": "Map editor",
+                                "slug": "worldedit",
+                                "links": {}
+                            }],
+                            "pagination": {"index": 0, "totalCount": 1}
+                        })
+                    }
+                    (true, _) => {
+                        assert_eq!(url.path(), "/mods/31043");
+                        json!({
+                            "data": {
+                                "id": 31043,
+                                "gameId": 432,
+                                "classId": 5,
+                                "name": "WorldEdit for Bukkit",
+                                "summary": "Map editor",
+                                "slug": "worldedit",
+                                "links": {}
+                            }
+                        })
+                    }
+                }
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let source: Box<dyn Source> = if curseforge {
+                Box::new(
+                    CurseForgeSource::with_endpoint(
+                        SourceId("test".into()),
+                        client,
+                        endpoint.parse().unwrap(),
+                        None,
+                    )
+                    .unwrap(),
+                )
+            } else {
+                Box::new(
+                    ModrinthSource::with_endpoint(
+                        SourceId("test".into()),
+                        client,
+                        endpoint.parse().unwrap(),
+                    )
+                    .unwrap(),
+                )
+            };
+
+            if curseforge {
+                let err = source
+                    .search(&SearchQuery {
+                        content_kind: ContentKind::Plugin,
+                        loaders: vec!["paper".into()],
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap_err();
+                assert!(
+                    err.to_string().contains("unsupported CurseForge"),
+                    "{err}"
+                );
+
+                let page = source
+                    .search(&SearchQuery {
+                        content_kind: ContentKind::Plugin,
+                        game_versions: vec!["1.21.4".into()],
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(page.projects.len(), 1);
+                assert_eq!(page.projects[0].reference.id, ProjectId("31043".into()));
+
+                let info = source
+                    .get_project_info(&ProjectRef {
+                        source: SourceId("test".into()),
+                        id: ProjectId("31043".into()),
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(info.name, "WorldEdit for Bukkit");
+            } else {
+                let page = source
+                    .search(&SearchQuery {
+                        content_kind: ContentKind::Plugin,
+                        game_versions: vec!["1.21.4".into()],
+                        loaders: vec!["paper".into(), "folia".into()],
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(page.projects.len(), 2);
+                assert_eq!(
+                    page.projects[0].loaders,
+                    ["paper", "purpur", "spigot", "bukkit", "folia", "leaves"]
+                );
+                assert_eq!(page.projects[1].loaders, ["fabric", "paper"]);
+
+                let project = source
+                    .get_project(&ProjectRef {
+                        source: SourceId("test".into()),
+                        id: ProjectId("plug1".into()),
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(project.info.loaders, ["paper", "folia"]);
             }
         });
         server.join().unwrap();

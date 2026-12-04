@@ -11,8 +11,8 @@ use reqwest::{
 use url::Url;
 
 use super::{
-    Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, ResolvedProject,
-    SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
+    ContentKind, Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef,
+    ResolvedProject, SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
 };
 use crate::config::DEFAULT_USER_AGENT;
 
@@ -22,6 +22,10 @@ mod files;
 pub use files::UnsupportedVersionQueryError;
 mod identify;
 mod metadata;
+
+const MINECRAFT_GAME_ID: u32 = 432;
+const MODS_CLASS_ID: u32 = 6;
+const BUKKIT_PLUGINS_CLASS_ID: u32 = 5;
 
 /// A configured CurseForge API endpoint and its source identity.
 /// # Implementations
@@ -56,8 +60,10 @@ impl CurseForgeSource {
     /// Stable content-cache namespace, independent of endpoint credentials.
     pub const IDENTIFICATION_CACHE_ID: &'static str = "curseforge";
     /// Fingerprints required by this provider, available before a client exists.
-    pub const SUMMARY_REQUIREMENTS: super::SummaryRequirements =
-        super::SummaryRequirements { murmur2: true };
+    pub const SUMMARY_REQUIREMENTS: super::SummaryRequirements = super::SummaryRequirements {
+        murmur2: true,
+        sha256: false,
+    };
 
     /// Uses the official API with the supplied key.
     pub fn new(id: SourceId, api_key: &str) -> Result<Self> {
@@ -172,11 +178,30 @@ impl CurseForgeSource {
         Ok(request)
     }
 
-    fn project_info(&self, project: api::Project) -> Result<ProjectInfo> {
-        ensure!(
-            project.game_id == 432 && project.class_id == Some(6),
-            "CurseForge project is not a Minecraft mod"
-        );
+    fn project_info(
+        &self,
+        project: api::Project,
+        content_kind: Option<ContentKind>,
+    ) -> Result<ProjectInfo> {
+        match content_kind {
+            Some(ContentKind::Mod) => ensure!(
+                project.game_id == MINECRAFT_GAME_ID && project.class_id == Some(MODS_CLASS_ID),
+                "CurseForge project is not a Minecraft mod"
+            ),
+            Some(ContentKind::Plugin) => ensure!(
+                project.game_id == MINECRAFT_GAME_ID
+                    && project.class_id == Some(BUKKIT_PLUGINS_CLASS_ID),
+                "CurseForge project is not a Minecraft Bukkit plugin"
+            ),
+            None => ensure!(
+                project.game_id == MINECRAFT_GAME_ID
+                    && matches!(
+                        project.class_id,
+                        Some(MODS_CLASS_ID | BUKKIT_PLUGINS_CLASS_ID)
+                    ),
+                "CurseForge project is not a Minecraft mod or Bukkit plugin"
+            ),
+        }
         let (game_versions, loaders) = metadata::compatibility(&project);
         Ok(ProjectInfo {
             reference: ProjectRef {
@@ -259,9 +284,13 @@ impl Source for CurseForgeSource {
             query.offset <= 10000 - u64::from(query.limit),
             "CurseForge search must remain within the first 10000 results"
         );
+        let class_id = match query.content_kind {
+            ContentKind::Mod => MODS_CLASS_ID,
+            ContentKind::Plugin => BUKKIT_PLUGINS_CLASS_ID,
+        };
         let mut params = vec![
-            ("gameId", "432".to_owned()),
-            ("classId", "6".to_owned()),
+            ("gameId", MINECRAFT_GAME_ID.to_string()),
+            ("classId", class_id.to_string()),
             ("searchFilter", query.query.clone()),
             ("index", query.offset.to_string()),
             ("pageSize", query.limit.to_string()),
@@ -279,18 +308,26 @@ impl Source for CurseForgeSource {
             [version] => params.push(("gameVersion", version.clone())),
             versions => params.push(("gameVersions", serde_json::to_string(versions)?)),
         }
-        let loaders = query
-            .loaders
-            .iter()
-            .map(|loader| match loader.as_str() {
-                "forge" => Ok(1),
-                "liteloader" => Ok(3),
-                "fabric" => Ok(4),
-                "quilt" => Ok(5),
-                "neoforge" => Ok(6),
-                _ => anyhow::bail!("unsupported CurseForge loader: {loader}"),
-            })
-            .collect::<Result<Vec<u8>>>()?;
+        let loaders = match query.content_kind {
+            ContentKind::Mod => query
+                .loaders
+                .iter()
+                .map(|loader| match loader.as_str() {
+                    "forge" => Ok(1),
+                    "liteloader" => Ok(3),
+                    "fabric" => Ok(4),
+                    "quilt" => Ok(5),
+                    "neoforge" => Ok(6),
+                    _ => anyhow::bail!("unsupported CurseForge loader: {loader}"),
+                })
+                .collect::<Result<Vec<u8>>>()?,
+            ContentKind::Plugin => {
+                if let Some(loader) = query.loaders.first() {
+                    anyhow::bail!("unsupported CurseForge plugin loader: {loader}");
+                }
+                Vec::new()
+            }
+        };
         match loaders.as_slice() {
             [] => {}
             [loader] => params.push(("modLoaderType", loader.to_string())),
@@ -323,7 +360,7 @@ impl Source for CurseForgeSource {
             projects: response
                 .data
                 .into_iter()
-                .map(|p| self.project_info(p))
+                .map(|p| self.project_info(p, Some(query.content_kind)))
                 .collect::<Result<_>>()?,
             offset: response.pagination.index,
             total: Some(response.pagination.total_count),
@@ -367,31 +404,40 @@ impl Source for CurseForgeSource {
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
             "invalid CurseForge project slug"
         );
-        let response: api::SearchResponse = self
-            .request("mods/search")?
-            .query(&[("gameId", "432"), ("classId", "6"), ("slug", id_or_slug)])
-            .send()
-            .await
-            .context("CurseForge slug resolution failed")?
-            .error_for_status()?
-            .json()
-            .await
-            .context("invalid CurseForge slug response")?;
-        let project = response
-            .data
-            .into_iter()
-            .find(|p| p.slug == id_or_slug)
-            .context("CurseForge project slug not found")?;
-        let info = self.project_info(project)?;
-        Ok(ResolvedProject {
-            reference: info.reference,
-            name: Some(info.name),
-        })
+        // CurseForge slugs are scoped per classId; probe Mods first, then Bukkit Plugins.
+        for (class_id, content_kind) in [
+            (MODS_CLASS_ID, ContentKind::Mod),
+            (BUKKIT_PLUGINS_CLASS_ID, ContentKind::Plugin),
+        ] {
+            let response: api::SearchResponse = self
+                .request("mods/search")?
+                .query(&[
+                    ("gameId", MINECRAFT_GAME_ID.to_string()),
+                    ("classId", class_id.to_string()),
+                    ("slug", id_or_slug.to_owned()),
+                ])
+                .send()
+                .await
+                .context("CurseForge slug resolution failed")?
+                .error_for_status()
+                .context("CurseForge slug lookup HTTP error")?
+                .json()
+                .await
+                .context("invalid CurseForge slug response")?;
+            if let Some(project) = response.data.into_iter().find(|p| p.slug == id_or_slug) {
+                let info = self.project_info(project, Some(content_kind))?;
+                return Ok(ResolvedProject {
+                    reference: info.reference,
+                    name: Some(info.name),
+                });
+            }
+        }
+        anyhow::bail!("CurseForge project slug not found")
     }
 
     async fn get_project_info(&self, project: &ProjectRef) -> Result<ProjectInfo> {
         let (_, data) = self.fetch_raw_project(project).await?;
-        self.project_info(data)
+        self.project_info(data, None)
     }
 
     async fn get_project(&self, project: &ProjectRef) -> Result<Project> {
@@ -402,7 +448,7 @@ impl Source for CurseForgeSource {
             wiki: optional_url(data.links.wiki_url.clone())?,
             discord: None,
         };
-        let info = self.project_info(data)?;
+        let info = self.project_info(data, None)?;
         let description: api::Response<String> = self
             .request(&format!("mods/{id}/description"))?
             .send()

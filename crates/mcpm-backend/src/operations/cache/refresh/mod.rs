@@ -12,7 +12,7 @@ use mcpm_lib::local::{
         hash::Blake3Hash,
         mods::{MetadataRefresh, ModsCacheDir, meta::CacheDigest},
     },
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
 };
 use serde::{Deserialize, Serialize};
 mod batch;
@@ -99,20 +99,14 @@ impl Operation for Meta {
     }
 }
 
-fn loaders(names: Vec<String>) -> Result<std::collections::HashMap<LoaderId, ModLoaderMeta>> {
-    let available = &mcpm_lib::local::modloader::BUILTIN_LOADERS;
+fn loaders(names: Vec<String>) -> Result<Vec<ModLoaderKind>> {
     if names.is_empty() {
-        return Ok(mcpm_lib::local::modloader::BUILTIN_LOADERS.clone());
+        return Ok(ModLoaderKind::ALL.to_vec());
     }
-    let mut selected = std::collections::HashMap::new();
-    for name in names {
-        let (id, loader) = available
-            .iter()
-            .find(|(id, _)| id.as_str() == name)
-            .with_context(|| format!("unknown loader {name:?}"))?;
-        selected.insert(id.clone(), loader.clone());
-    }
-    Ok(selected)
+    names
+        .into_iter()
+        .map(|name| name.parse::<ModLoaderKind>().map_err(Into::into))
+        .collect()
 }
 fn snapshot(cache: &ModsCacheDir, id: Blake3Hash) -> Result<Entry> {
     observe(cache, id, cache.inspect(&id), ReadOptions::default())

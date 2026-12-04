@@ -2,7 +2,7 @@
 
 use mcpm_lib::local::cache::mods::ModsCacheDir;
 use mcpm_lib::local::cache::mods::meta::CachedIdentification;
-use mcpm_lib::local::modloader::BUILTIN_LOADERS;
+use mcpm_lib::local::mc::server::SERVER_METADATA_VERSION;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -22,7 +22,7 @@ fn server(root: &Path, loader: &str) {
     fs::write(
         root.join(".mcpm/server.json"),
         serde_json::to_vec(&json!({
-            "version":4,"minecraft_version":"1.21.1","loader":{"type":loader,"version":"1.0"}
+            "version":SERVER_METADATA_VERSION,"minecraft_version":"1.21.1","loader":{"type":loader,"version":"1.0"}
         }))
         .unwrap(),
     )
@@ -115,7 +115,7 @@ fn selectors_stay_in_server_scope_and_persist_whole_metadata_for_only_the_declar
     let CachedIdentification::Recognized(meta) = digest.identification("fabric") else {
         panic!("expected fabric");
     };
-    let meta = meta.to_mod_meta(&BUILTIN_LOADERS).unwrap();
+    let meta = meta.to_mod_meta().unwrap();
     assert!(meta.mods.iter().any(|info| info.modid == "omnibus"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("outside.jar"));
     assert_eq!(cache.list_metadata().unwrap().len(), 1);

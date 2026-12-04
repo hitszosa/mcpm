@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use url::Url;
 
-use super::{InstallerRelease, LoaderFamily, finalize_release, parse_numeric_segments};
+use super::{InstallerRelease, InstallerKind, finalize_release, parse_numeric_segments};
 use crate::download::{
     CatalogEndpoint, Downloader, Event, OfficialEndpoints, append_path_segments,
     catalog::{ForgePromotions, ForgeVersionEntry},
@@ -117,7 +117,7 @@ pub(super) async fn resolve(
 
     finalize_release(
         downloader,
-        LoaderFamily::Forge,
+        InstallerKind::Forge,
         entry.loader_version,
         jar_url,
         progress,

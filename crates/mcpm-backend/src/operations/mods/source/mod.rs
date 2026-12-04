@@ -42,6 +42,21 @@ pub fn validate_unique_sources(configurations: &[Configuration]) -> Result<Vec<D
         .collect()
 }
 
+/// Rejects targets whose explicit `<source>:` prefix is absent from the active source selection.
+pub fn ensure_selected_source<'a>(
+    selected_ids: impl IntoIterator<Item = &'a str>,
+    explicit: Option<&str>,
+    raw: &str,
+) -> Result<()> {
+    if let Some(explicit) = explicit {
+        ensure!(
+            selected_ids.into_iter().any(|id| id == explicit),
+            "target {raw:?} specifies source {explicit:?}, which is not in the selected sources",
+        );
+    }
+    Ok(())
+}
+
 /// Constructs a request client only when the caller needs an uncached request, using the
 /// active Host [`SourcesHttpConfig`](mcpm_lib::source::SourcesHttpConfig).
 pub(crate) fn build_source(configuration: &Configuration) -> Result<Box<dyn Source>> {

@@ -1,20 +1,16 @@
 //! Read-only server recognition and independent complete-data initialization on the file-owning host.
 
-use std::{
-    fs,
-    path::Path,
-    time::Instant,
-};
+use std::{fs, path::Path, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::TippedError;
 use mcpm_lib::local::{
+    loader::LoaderKind,
     mc::server::{
         config::LaunchConfig,
         identify::{self, ScriptPolicy, ServerCandidate, UncertainScriptState},
         properties,
     },
-    modloader::BUILTIN_LOADERS,
 };
 use mcpm_rich::rich;
 
@@ -54,7 +50,7 @@ pub(super) fn recognize(
             .recognize_scripts_for_current_os();
         probe_default_scripts(scripts, &checkpoint, &probe)?
     }
-    .context("automatic server identification failed; server remains unrecognized; initialize manually with --minecraft-version VERSION --loader forge|neoforge|fabric --loader-version VERSION, or explicitly use --loader vanilla for a known vanilla server")
+    .context("automatic server identification failed; server remains unrecognized; specify the Minecraft version and loader explicitly")
     .map_err(|error| {
         if error.is::<UncertainScriptState>() {
             let tip = rich!("Retry with `--ignore-unknown-vars` (`-I`) if the skipped statements can safely be ignored. This keeps the previous working directory and variable values.");
@@ -139,7 +135,7 @@ fn recognize_script(
     } else {
         ScriptPolicy::Strict
     };
-    let result = identify::identify_with_policy(&args.path, script, &BUILTIN_LOADERS, policy);
+    let result = identify::identify_with_policy(&args.path, script, LoaderKind::ALL, policy);
     for warning in warnings {
         emit(RecognizeEvent::Warning(warning))?;
     }
@@ -306,7 +302,7 @@ mod tests {
         Initialize {
             path: path.into(),
             metadata: serde_json::from_value(serde_json::json!({
-                "version":4,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}
+                "version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}
             }))
             .unwrap(),
             force,
@@ -494,7 +490,7 @@ mod tests {
                 let root = tempfile::tempdir().unwrap();
                 let manifest = root.path().join(".mcpm/server.json");
                 let old =
-                    br#"{"version":4,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}}"#;
+                    br#"{"version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}}"#;
                 if force {
                     fs::create_dir(root.path().join(".mcpm")).unwrap();
                     fs::write(&manifest, old).unwrap();

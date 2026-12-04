@@ -48,7 +48,7 @@ impl Dependency {
         let result = loader.matches_dependency(candidate, self);
         if result == DependencyMatch::Unknown {
             tracing::warn!(
-                loader = %loader.metadata().id().as_str(),
+                loader = %loader.kind().as_str(),
                 candidate_id = %candidate.modid,
                 candidate_version = %candidate.version,
                 dependency_id = %self.id,

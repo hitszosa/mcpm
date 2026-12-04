@@ -22,15 +22,15 @@ Server 命令族覆盖 Minecraft 服务端的创建、登记、加载器安装�
 
 | 命令 | 用途 | 文档 |
 | --- | --- | --- |
-| `new` | 在新目录或空目录创建原版服务端（可选立即安装 Mod 加载器）。 | [创建服务端](new.md) |
-| `init` | 登记已有 Local 服务端（脚本识别或手动指定）或创建 Remote workspace。 | [基础：info、init](basics.md) |
-| `info` | 查看 `.mcpm/server.json` 身份、RCON 与启动配置摘要；`-u` 升级旧版登记。 | [基础：info、init](basics.md) |
+| `new` | 在新目录或空目录创建原版服务端（可选安装 Mod 加载器）或独立服务端核心（`paper`、`purpur`、`folia`、`leaves`）。 | [创建服务端](new.md) |
+| `init` | 登记已有 Local 服务端（静态脚本识别或手动指定）或创建 Remote workspace。 | [基础：info、init](basics.md) |
+| `info` | 查看 `.mcpm/server.json`（v5）身份、RCON 与启动配置摘要；`-u` 升级 v1–v4 旧版登记。 | [基础：info、init](basics.md) |
 
 ### 配置修改（Configuration）
 
 | 命令 | 用途 | 文档 |
 | --- | --- | --- |
-| `add-loader` | 为已登记的 v4 原版服务端原地安装 Forge、Fabric 或 NeoForge。 | [安装 Mod 加载器](add-loader.md) |
+| `add-loader` | 为已登记的 v5 原版服务端原地安装 Forge、Fabric 或 NeoForge。 | [安装 Mod 加载器](add-loader.md) |
 
 ### 服务运维（Server Operations）
 

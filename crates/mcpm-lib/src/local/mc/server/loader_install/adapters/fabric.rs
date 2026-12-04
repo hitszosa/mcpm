@@ -16,11 +16,11 @@ use anyhow::{Context, Result, ensure};
 
 use super::{InstalledArtifacts, PublishPlan};
 use crate::local::{
+    loader::impls::fabric,
     mc::server::{
         loader_install::{preflight::PreflightSnapshot, runner::StagingDir},
         properties,
     },
-    modloader::impls::fabric,
 };
 
 const FABRIC_LAUNCH_JAR: &str = "fabric-server-launch.jar";

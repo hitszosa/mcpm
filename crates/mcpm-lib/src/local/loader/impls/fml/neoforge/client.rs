@@ -1,14 +1,14 @@
 //! Loader-specific client version identification.
 
-use super::super::super::utils::coordinate;
+use super::super::super::coordinate;
 use super::super::client;
-use super::NeoForgeError;
+use super::NeoForgeHostError;
 use crate::local::mc::client::MinecraftVersionManifest;
 use anyhow::Result;
 
 pub(super) fn identify(manifest: &MinecraftVersionManifest) -> Result<Option<String>> {
     let version = coordinate::identify(manifest, client::NEOFORGE_LIBRARIES)
-        .map_err(|source| NeoForgeError::ClientIdentification { source })?;
+        .map_err(|source| NeoForgeHostError::ClientIdentification { source })?;
     Ok(version.map(|version| {
         argument_version(manifest)
             .unwrap_or_else(|| client::forge_version(&version))

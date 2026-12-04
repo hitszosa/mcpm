@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use url::Url;
 
-use super::{InstallerRelease, LoaderFamily, finalize_release};
+use super::{InstallerRelease, InstallerKind, finalize_release};
 use crate::download::{
     CatalogEndpoint, Downloader, Event, OfficialEndpoints, append_path_segments,
     catalog::NeoForgeVersionEntry,
@@ -82,7 +82,7 @@ pub(super) async fn resolve(
 
     finalize_release(
         downloader,
-        LoaderFamily::NeoForge,
+        InstallerKind::NeoForge,
         entry.loader_version,
         jar_url,
         progress,

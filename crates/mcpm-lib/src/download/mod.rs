@@ -9,6 +9,7 @@ use url::Url;
 
 pub mod authlib_injector;
 pub mod catalog;
+pub mod core;
 pub mod eula;
 pub mod loader;
 pub mod mojang;
@@ -50,7 +51,7 @@ pub(crate) fn append_path_segments(base: &str, segments: &[&str], label: &str) -
     Ok(url)
 }
 
-fn is_valid_segment(segment: &str) -> bool {
+pub(crate) fn is_valid_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."
         && segment != ".."

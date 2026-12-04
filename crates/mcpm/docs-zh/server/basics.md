@@ -66,7 +66,7 @@ mcpm info ./server --full-command
 
 ## `mcpm info --upgrade`（简写 `-u`）
 
-将 Local 登记从版本 1–3 升级到版本 4。普通 `info` 不改写登记。
+将 Local 登记从版本 1–4 升级到版本 5。普通 `info` 不改写登记。
 
 ```sh
 mcpm info ./server --upgrade
@@ -75,15 +75,23 @@ mcpm --ssh 'ssh user@host' info /srv/minecraft --upgrade
 
 ### 登记格式
 
-- **版本 4**：要求非空 `loader`，例如 `{"type":"vanilla"}`、`{"type":"unrecognized"}` 或 `{"type":"forge","version":"47.4.0"}`。已是版本 4 时无需升级。
-- **版本 1–3**：仅用于检查和显式升级，统一按旧 V3 结构解析。`loader: null` 视为 Unrecognized；忽略历史 `start` 字段。其他服务端操作要求版本 4。
+- **版本 5**：要求闭合的强类型 `loader` 对象：
+  - `{"type":"vanilla"}` 或 `{"type":"unrecognized"}`（不得携带 `version`）。
+  - 受支持的已知 Loader 且必须携带非空 `version`：`forge`、`neoforge`、`fabric`、`paper`、`purpur`、`folia` 或 `leaves`（例如 `{"type":"paper","version":"212"}`）。
+  - 未知 `type` 值或非法字段按损坏元数据报错拒绝。已是版本 5 时无需升级。
+- **版本 1–4**：仅用于检查和显式升级。版本 1–3 中 `loader: null` 视为 Unrecognized，且忽略历史 `start` 字段；版本 1–4 中受支持的已知 Loader 无损保留身份与版本，不受支持的旧版 Loader 类型会在确认后转为 `unrecognized`。其他服务端操作要求版本 5。
 - **其他版本**：报错且不改写。
 
 Remote 工作区的连接登记使用独立格式，保持不变。
 
+### Loader 能力
+
+- **Mod 加载器（`forge`、`neoforge`、`fabric`）**：加载服务端时按需创建缺失的 `mods/` 目录，支持 `mods` 命令。
+- **插件服务端核心（`paper`、`purpur`、`folia`、`leaves`）**：绝不创建 `mods/` 目录；对其执行 `mods` 命令（如 `mcpm mods` 或 `mcpm-tools server mods`）时会明确报错，指出当前服务端使用插件核心且不包含 Mod 加载器。
+
 ### Vanilla 确认
 
-旧登记已有具体 Loader 时保留原 ID 和版本。对于 Unrecognized 登记，按 `launch.toml` 的入口类型确定主类：
+旧登记已有受支持的已知 Loader 时保留原身份和版本。对于 Unrecognized 登记，按 `launch.toml` 的入口类型确定主类：
 
 | 入口类型 | 主类来源 |
 | --- | --- |
@@ -100,9 +108,22 @@ Set loader to Vanilla? [y(es)/n(o)/C(ancel)]
 
 | 输入 | 结果 |
 | --- | --- |
-| `y`、`yes` | 写入 V4 Vanilla |
-| `n`、`no` | 写入 V4 Unrecognized |
+| `y`、`yes` | 写入 V5 Vanilla |
+| `n`、`no` | 写入 V5 Unrecognized |
 | `c`、`cancel`、Enter、Esc、Ctrl-C、EOF | 取消，登记不变 |
+
+### 不受支持的旧版 Loader 确认
+
+若旧版 1–4 登记声明了不受支持的 Loader 类型，命令会显示该名称并提示确认是否替换为 `unrecognized`：
+
+```text
+Upgrade and replace unsupported loader with Unrecognized? [y(es)/C(ancel)]
+```
+
+| 输入 | 结果 |
+| --- | --- |
+| `y`、`yes` | 写入 V5 Unrecognized |
+| `n`、`no`、`c`、`cancel`、Enter、Esc、Ctrl-C、EOF | 取消，登记不变 |
 
 ### 执行条件
 
@@ -172,6 +193,8 @@ mcpm init -FIg ./server
 
 Forge 和 NeoForge 根据启动声明和引用的 Maven 路径识别，不打开依赖 JAR。旧版 Forge 使用启动 JAR 的常量；FML 家族或版本冲突会拒绝该命令，不会生成相互矛盾的候选。详见 [Forge 与 NeoForge 识别](../../../mcpm-lib/docs-zh/server/forge.md)。
 
+Paper、Purpur、Folia 与 Leaves 通过 Paperclip/Leavesclip 启动 JAR 内的静态元数据（`META-INF/MANIFEST.MF`、`META-INF/versions.list`、`META-INF/build-info`、`patch.properties` 等）直接识别，不执行 Java。确认为 Paperclip/Leavesclip 核心但内部元数据损坏或冲突时，直接拒绝该启动命令，不会回退误判为原版。
+
 原版 Minecraft 版本按以下顺序查找：
 
 1. **`version.json`**：读取启动 JAR 内的版本 ID。
@@ -197,7 +220,7 @@ Console 从控制终端读取输入。每个候选显示脚本位置、主类、
 
 | 文件 | 内容 |
 | --- | --- |
-| `.mcpm/server.json` | v4 服务端身份。 |
+| `.mcpm/server.json` | v5 服务端身份。 |
 | `.mcpm/mcpm.json` | Local 工作区类型。 |
 | `.mcpm/.gitignore` | 元数据忽略规则。 |
 | `launch.toml` | 入口、固定参数、工作目录和显式环境变量覆盖。 |
@@ -239,8 +262,8 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 | --- | --- |
 | `[PATH]` | 已存在的服务端或工作区目录。 |
 | `-v`, `--minecraft-version <VERSION>` | 必填，别名 `--mc-version`。 |
-| `-l`, `--loader <LOADER>` | 必填：`vanilla`、`fabric`、`forge` 或 `neoforge`。 |
-| `-L`, `--loader-version <VERSION>` | 模组服务端必填，`--loader vanilla` 禁用。这里填加载器版本，不是 Minecraft 或 FML 版本。 |
+| `-l`, `--loader <LOADER>` | 必填：`vanilla`、`unrecognized`、`fabric`、`forge`、`neoforge`、`paper`、`purpur`、`folia` 或 `leaves`。 |
+| `-L`, `--loader-version <VERSION>` | 已知 Loader 必填（加载器版本或核心构建号），`vanilla` 与 `unrecognized` 禁用。这里填加载器或核心版本，不是 Minecraft 或 FML 版本。 |
 | `-f`, `--force` | 替换服务端登记。传 `--entry` 时替换 `launch.toml`，省略时移除旧 `launch.toml`；默认保留 `conf.toml`。 |
 | `-F` | 等同于 `--force --foverride-conf`。 |
 | `--foverride-conf` | 重新生成 `conf.toml`，覆盖设置和注释。与 `--force` 一起使用。 |

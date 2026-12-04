@@ -30,7 +30,7 @@ pub(super) fn select(
         term.write_line(&format!(
             "{}. {}",
             index + 1,
-            style.primary(&summary.identity)
+            summary.styled_identity(&style)
         ))?;
         for detail in summary.details() {
             let line: String = detail

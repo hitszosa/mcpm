@@ -6,8 +6,8 @@ use tempfile::TempDir;
 #[test]
 fn identification_rejects_scripts_outside_the_server_without_creating_registration() {
     use mcpm_lib::local::{
+        loader::LoaderKind,
         mc::server::{ServerScriptError, identify},
-        modloader::BUILTIN_LOADERS,
     };
     for script in [
         "",
@@ -19,7 +19,7 @@ fn identification_rejects_scripts_outside_the_server_without_creating_registrati
         r"\\host\share\run.bat",
     ] {
         let root = TempDir::new().unwrap();
-        let error = identify::identify(root.path(), script, &BUILTIN_LOADERS).unwrap_err();
+        let error = identify::identify(root.path(), script, LoaderKind::ALL).unwrap_err();
         assert!(
             error.downcast_ref::<ServerScriptError>().is_some(),
             "{script}: {error:#}"
@@ -32,8 +32,8 @@ fn identification_rejects_scripts_outside_the_server_without_creating_registrati
 #[test]
 fn identification_rejects_script_symlinks_escaping_the_server() {
     use mcpm_lib::local::{
+        loader::LoaderKind,
         mc::server::{ServerScriptError, identify},
-        modloader::BUILTIN_LOADERS,
     };
     use std::os::unix::fs::symlink;
     let parent = TempDir::new().unwrap();
@@ -42,7 +42,7 @@ fn identification_rejects_script_symlinks_escaping_the_server() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(&outside).unwrap();
     symlink(&outside, root.join("external")).unwrap();
-    let error = identify::identify(&root, "external/run.sh", &BUILTIN_LOADERS).unwrap_err();
+    let error = identify::identify(&root, "external/run.sh", LoaderKind::ALL).unwrap_err();
     assert!(
         error.downcast_ref::<ServerScriptError>().is_some(),
         "{error:#}"
@@ -56,9 +56,9 @@ fn inspection_resolves_loader_without_creating_missing_mod_directory() {
 
     let root = TempDir::new().unwrap();
     fs::create_dir(root.path().join(".mcpm")).unwrap();
-    fs::write(root.path().join(".mcpm/server.json"), br#"{"version":4,"minecraft_version":"1.21.1","loader":{"type":"fabric","version":"0.16.10"}}"#).unwrap();
+    fs::write(root.path().join(".mcpm/server.json"), br#"{"version":5,"minecraft_version":"1.21.1","loader":{"type":"fabric","version":"0.16.10"}}"#).unwrap();
     let inspected = MinecraftServer::inspect(root.path()).unwrap();
-    assert_eq!(inspected.resolved_loader().unwrap().version, "0.16.10");
+    assert_eq!(inspected.loader().unwrap().1, "0.16.10");
     assert!(inspected.mods().is_none());
     assert!(!root.path().join("mods").exists());
     assert!(MinecraftServer::load(root.path()).unwrap().mods().is_some());
@@ -67,7 +67,7 @@ fn inspection_resolves_loader_without_creating_missing_mod_directory() {
 
 #[test]
 fn batch_invocation_arguments_expand_empty_without_losing_surrounding_arguments() {
-    use mcpm_lib::local::{mc::server::identify::identify, modloader::BUILTIN_LOADERS};
+    use mcpm_lib::local::{loader::LoaderKind, mc::server::identify::identify};
 
     let root = TempDir::new().unwrap();
     let argument_file = "libraries/net/neoforged/neoforge/21.1.233/win_args.txt";
@@ -99,7 +99,7 @@ fn batch_invocation_arguments_expand_empty_without_losing_surrounding_arguments(
             ),
         )
         .unwrap();
-        let candidates = identify(root.path(), "run.bat", &BUILTIN_LOADERS)
+        let candidates = identify(root.path(), "run.bat", LoaderKind::ALL)
             .unwrap_or_else(|error| panic!("{suffix:?}: {error:#}"));
         assert_eq!(candidates.len(), 1, "{suffix:?}");
         let candidate = &candidates[0];
@@ -119,60 +119,21 @@ fn script_candidates(
     script: &str,
     extension: &str,
 ) -> anyhow::Result<Vec<mcpm_lib::local::mc::server::identify::ServerCandidate>> {
-    use mcpm_lib::local::{mc::server::identify::identify, modloader::BUILTIN_LOADERS};
+    use mcpm_lib::local::{loader::LoaderKind, mc::server::identify::identify};
     let root = TempDir::new().unwrap();
     fs::write(root.path().join("server.args"), "cpw.mods.bootstraplauncher.BootstrapLauncher --launchTarget neoforgeserver --fml.neoForgeVersion 21.1.233 --fml.mcVersion 1.21.1").unwrap();
     let name = format!("run.{extension}");
     fs::write(root.path().join(&name), script).unwrap();
-    identify(root.path(), &name, &BUILTIN_LOADERS)
+    identify(root.path(), &name, LoaderKind::ALL)
 }
 
 #[test]
-fn same_java_command_keeps_each_matching_loader_as_a_candidate() {
-    use std::sync::Arc;
-
+fn duplicate_java_commands_deduplicate_candidates_while_keeping_first_line() {
     use mcpm_lib::local::{
-        mc::server::{ServerLaunch, identify::identify, launch::JavaEntry},
-        mcmod::{ModEntry, ModMeta},
-        modloader::{BUILTIN_LOADERS, ModLoader, ModLoaderMeta, ServerLoaderIdentity},
+        loader::LoaderKind,
+        mc::server::{identify::identify, launch::JavaEntry},
     };
 
-    #[derive(Debug)]
-    struct OverlappingForgeDetector;
-
-    impl ModLoader for OverlappingForgeDetector {
-        fn metadata(&self) -> &ModLoaderMeta {
-            &BUILTIN_LOADERS["forge"]
-        }
-
-        fn try_identify_server(
-            &self,
-            launch: &ServerLaunch,
-        ) -> anyhow::Result<Option<ServerLoaderIdentity>> {
-            if launch.main_class() != "cpw.mods.bootstraplauncher.BootstrapLauncher" {
-                return Ok(None);
-            }
-            Ok(Some(ServerLoaderIdentity {
-                minecraft_version: "1.21.1".into(),
-                version: "52.0.1".into(),
-            }))
-        }
-
-        fn try_identify(&self, entry: &ModEntry) -> anyhow::Result<Option<ModMeta>> {
-            self.metadata().instance().try_identify(entry)
-        }
-    }
-
-    let mut loaders = BUILTIN_LOADERS.clone();
-    let forge = &BUILTIN_LOADERS["forge"];
-    loaders.insert(
-        forge.id().clone(),
-        ModLoaderMeta::new(
-            forge.id().clone(),
-            forge.name().into(),
-            Arc::new(OverlappingForgeDetector),
-        ),
-    );
     let root = TempDir::new().unwrap();
     let main_class = "cpw.mods.bootstraplauncher.BootstrapLauncher";
     let command = format!(
@@ -180,24 +141,17 @@ fn same_java_command_keeps_each_matching_loader_as_a_candidate() {
     );
     fs::write(root.path().join("run.sh"), format!("{command}{command}")).unwrap();
 
-    let candidates = identify(root.path(), "run.sh", &loaders).unwrap();
-    let identities: Vec<_> = candidates
-        .iter()
-        .map(|candidate| {
-            let loader = candidate.metadata.loader.declaration().unwrap();
-            (loader.loader_type.as_str(), loader.version.as_str())
-        })
-        .collect();
-    assert_eq!(identities, [("forge", "52.0.1"), ("neoforge", "21.1.233")]);
-    for candidate in candidates {
-        assert_eq!(candidate.launch.line, 1);
-        assert_eq!(
-            candidate.configuration.launch.entry,
-            JavaEntry::Class {
-                main_class: main_class.into()
-            }
-        );
-    }
+    let candidates = identify(root.path(), "run.sh", LoaderKind::ALL).unwrap();
+    assert_eq!(candidates.len(), 1);
+    let (kind, version) = candidates[0].metadata.loader.known().unwrap();
+    assert_eq!((kind, version), (LoaderKind::NeoForge, "21.1.233"));
+    assert_eq!(candidates[0].launch.line, 1);
+    assert_eq!(
+        candidates[0].configuration.launch.entry,
+        JavaEntry::Class {
+            main_class: main_class.into()
+        }
+    );
 }
 
 #[test]

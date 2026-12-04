@@ -76,7 +76,7 @@ pub(crate) fn write_snapshot(
         .map(full_command)
         .unwrap_or_else(|| "unavailable".into());
     let (loader_name, loader_version) = match loader {
-        ServerLoaderInfo::Modded(info) => (text(&info.name), text(&info.version)),
+        ServerLoaderInfo::Known(info) => (text(&info.name), text(&info.version)),
         ServerLoaderInfo::Vanilla => ("Vanilla".into(), String::new()),
         ServerLoaderInfo::Unrecognized => ("Unrecognized".into(), String::new()),
     };
@@ -93,7 +93,7 @@ pub(crate) fn write_snapshot(
         let loader_label = match loader {
             ServerLoaderInfo::Vanilla => "vanilla",
             ServerLoaderInfo::Unrecognized => "unrecognized",
-            ServerLoaderInfo::Modded(info) => &info.name,
+            ServerLoaderInfo::Known(info) => &info.name,
         };
         return writeln!(
             output,
@@ -121,12 +121,12 @@ pub(crate) fn write_snapshot(
         style.muted(path)
     )?;
     let loader_name = match loader {
-        ServerLoaderInfo::Modded(info) => style.loader(&info.id, &loader_name),
+        ServerLoaderInfo::Known(info) => style.loader(info.kind.as_str(), &loader_name),
         ServerLoaderInfo::Vanilla => style.loader("vanilla", &loader_name),
         ServerLoaderInfo::Unrecognized => style.muted(loader_name),
     };
     write!(output, "{} {}", style.secondary(version), loader_name)?;
-    if matches!(loader, ServerLoaderInfo::Modded(_)) {
+    if matches!(loader, ServerLoaderInfo::Known(_)) {
         write!(output, " {}", style.secondary(loader_version))?;
     }
     writeln!(output)?;

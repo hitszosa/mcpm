@@ -2,9 +2,12 @@
 
 use anyhow::Result;
 use mcpm_exec::{error::ErrorReport, operation::Operation};
-use mcpm_lib::local::mc::server::{
-    MinecraftServer, MinecraftServerError, MinecraftServerMetadata, SERVER_METADATA_VERSION,
-    ServerLoader, ServerMetadataSnapshot, config, inspect_metadata, launch, properties,
+use mcpm_lib::local::{
+    loader::LoaderKind,
+    mc::server::{
+        MinecraftServer, MinecraftServerError, MinecraftServerMetadata, SERVER_METADATA_VERSION,
+        ServerLoader, ServerMetadataSnapshot, config, inspect_metadata, launch, properties,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -118,19 +121,11 @@ impl ServerInfo {
             loader: match &metadata.loader {
                 ServerLoader::Vanilla => ServerLoaderInfo::Vanilla,
                 ServerLoader::Unrecognized => ServerLoaderInfo::Unrecognized,
-                ServerLoader::Modded(declaration) => {
-                    let resolved = mcpm_lib::local::modloader::BUILTIN_LOADERS
-                        .get(declaration.loader_type.as_str());
-                    ServerLoaderInfo::Modded(LoaderInfo {
-                        id: declaration.loader_type.clone(),
-                        name: resolved
-                            .as_ref()
-                            .map(|info| info.name())
-                            .unwrap_or(&declaration.loader_type)
-                            .to_owned(),
-                        version: declaration.version.clone(),
-                    })
-                }
+                ServerLoader::Known { kind, version } => ServerLoaderInfo::Known(LoaderInfo {
+                    kind: *kind,
+                    name: kind.name().to_owned(),
+                    version: version.clone(),
+                }),
             },
             configuration: None,
             start: None,
@@ -182,18 +177,18 @@ fn mask_password(password: &str) -> String {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoaderInfo {
-    pub id: String,
+    pub kind: LoaderKind,
     pub name: String,
     pub version: String,
 }
 
-/// Identity is retained even when this build cannot resolve a concrete implementation.
+/// Strongly typed server loader identity snapshot.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "state", content = "loader", rename_all = "snake_case")]
 pub enum ServerLoaderInfo {
     Vanilla,
     Unrecognized,
-    Modded(LoaderInfo),
+    Known(LoaderInfo),
 }
 
 /// Generated from current configuration, never from legacy registration snapshots.

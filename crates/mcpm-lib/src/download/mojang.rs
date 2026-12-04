@@ -81,6 +81,10 @@ impl ServerRelease {
         self.release_time
     }
 
+    pub fn request(&self) -> &DownloadRequest {
+        &self.request
+    }
+
     pub async fn download_to_with_progress(
         &self,
         downloader: &Downloader,

@@ -12,7 +12,6 @@ use mcpm_lib::local::cache::mods::CacheUnavailableReason;
 use mcpm_lib::local::cache::mods::ModsCacheDir;
 use mcpm_lib::local::cache::mods::meta::CachedIdentification;
 use mcpm_lib::local::files::FileIdentity;
-use mcpm_lib::local::modloader::BUILTIN_LOADERS;
 use serde_json::Value;
 
 fn fixture(relative: &str) -> PathBuf {
@@ -144,7 +143,7 @@ fn mixed_selectors_and_stdin_cache_whole_archives_once_without_linking_sources()
         else {
             panic!("expected complete {loader} metadata");
         };
-        let restored = snapshot.to_mod_meta(&BUILTIN_LOADERS).unwrap();
+        let restored = snapshot.to_mod_meta().unwrap();
         assert!(restored.mods.iter().any(|item| item.modid == "omnibus"));
         assert_eq!(restored.nested.len(), 3);
         assert!(!restored.nested[0].meta.nested.is_empty());

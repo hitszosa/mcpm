@@ -1,15 +1,16 @@
 # `server.loader.add`
 
-Host 侧流式 operation，为已登记的 v4 原版（Vanilla）服务端原地安装 `forge`、`fabric` 或 `neoforge`。
+Host 侧流式 operation，为已登记的 v5 原版（Vanilla）服务端原地安装 `forge`、`fabric` 或 `neoforge`（拒绝旧版 v1–v4 及非原版服务端，包括插件服务端核心）。
 
 ## 输入与结果
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `path` | `PathBuf` | 服务端所在 Host 上的目录路径。 |
-| `family` | `LoaderFamily` | `forge`、`fabric` 或 `neoforge`。 |
+| `family` | `InstallerKind` | `forge`、`fabric` 或 `neoforge`。 |
 | `loader_version` | `Option<String>` | 精确加载器版本；`None` 表示自动选择当前 Minecraft 版本的推荐或最新版本。 |
-| `download_config` | `Vec<u8>` | 经 `DownloadConfig` codec 编码的下载配置。 |
+| `download_config` | `Option<Vec<u8>>` | 经 `DownloadConfig` codec 编码的下载配置；省略时由 Host 结合 `BackendConfig` 与 `download_overrides` 解析。 |
+| `download_overrides` | `DownloadOverrides` | 当 `download_config` 为 `None` 时，叠加到 Host `BackendConfig` 上的单次下载源与超时覆盖。 |
 | `force` | `bool` | 允许覆盖冲突的非原版运行产物。 |
 
 返回 `StreamingOutput<AddLoaderEvent>`：
@@ -28,7 +29,7 @@ Host 侧流式 operation，为已登记的 v4 原版（Vanilla）服务端原地
 1. **预检**：校验支持静态转发的下载源，按 SHA-256 校验 Host 可执行文件旁的 `mcloader-injector-agent.jar`，检查 `workspace::require_local` 与无活跃 `running.lock`，并快照 `.mcpm/server.json`、`launch.toml`、`conf.toml` 与原版 JAR。若存在未完成的 v1 发布日志，持 `.mcpm/server.lock` 恢复旧配置后报错退出。
 2. **解析**：经 `download::loader` 解析并固定 installer 工件。阶段 1–2 不写磁盘（恢复残留发布日志除外）。
 3. **下载与安装**：补齐 `.mcpm/.gitignore` 中的 `/loader-install`，创建 `.mcpm/loader-install/<id>/`（含隔离的 `tmp/` 溢写临时目录），下载 installer JAR，复制代理 JAR 到暂存目录，并在断流取消监听下执行 installer，同时流式推送结构化下载事件与 stdout 行。
-4. **验证**：按需展开平台参数文件、合并 `launch.toml`（不修改 `conf.toml`），经 `BUILTIN_LOADERS` 验证加载器身份。
+4. **验证**：按需展开平台参数文件、合并 `launch.toml`（不修改 `conf.toml`），经 `LoaderKind` 验证加载器身份。
 5. **发布**：进入不可中断窗口，持 `.mcpm/server.lock` 并确认无活跃 `running.lock`，复检快照与写前冲突后落盘白名单产物，经 `config::commit` 原子提交 `.mcpm/server.json` 与 `launch.toml`。
 6. **清理**：删除暂存目录并发送 `Completed(ServerInfo)`。
 

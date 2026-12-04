@@ -7,7 +7,7 @@ result; an operation neither formats output nor reads terminal state.
 | Page | Content |
 | --- | --- |
 | [Basics](basics.md) | Identity, recognition, initialization, and Remote preparation |
-| [Create a server](new.md) | `server.new`; read-only version preparation, vanilla download, initialization, and optional loader setup |
+| [Create a server](new.md) | `server.new`; read-only preparation, Vanilla + optional mod loader or standalone server core (`paper`, `purpur`, `folia`, `leaves`) installation with Paperclip cache prefetch |
 | [Add a mod loader](loader.md) | `server.loader.add`; in-place mod loader installation with mirror injection and atomic publication |
 | [Stash](stash.md) | Mod snapshot creation, switching, comparison, inventory, and verification |
 

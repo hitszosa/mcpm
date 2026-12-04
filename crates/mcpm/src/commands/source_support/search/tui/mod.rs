@@ -55,6 +55,7 @@ struct SourceSession {
     detail_row: usize,
     detail_fields: Vec<usize>,
     status: Option<crate::widgets::Status>,
+    draft_status: Option<crate::widgets::Status>,
     completion: Completion,
 }
 
@@ -91,10 +92,15 @@ impl SourceSession {
             detail_row: 0,
             detail_fields: (0..view::FIELD_COUNT).collect(),
             status,
+            draft_status: None,
             completion: Completion::default(),
         };
         session.select(0);
         session
+    }
+
+    fn effective_status(&self) -> Option<&crate::widgets::Status> {
+        self.draft_status.as_ref().or(self.status.as_ref())
     }
 
     fn select(&mut self, index: usize) {
@@ -123,6 +129,7 @@ impl SourceSession {
         query_server: Option<ServerContext>,
         result: Result<SearchPage>,
     ) -> bool {
+        self.draft_status = None;
         match result {
             Ok(page) => {
                 self.query = query;
@@ -218,7 +225,37 @@ impl Browser {
     }
 
     fn active_status(&self) -> Option<&crate::widgets::Status> {
-        self.status.as_ref().or(self.session().status.as_ref())
+        self.status
+            .as_ref()
+            .or_else(|| self.session().effective_status())
+    }
+
+    fn apply_search_results(
+        &mut self,
+        query: &SearchQuery,
+        query_server: Option<&ServerContext>,
+        results: Vec<Result<SearchPage>>,
+    ) {
+        if results.len() != self.sessions.len() {
+            self.status = Some(crate::widgets::Status::error(anyhow::anyhow!(
+                "unexpected source search result count"
+            )));
+            return;
+        }
+        if results.iter().any(Result::is_ok) {
+            for (session, result) in self.sessions.iter_mut().zip(results) {
+                session.apply_search_result(query.clone(), query_server.cloned(), result);
+            }
+            self.committed = self.draft.clone();
+            self.focus = Focus::Results;
+        } else {
+            for (session, result) in self.sessions.iter_mut().zip(results) {
+                if let Err(error) = result {
+                    session.draft_status = Some(crate::widgets::Status::error(error));
+                }
+            }
+        }
+        self.status = None;
     }
 
     fn switch_source(&mut self, index: usize) -> bool {
@@ -438,25 +475,11 @@ pub(super) fn run(
                     |loading| view::render(&mut screen, &mut browser, loading),
                 ) {
                     Ok(Some(results)) => {
-                        if results.len() != browser.sessions.len() {
-                            browser.status = Some(crate::widgets::Status::error(anyhow::anyhow!(
-                                "unexpected source search result count"
-                            )));
-                        } else {
-                            let mut any_ok = false;
-                            for (session, entry) in browser.sessions.iter_mut().zip(results) {
-                                any_ok |= session.apply_search_result(
-                                    pending.clone(),
-                                    pending_server.clone(),
-                                    entry.result.map_err(|error| error.into_inner()),
-                                );
-                            }
-                            if any_ok {
-                                browser.committed = browser.draft.clone();
-                                browser.focus = Focus::Results;
-                            }
-                            browser.status = None;
-                        }
+                        let outcomes = results
+                            .into_iter()
+                            .map(|entry| entry.result.map_err(|error| error.into_inner()))
+                            .collect();
+                        browser.apply_search_results(&pending, pending_server.as_ref(), outcomes);
                     }
                     Ok(None) => browser.status = Some(("Cancelled.".into(), Role::Muted).into()),
                     Err(error) if request::is_interrupted(&error) => return Err(error),
@@ -533,7 +556,6 @@ pub(super) fn run(
             view::render(&mut screen, &mut browser, "Loading...")?;
             let active = browser.active;
             let source = browser.sessions[active].configuration.clone();
-            let previous = browser.sessions[active].query.offset;
             let backwards = offset < browser.sessions[active].page.offset;
             let mut pending = browser.sessions[active].query.clone();
             pending.offset = offset;
@@ -547,7 +569,6 @@ pub(super) fn run(
                 Ok(Some(next)) => {
                     let session = &mut browser.sessions[active];
                     if next.projects.is_empty() {
-                        session.query.offset = previous;
                         browser.status = Some(("No more results.".into(), Role::Muted).into());
                         continue;
                     }
@@ -561,15 +582,14 @@ pub(super) fn run(
                     };
                     session.select(target);
                     session.status = None;
+                    session.draft_status = None;
                     browser.status = None;
                 }
                 Ok(None) => {
-                    browser.sessions[active].query.offset = previous;
                     browser.status = Some(("Cancelled.".into(), Role::Muted).into());
                 }
                 Err(error) if request::is_interrupted(&error) => return Err(error),
                 Err(error) => {
-                    browser.sessions[active].query.offset = previous;
                     browser.status = Some(crate::widgets::Status::error(error));
                 }
             }

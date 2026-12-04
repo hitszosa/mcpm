@@ -122,7 +122,7 @@ printf '%s\n' create create-steam-n-rails | mcpm-tools mods source files -H --ra
 
 - **Pinned file (`--selected`)**: Allowed only with a single project. A missing file or a file belonging to another project returns an error. In TUI, the pinned file appears under `Selected` and also retains its position in the main list (highlighted with the primary color). In Console and Raw, it appears once at the top. In Raw mode, the pinned row leaves `index` blank and sets `selected` to `true`.
 - **Dependencies (`dependencies` / `-C D`)**: Formats declared dependencies as comma-separated `<kind>:<target>` entries, such as `required:P7dR8mSH,optional:gvQqBUqZ`. File-specific references appear as `<project>@file:<file_id>` or `file:<file_id>`. Console cards also print a `Dependencies` line when non-empty.
-- **Unified column set**: Raw mode and explicit column selection share one 14-column order: `index`, `selected`, `source`, `project`, `id`, `name`, `version`, `release`, `game_versions`, `loaders`, `filename`, `size`, `dependencies`, `url`.
+- **Unified column set**: Raw mode and explicit column selection share one 14-column order: `index`, `selected`, `source`, `project`, `id`, `name`, `version`, `release`, `game_versions`, `loaders`, `filename`, `size`, `dependencies`, `url` (`--columns` accepts both `game-versions` and `game_versions`, while Raw headers emit `game_versions`).
 - **TUI browsing**: A single project without `-N` or explicit columns opens the TUI bound to the resolved source. Press `Tab` / `Shift-Tab` to switch between Files and Details, `Up`/`Down` or `j`/`k` to move, `PageUp`/`PageDown` to scroll by screen, `Left`/`Right` or `p`/`n` to fetch previous/next remote pages, `Home`/`End` to jump to boundaries, `Enter` to expand/collapse Details, `c` to copy the selected field, and `Esc` or `q` to leave. Multiple projects automatically use list output.
 
 ---
@@ -187,7 +187,7 @@ mcpm-tools mods source identify [OPTIONS] [PATH]...
 | `--source <SOURCE>` | Select a source; repeat or separate with commas. Replaces the default source list. |
 | `--sources <SOURCES>` | Comma-separated source list; replaces the default source list. |
 | `-f`, `--force` | Bypass read-only identification cache hits and query all selected sources directly. |
-| `-p`, `--parallelism <COUNT>` | Maximum simultaneous file lookups (positive integer, default `10`). Output preserves input order. |
+| `-p`, `--parallelism <COUNT>` | Maximum simultaneous file lookups (positive integer; defaults to `[execution].parallelism` in the host's `backend/runtime.toml`, initially `10`). Output preserves input order. |
 | `-C <IPOJFABRSQCG>` | Select columns by letter: default `IPOJFABRS` (`index`, `path`, `source`, `project`, `id`, `filename`, `size`, `role`, `status`); optional `Q`=query_status, `C`=cache_coverage, `G`=origin. |
 | `--columns <COLUMNS>` | Comma-separated column names, combined with `-C` and `--column`. |
 | `--column <COLUMN>` | Single column name; repeat to add more columns. |

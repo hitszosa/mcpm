@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::local::{
     mcmod::{ModInfo, ModMeta, dependency::Dependency},
-    modloader::ModLoaderMeta,
+    modloader::ModLoaderKind,
 };
 
 use super::{
@@ -22,14 +22,14 @@ pub struct ExternalCandidate {
 
 #[derive(Debug)]
 pub struct PrimaryModCandidate {
-    pub loader: ModLoaderMeta,
+    pub loader: ModLoaderKind,
     pub modinfo: Arc<ModInfo>,
     pub(super) outgoing: Vec<PrimaryEdge>,
 }
 
 impl PrimaryModCandidate {
     pub fn identifier(&self) -> DependencyIdentifier {
-        DependencyIdentifier::new(&self.loader, self.modinfo.modid.clone())
+        DependencyIdentifier::new(self.loader, self.modinfo.modid.clone())
     }
 
     /// Returns declared edges; their collection order has no semantic meaning.
@@ -40,14 +40,14 @@ impl PrimaryModCandidate {
 
 #[derive(Debug)]
 pub struct NestedModCandidate {
-    pub loader: ModLoaderMeta,
+    pub loader: ModLoaderKind,
     pub modinfo: Arc<ModInfo>,
     pub(super) outgoing: Vec<NestedEdge>,
 }
 
 impl NestedModCandidate {
     pub fn identifier(&self) -> DependencyIdentifier {
-        DependencyIdentifier::new(&self.loader, self.modinfo.modid.clone())
+        DependencyIdentifier::new(self.loader, self.modinfo.modid.clone())
     }
 
     /// Returns declared edges; their collection order has no semantic meaning.
@@ -96,10 +96,10 @@ pub(super) fn to_candidates(modmeta: &ModMeta, is_nested: bool) -> Vec<Dependenc
         .iter()
         .map(|modinfo| {
             let modinfo = Arc::new(modinfo.clone());
-            let edges = edge::declarations(&modinfo.dependencies, &modmeta.loader);
+            let edges = edge::declarations(&modinfo.dependencies, modmeta.loader);
             if is_nested {
                 DependencyCandidate::NestedMod(NestedModCandidate {
-                    loader: modmeta.loader.clone(),
+                    loader: modmeta.loader,
                     modinfo,
                     outgoing: edges
                         .into_iter()
@@ -108,7 +108,7 @@ pub(super) fn to_candidates(modmeta: &ModMeta, is_nested: bool) -> Vec<Dependenc
                 })
             } else {
                 DependencyCandidate::PrimaryMod(PrimaryModCandidate {
-                    loader: modmeta.loader.clone(),
+                    loader: modmeta.loader,
                     modinfo,
                     outgoing: edges
                         .into_iter()

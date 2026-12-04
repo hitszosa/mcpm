@@ -8,8 +8,10 @@ use std::{
 use thiserror::Error;
 
 use crate::local::{
+    loader::Loader,
     mcmod::{ModContainer, ModDirectory},
-    modloader::{BUILTIN_LOADERS, LoaderInfo},
+    modloader::ModLoaderInfo,
+    pluginloader::PluginLoader,
     runtime::RuntimeEnvironment,
 };
 
@@ -35,9 +37,7 @@ mod script_path;
 
 pub use script_path::ServerScriptError;
 
-pub use metadata::{
-    MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, ServerModLoader,
-};
+pub use metadata::{MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader};
 
 /// Fixed artifact name shared by vanilla installation and generated launch configuration.
 pub const VANILLA_SERVER_JAR: &str = "server.jar";
@@ -74,7 +74,7 @@ impl MinecraftServer {
     }
 
     /// Requires current metadata, then creates a missing `mods` directory for
-    /// a recognized built-in loader. Other identity states create no directory.
+    /// a host loader with Mod capability. Other identity states create no directory.
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, MinecraftServerError> {
         Self::open(path.into(), true)
     }
@@ -187,15 +187,26 @@ impl MinecraftServer {
         &self.name
     }
 
-    /// Resolves a concrete declaration to a supported mod-loader implementation.
-    /// Identity remains in `metadata().loader`; missing capability never implies Vanilla.
-    pub fn resolved_loader(&self) -> Option<LoaderInfo> {
-        let declaration = self.metadata.loader.declaration()?;
-        let loader = BUILTIN_LOADERS.get(declaration.loader_type.as_str())?;
-        Some(LoaderInfo {
-            loader: loader.clone(),
-            version: declaration.version.clone(),
+    /// Returns the static host loader implementation and its declared version when known.
+    pub fn loader(&self) -> Option<(&'static dyn Loader, &str)> {
+        let (kind, version) = self.metadata.loader.known()?;
+        Some((kind.instance(), version))
+    }
+
+    /// Returns the resolved Mod ecosystem capability and declared version when this host supports mods.
+    pub fn mod_loader(&self) -> Option<ModLoaderInfo> {
+        let (loader, version) = self.loader()?;
+        let mod_loader = loader.mod_loader()?;
+        Some(ModLoaderInfo {
+            loader: mod_loader.kind(),
+            version: version.to_owned(),
         })
+    }
+
+    /// Returns the Plugin ecosystem capability when this host supports plugins.
+    pub fn plugin_loader(&self) -> Option<&'static dyn PluginLoader> {
+        let (loader, _) = self.loader()?;
+        loader.plugin_loader()
     }
 
     pub fn metadata_path(&self) -> PathBuf {
@@ -213,7 +224,7 @@ impl MinecraftServer {
     }
 
     /// Mod directory associated with the declared built-in loader at load time.
-    /// Returns `None` for Vanilla, Unrecognized, or unsupported loader declarations.
+    /// Returns `None` for Vanilla, Unrecognized, or host loaders without Mod capability.
     /// Entries are scanned afresh by the container.
     pub fn mods(&self) -> Option<&ModContainer> {
         self.mods.as_ref()
@@ -279,14 +290,14 @@ fn mod_container(
     metadata: &MinecraftServerMetadata,
     create_missing: bool,
 ) -> Result<Option<ModContainer>, MinecraftServerError> {
-    let Some(declaration) = metadata.loader.declaration() else {
+    let Some((kind, version)) = metadata.loader.known() else {
         return Ok(None);
     };
-    let Some(loader) = BUILTIN_LOADERS.get(declaration.loader_type.as_str()) else {
+    let Some(mod_loader) = kind.instance().mod_loader() else {
         return Ok(None);
     };
     let path = root.join("mods");
-    // Create only after metadata validation and built-in loader resolution.
+    // Create only after metadata validation and Mod-capable loader resolution.
     match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if !create_missing {
@@ -312,9 +323,9 @@ fn mod_container(
     let dir = ModDirectory::new(path.clone())
         .map_err(|source| MinecraftServerError::OpenModDirectory { path, source })?;
     Ok(Some(ModContainer::new(
-        LoaderInfo {
-            loader: loader.clone(),
-            version: declaration.version.clone(),
+        ModLoaderInfo {
+            loader: mod_loader.kind(),
+            version: version.to_owned(),
         },
         dir,
     )))

@@ -1,13 +1,11 @@
 //! Builds dependency graphs from directories, retaining skipped identification failures.
 
-use std::collections::HashMap;
-
 use anyhow::{Context, Result};
 use mcpm_exec::error::ErrorReport;
 
 use crate::local::{
     mcmod::{self, IdentificationErrorAction, ModDirectory, ModEntry, ModMeta},
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
     runtime::RuntimeEnvironment,
 };
 
@@ -51,7 +49,7 @@ impl<'a> BuildOptions<'a> {
 /// Skipped loader errors are reported to the caller and retained in the graph.
 pub fn build(
     directory: &ModDirectory,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     options: &BuildOptions<'_>,
     on_error: impl FnMut(anyhow::Error),
 ) -> Result<DependencyGraph> {
@@ -69,7 +67,7 @@ pub fn build(
 /// Checkpoint and progress errors stop the build after in-flight inspections finish.
 pub fn build_with_progress(
     directory: &ModDirectory,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     options: &BuildOptions<'_>,
     mut on_error: impl FnMut(anyhow::Error),
     mut on_progress: impl FnMut(usize, usize) -> Result<()>,
@@ -127,18 +125,18 @@ pub fn build_with_progress(
 
 fn inspect_entry(
     entry: &ModEntry,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     options: &BuildOptions<'_>,
 ) -> Result<InspectedEntry> {
     let mut failures = Vec::new();
     let mut file = mcmod::open(
         entry.clone(),
-        loaders.clone(),
+        loaders,
         options.environment,
         |entry, loader, _, error| {
             failures.push(IdentificationFailure {
                 path: entry.path().to_owned(),
-                loader: loader.id().as_str().to_owned(),
+                loader: loader.as_str().to_owned(),
                 error: ErrorReport::capture(error),
             });
             IdentificationErrorAction::Skip
@@ -147,7 +145,7 @@ fn inspect_entry(
     .with_context(|| format!("failed to build dependency graph from {:?}", entry.path()))?
     .file;
     file.metadata
-        .sort_by(|left, right| left.loader.id().cmp(right.loader.id()));
+        .sort_by(|left, right| left.loader.as_str().cmp(right.loader.as_str()));
     failures.sort_by(|left, right| left.loader.cmp(&right.loader));
     Ok(InspectedEntry {
         metadata: file.metadata,

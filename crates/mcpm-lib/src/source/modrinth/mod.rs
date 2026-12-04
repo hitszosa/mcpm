@@ -1,4 +1,4 @@
-//! Modrinth v2 source for searching Minecraft mods and retrieving project details.
+//! Modrinth v2 source for searching Minecraft mods and plugins and retrieving project details.
 //!
 //! Network operations require a Tokio runtime with I/O and time enabled.
 
@@ -8,8 +8,8 @@ use reqwest::{Client, header::USER_AGENT};
 use url::Url;
 
 use super::{
-    Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef, ResolvedProject,
-    SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
+    ContentKind, Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef,
+    ResolvedProject, SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
     config::DEFAULT_MODRINTH_PROJECT_URL,
 };
 use crate::config::DEFAULT_USER_AGENT;
@@ -105,11 +105,21 @@ impl ModrinthSource {
             .header(USER_AGENT, self.user_agent.as_str()))
     }
 
-    fn project_info(&self, project: api::SearchHit) -> Result<ProjectInfo> {
-        ensure!(
-            project.project_type == "mod",
-            "Modrinth project is not a mod"
-        );
+    fn project_info(
+        &self,
+        project: api::SearchHit,
+        content_kind: Option<ContentKind>,
+    ) -> Result<ProjectInfo> {
+        match content_kind {
+            Some(ContentKind::Mod) => ensure!(
+                project.project_type == "mod",
+                "Modrinth project is not a mod"
+            ),
+            Some(ContentKind::Plugin) | None => ensure!(
+                matches!(project.project_type.as_str(), "mod" | "plugin"),
+                "Modrinth project is not a mod or plugin"
+            ),
+        }
         // Use the opaque ID so website links do not depend on slug escaping.
         let mut website_url = self.project_url.clone();
         website_url
@@ -194,7 +204,7 @@ impl Source for ModrinthSource {
             projects: response
                 .hits
                 .into_iter()
-                .map(|p| self.project_info(p))
+                .map(|p| self.project_info(p, Some(query.content_kind)))
                 .collect::<Result<_>>()?,
             offset: response.offset,
             total: Some(response.total_hits),
@@ -224,7 +234,8 @@ impl Source for ModrinthSource {
             .send()
             .await
             .context("Modrinth project resolution failed")?
-            .error_for_status()?
+            .error_for_status()
+            .context("Modrinth project HTTP error")?
             .json()
             .await
             .context("invalid Modrinth project response")?;
@@ -233,8 +244,8 @@ impl Source for ModrinthSource {
             "Modrinth returned a different project"
         );
         ensure!(
-            response.project_type == "mod",
-            "Modrinth project is not a mod"
+            matches!(response.project_type.as_str(), "mod" | "plugin"),
+            "Modrinth project is not a mod or plugin"
         );
         Ok(ResolvedProject {
             reference: ProjectRef {
@@ -265,16 +276,19 @@ impl Source for ModrinthSource {
             response.id == project.id.0,
             "Modrinth returned a different project"
         );
-        let mut info = self.project_info(api::SearchHit {
-            project_id: response.id,
-            project_type: response.project_type,
-            slug: response.slug,
-            title: response.title,
-            description: response.description,
-            icon_url: response.icon_url,
-            categories: response.categories,
-            versions: response.game_versions,
-        })?;
+        let mut info = self.project_info(
+            api::SearchHit {
+                project_id: response.id,
+                project_type: response.project_type,
+                slug: response.slug,
+                title: response.title,
+                description: response.description,
+                icon_url: response.icon_url,
+                categories: response.categories,
+                versions: response.game_versions,
+            },
+            None,
+        )?;
         info.loaders = response.loaders;
         Ok(Project {
             info,
@@ -320,12 +334,22 @@ fn is_loader(loader: &str) -> bool {
             | "modloader"
             | "nilloader"
             | "ornithe"
+            | "paper"
+            | "purpur"
+            | "spigot"
+            | "bukkit"
+            | "folia"
+            | "leaves"
     )
 }
 
 /// Builds Modrinth search facets without rejecting unknown non-empty loader identifiers.
 fn build_search_facets(query: &SearchQuery) -> Result<Vec<Vec<String>>> {
-    let mut facets = vec![vec!["project_type:mod".to_owned()]];
+    let project_type = match query.content_kind {
+        ContentKind::Mod => "project_type:mod",
+        ContentKind::Plugin => "project_type:plugin",
+    };
+    let mut facets = vec![vec![project_type.to_owned()]];
     if !query.game_versions.is_empty() {
         facets.push(
             query

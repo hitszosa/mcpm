@@ -1,67 +1,74 @@
-//! Creates a vanilla server (optionally installing a mod loader immediately after) through
-//! `server.new`; EULA interaction and presentation stay on the frontend.
+//! Creates a vanilla server (with optional mod loader) or a standalone server core
+//! (Paper / Purpur / Folia / Leaves) through `server.new`; EULA interaction and presentation
+//! stay on the frontend.
 
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use mcpm_backend::operations::server::new::{New, NewEvent, NewInput, Prepared, RconOptions};
+use mcpm_backend::operations::server::new::{
+    New, NewEvent, NewInput, NewTarget, Prepared, RconOptions,
+};
+use mcpm_rich::rich;
 
-use super::loader_spec::LoaderSpec;
+use super::loader_spec::NewLoaderSpec;
 use crate::{
     cli::source::SourceArgs,
     commands::{CommandOutcome, execution::Runtime},
     display::server::loader::LoaderProgress,
+    help::{self, Help},
     ssh::SshArgs,
 };
 
 mod eula;
 mod output;
 
-/// Builds creation behavior and restrictions in reading order.
+/// Builds creation behavior, supported loader categories, and restrictions in reading order.
 fn after_help() -> clap::builder::StyledStr {
-    use super::after_help::{Help, bold};
-
     let mut help = Help::new();
-    help.heading("Creation");
-    help.blank();
-    help.line("  The parent directory must exist; the target must be missing or empty.");
-    help.line("  The selected Minecraft and optional loader versions are validated before EULA confirmation.");
-    help.line("  Failed vanilla creation preserves completed files; inspect them before retrying.");
-    help.blank();
-    help.heading("Mod Loader");
-    help.blank();
-    help.line(&format!(
-        "  Use {} or {} {} to install a loader immediately after vanilla setup.",
-        bold("--loader <forge|fabric|neoforge>[:<version>]"),
-        bold("--loader <name>"),
-        bold("--loader-version <version>")
-    ));
-    help.line("  If loader installation fails after vanilla creation succeeds, the clean Vanilla server is kept and the command exits non-zero.");
-    help.blank();
-    help.heading("RCON");
-    help.blank();
-    help.line("  Releases at or after 1.9-pre4 get RCON settings in server.properties.");
-    help.line(&format!(
-        "  Earlier releases reject explicit {} and {}.",
-        bold("--rcon-port"),
-        bold("--rcon-password")
-    ));
-    help.blank();
-    help.heading("EULA");
-    help.blank();
-    help.line(&format!(
-        "  {} requires an interactive terminal and defaults to no.",
-        bold("--eula")
-    ));
-    help.line("  Without consent, eula.txt contains eula=false; review it before launching.");
-    help.blank();
-    help.heading("Modes");
-    help.blank();
-    help.line(&format!(
-        "  Console; Raw with {} or redirected stdout.",
-        bold("--raw")
-    ));
+    help.section(
+        "Supported Loaders",
+        &rich!(
+            "
+            - [Vanilla](primary) (default when `--loader` is omitted): official Mojang server (`server.jar`).
+            - [Mod loaders](important): [forge](primary), [neoforge](primary), [fabric](primary) — creates a Vanilla server and runs the loader installer in place; if loader installation fails, the clean Vanilla server is kept and the command exits non-zero.
+            - [Plugin cores](important): [paper](primary), [purpur](primary), [folia](primary), [leaves](primary) — downloads the verified core JAR directly as `server.jar` and prefetches any declared Paperclip vanilla cache; no `mods/` directory is created.
+            - Version syntax: `--loader <name>:<version>` or `--loader <name> --loader-version <version>` (they cannot be combined).
+            "
+        ),
+    );
+    help.section(
+        "Creation",
+        &rich!(
+            "
+            - The parent directory must exist; the target must be missing or empty.
+            - The selected Minecraft and optional loader or core versions are validated before EULA confirmation.
+            - [Failed server creation preserves completed files](warning); inspect them before retrying.
+            "
+        ),
+    );
+    help.section(
+        "RCON",
+        &rich!(
+            "
+            - Releases at or after `1.9-pre4` get RCON settings in `server.properties`.
+            - Earlier releases reject explicit `--rcon-port` and `--rcon-password`.
+            "
+        ),
+    );
+    help.section(
+        "EULA",
+        &rich!(
+            "
+            - `--eula` requires an interactive terminal and defaults to `no`.
+            - Without consent, `eula.txt` contains `eula=false`; review it before launching.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw with `--raw` or redirected stdout."),
+    );
     help.finish()
 }
 
@@ -71,37 +78,76 @@ pub(super) struct NewArgs {
     /// New or empty server directory; defaults to the current directory.
     #[arg(value_name = "DIR_PATH", default_value = ".")]
     path: PathBuf,
-    /// Exact Minecraft version, latest release, or latest-snapshot.
-    #[arg(short = 'v', long, value_name = "VERSION", default_value = "latest")]
+    #[arg(
+        short = 'v',
+        long,
+        value_name = "VERSION",
+        default_value = "latest",
+        help_heading = "Server options",
+        help = help::inline(&rich!(
+            "Exact Minecraft version, `latest` release, or `latest-snapshot` (Vanilla/mod loaders only)"
+        ))
+    )]
     version: String,
-    /// Optional mod loader to install after vanilla creation: <forge|fabric|neoforge>[:<version>].
-    #[arg(short = 'l', long, value_name = "LOADER[:VERSION]")]
-    loader: Option<LoaderSpec>,
-    /// Exact loader version; requires --loader and conflicts with inline :<version>.
-    #[arg(short = 'L', long, value_name = "VERSION", requires = "loader")]
+    #[arg(
+        short = 'l',
+        long,
+        value_name = "LOADER[:VERSION]",
+        help_heading = "Server options",
+        help = help::inline(&rich!(
+            "Target loader — mod: [forge](primary), [neoforge](primary), [fabric](primary); plugin: [paper](primary), [purpur](primary), [folia](primary), [leaves](primary); optional `:<version>`"
+        ))
+    )]
+    loader: Option<NewLoaderSpec>,
+    #[arg(
+        short = 'L',
+        long,
+        value_name = "VERSION",
+        requires = "loader",
+        help_heading = "Server options",
+        help = help::inline(&rich!(
+            "Exact loader version or core build number; requires `--loader` and conflicts with inline `:<version>`"
+        ))
+    )]
     loader_version: Option<String>,
-    #[command(flatten)]
-    source: SourceArgs,
-    /// Fetch the current EULA and ask whether to accept it; only y/yes accepts (default: no).
-    #[arg(short = 'e', long, conflicts_with = "raw")]
+    #[arg(
+        short = 'e',
+        long,
+        conflicts_with = "raw",
+        help_heading = "Server options",
+        help = help::inline(&rich!(
+            "Fetch the current EULA and ask whether to accept it; only `y`/`yes` accepts (default: `no`)"
+        ))
+    )]
     eula: bool,
-    /// Do not generate server.properties for RCON.
-    #[arg(short = 'R', long, conflicts_with_all = ["rcon_port", "rcon_password"])]
+    #[command(flatten, next_help_heading = "Download options")]
+    source: SourceArgs,
+    #[arg(
+        short = 'R',
+        long,
+        conflicts_with_all = ["rcon_port", "rcon_password"],
+        help_heading = "RCON options",
+        help = help::inline(&rich!("Do not generate `server.properties` for RCON"))
+    )]
     no_rcon: bool,
-    /// RCON port for versions released since 1.9-pre4 (default: 25575).
-    #[arg(long, value_name = "PORT")]
+    #[arg(
+        long,
+        value_name = "PORT",
+        help_heading = "RCON options",
+        help = help::inline(&rich!("RCON port for releases since `1.9-pre4` (default: `25575`)"))
+    )]
     rcon_port: Option<u16>,
     /// RCON password; omitted passwords are fresh random GUIDs. Shown in the creation result.
-    #[arg(long, value_name = "PASSWORD")]
+    #[arg(long, value_name = "PASSWORD", help_heading = "RCON options")]
     rcon_password: Option<String>,
     /// Skip Git discovery and initialization on the actual server Host.
-    #[arg(short = 'G', long)]
+    #[arg(short = 'G', long, help_heading = "Git options")]
     no_git: bool,
     /// Ensure the actual server directory itself has a Git repository.
-    #[arg(short = 'g', long, conflicts_with = "no_git")]
+    #[arg(short = 'g', long, conflicts_with = "no_git", help_heading = "Git options")]
     git: bool,
     /// Show the complete generated startup command.
-    #[arg(long)]
+    #[arg(long, help_heading = "Result options")]
     full_command: bool,
 }
 
@@ -115,10 +161,21 @@ pub(super) fn run(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
 }
 
 async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
-    let loader = args
-        .loader
-        .map(|spec| spec.into_request(args.loader_version))
-        .transpose()?;
+    let target = match args.loader {
+        Some(spec) => spec.into_target(args.loader_version)?,
+        None => NewTarget::Vanilla { loader: None },
+    };
+    let requested_installer = match &target {
+        NewTarget::Vanilla { loader } => loader.as_ref(),
+        NewTarget::Core(_) => None,
+    };
+    let initial_progress = match &target {
+        NewTarget::Vanilla { loader: None } => "Creating vanilla server...".to_owned(),
+        NewTarget::Vanilla { loader: Some(_) } => {
+            "Creating server and installing loader...".to_owned()
+        }
+        NewTarget::Core(request) => format!("Creating {} server...", request.core.name()),
+    };
     let overrides = args.source.download_overrides()?;
     let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
     let path = path.context("server creation requires a path")?;
@@ -130,7 +187,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             download_config: None,
             download_overrides: overrides,
             rcon_requested: args.rcon_port.is_some() || args.rcon_password.is_some(),
-            loader: loader.clone(),
+            target: target.clone(),
         },
     )
     .await?;
@@ -160,14 +217,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             rcon,
         })
         .await?;
-    let mut progress = LoaderProgress::new(
-        if loader.is_some() {
-            "Creating server and installing loader..."
-        } else {
-            "Creating vanilla server..."
-        },
-        "Creating server",
-    );
+    let mut progress = LoaderProgress::new(&initial_progress, "Creating server");
     let mut result = None;
     let mut publishing = false;
     let mut publishing_interrupt_notified = false;
@@ -234,7 +284,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
         accepted,
         remote.as_ref(),
         loader_error.as_ref(),
-        loader.as_ref(),
+        requested_installer,
     )?;
     Ok(if loader_error.is_some() {
         CommandOutcome::Exited(1)

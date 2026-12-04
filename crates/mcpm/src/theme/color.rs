@@ -1,5 +1,6 @@
-//! Validated terminal palette names and adapters for Console, TUI and progress.
+//! Validated terminal palette names and adapters for Console, TUI, Clap and progress.
 
+use clap::builder::styling::{AnsiColor, Color as ClapColor};
 use crossterm::style::Color as TuiColor;
 use owo_colors::Style;
 use serde::{Deserialize, Deserializer};
@@ -110,6 +111,29 @@ impl Color {
             15 => TuiColor::White,
             _ => TuiColor::Reset,
         }
+    }
+
+    pub(crate) fn clap(self) -> Option<ClapColor> {
+        let color = match self.0 {
+            0 => AnsiColor::Black,
+            1 => AnsiColor::Red,
+            2 => AnsiColor::Green,
+            3 => AnsiColor::Yellow,
+            4 => AnsiColor::Blue,
+            5 => AnsiColor::Magenta,
+            6 => AnsiColor::Cyan,
+            7 => AnsiColor::White,
+            8 => AnsiColor::BrightBlack,
+            9 => AnsiColor::BrightRed,
+            10 => AnsiColor::BrightGreen,
+            11 => AnsiColor::BrightYellow,
+            12 => AnsiColor::BrightBlue,
+            13 => AnsiColor::BrightMagenta,
+            14 => AnsiColor::BrightCyan,
+            15 => AnsiColor::BrightWhite,
+            _ => return None,
+        };
+        Some(ClapColor::Ansi(color))
     }
 
     pub(crate) fn progress(self) -> &'static str {

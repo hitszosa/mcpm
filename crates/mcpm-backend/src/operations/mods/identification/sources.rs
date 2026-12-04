@@ -49,6 +49,10 @@ impl Sources {
             .map(|source| source.cache_id.0.clone())
             .collect();
         let requirements = SummaryRequirements {
+            sha256: sources
+                .iter()
+                .filter_map(|source| source.description.as_ref().ok())
+                .any(|source| source.requirements.sha256),
             murmur2: sources
                 .iter()
                 .filter_map(|source| source.description.as_ref().ok())
@@ -172,6 +176,7 @@ mod tests {
             summary: FileSummary {
                 size: 1,
                 sha1: "ab".repeat(20),
+                sha256: None,
                 murmur2: Some(1),
             },
             cached: Default::default(),

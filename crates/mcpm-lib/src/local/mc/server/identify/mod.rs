@@ -1,6 +1,18 @@
 //! Read-only identification from a statically understood start script.
 //! This never runs shell commands, Java, installers, or downloads.
 
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::{MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader};
+use crate::local::loader::LoaderKind;
+
 mod java;
 mod script;
 mod tokens;
@@ -8,16 +20,6 @@ mod vanilla;
 
 pub use vanilla::identify_jar;
 pub(crate) use vanilla::is_vanilla_main_class;
-
-use super::{MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, ServerModLoader};
-use crate::local::modloader::{LoaderId, ModLoaderMeta};
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
-use thiserror::Error;
 
 // Preserve the existing public import path.
 pub use super::ServerLaunch;
@@ -55,13 +57,12 @@ pub struct UncertainScriptState {
 
 /// `script` must be relative to and contained within `root`. All script/file paths are resolved
 /// without executing anything. This extracts identity evidence, not command validity.
-/// A launch yields one candidate per matching loader. Unavailable commands are diagnosed
+/// A launch yields one candidate per matching host loader. Unavailable commands are diagnosed
 /// independently; if no candidate is found, an extraction diagnostic is returned.
-/// The caller selects loader implementations from the complete BUILTIN_LOADERS registry.
 pub fn identify(
     root: impl AsRef<Path>,
     script: impl AsRef<Path>,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[LoaderKind],
 ) -> Result<Vec<ServerCandidate>> {
     identify_with_policy(root, script, loaders, ScriptPolicy::Strict)
 }
@@ -70,7 +71,7 @@ pub fn identify(
 pub fn identify_with_policy(
     root: impl AsRef<Path>,
     script: impl AsRef<Path>,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[LoaderKind],
     mut policy: ScriptPolicy<'_>,
 ) -> Result<Vec<ServerCandidate>> {
     tracing::info!(root = ?root.as_ref(), script = ?script.as_ref(), "identifying Minecraft server");
@@ -89,7 +90,7 @@ pub fn identify_with_policy(
 fn identify_inner(
     root: &Path,
     script: &Path,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[LoaderKind],
     policy: &mut ScriptPolicy<'_>,
 ) -> Result<Vec<ServerCandidate>> {
     let root = std::fs::canonicalize(root)
@@ -99,12 +100,22 @@ fn identify_inner(
     let path = root.join(script);
     let evidence = script::read(&root, &path, policy);
     let mut diagnostics = evidence.diagnostics;
-    let mut ordered: Vec<_> = loaders.values().collect();
-    ordered.sort_by(|a, b| a.id().cmp(b.id()));
+    let mut ordered: Vec<LoaderKind> = loaders
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    ordered.sort_by_key(|loader| loader.as_str());
     let mut candidates: Vec<ServerCandidate> = Vec::new();
     let mut identities = Vec::new();
     for launch in evidence.launches {
-        tracing::debug!(script = ?launch.script, line = launch.line, main_class = %launch.main_class(), "inspecting Java server entry");
+        tracing::debug!(
+            script = ?launch.script,
+            line = launch.line,
+            main_class = %launch.main_class(),
+            "inspecting Java server entry"
+        );
         identities.clear();
         if let Err(error) = identify_launch(&launch, &ordered, &mut identities) {
             tracing::debug!(error = %format_args!("{error:#}"), "skipping unavailable launch identity");
@@ -166,32 +177,31 @@ fn identify_inner(
 /// Collects this command's matching loader identities before considering vanilla.
 fn identify_launch(
     launch: &ServerLaunch,
-    ordered: &[&ModLoaderMeta],
+    ordered: &[LoaderKind],
     recognized: &mut Vec<MinecraftServerMetadata>,
 ) -> Result<()> {
-    for loader in ordered {
+    for &kind in ordered {
+        let loader = kind.instance();
         tracing::trace!(loader = %loader.name(), "checking server loader evidence");
-        if let Some(identity) =
-            loader
-                .instance()
-                .try_identify_server(launch)
-                .with_context(|| {
-                    format!(
-                        "failed to identify {} at {:?}:{}",
-                        loader.name(),
-                        launch.script,
-                        launch.line
-                    )
-                })?
-        {
-            tracing::info!(loader = %loader.name(), minecraft_version = %identity.minecraft_version, loader_version = %identity.version, "identified server loader");
+        if let Some(identity) = loader.try_identify_server(launch).with_context(|| {
+            format!(
+                "failed to identify server at {:?}:{}",
+                launch.script, launch.line
+            )
+        })? {
+            tracing::info!(
+                loader = %loader.name(),
+                minecraft_version = %identity.minecraft_version,
+                loader_version = %identity.version,
+                "identified server loader"
+            );
             recognized.push(MinecraftServerMetadata {
                 version: SERVER_METADATA_VERSION,
                 minecraft_version: identity.minecraft_version,
-                loader: ServerLoader::Modded(ServerModLoader {
-                    loader_type: loader.id().to_string(),
+                loader: ServerLoader::Known {
+                    kind,
                     version: identity.version,
-                }),
+                },
             });
         }
     }

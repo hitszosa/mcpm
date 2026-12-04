@@ -22,7 +22,7 @@ use mcpm_lib::local::{
     mcmod::dependency::graph::{
         candidate::DependencyCandidate, identifier::DependencyIdentifier, storage,
     },
-    modloader::BUILTIN_LOADERS,
+    modloader::ModLoaderKind,
 };
 
 async fn build(session: Option<&Session>, input: BuildInput) -> Result<BuildOutput> {
@@ -40,7 +40,7 @@ async fn build(session: Option<&Session>, input: BuildInput) -> Result<BuildOutp
         }
     }
     let output = finished.context("missing Finished event")?;
-    let graph = storage::read_json(output.snapshot.as_slice(), &BUILTIN_LOADERS)?;
+    let graph = storage::read_json(output.snapshot.as_slice())?;
     assert_eq!(diagnostics.len(), output.identification_failures);
     let mut actual: Vec<_> = diagnostics
         .iter()
@@ -86,7 +86,7 @@ async fn directory_build_preserves_cache_results_problems_and_snapshot_over_sess
     fs::create_dir(&mods)?;
     let cache = ModsCacheDir::initialize(root.path().join("cache"))?;
     let key = cache.import(&fixtures.join("isolated.jar"), CacheLinkPreference::Copy)?;
-    let digest = cache.refresh_metadata(key, &BUILTIN_LOADERS, MetadataRefresh::Force)?;
+    let digest = cache.refresh_metadata(key, ModLoaderKind::ALL, MetadataRefresh::Force)?;
     // A distinct cached version makes a silent fallback to live identification observable.
     let mut metadata: serde_json::Value = serde_json::from_slice(&fs::read(digest.digest_path())?)?;
     metadata["loaders"]["fabric"]["mods"][0]["version"] = "cached".into();
@@ -117,11 +117,11 @@ async fn directory_build_preserves_cache_results_problems_and_snapshot_over_sess
                     parallelism,
                 };
                 let output = config::scope(config.clone(), build(remote, input)).await?;
-                let graph = storage::read_json(output.snapshot.as_slice(), &BUILTIN_LOADERS)?;
+                let graph = storage::read_json(output.snapshot.as_slice())?;
                 let node = |id: &str| {
                     graph
                         .node(&DependencyIdentifier::from_parts(
-                            "fabric".into(),
+                            ModLoaderKind::Fabric,
                             id.into(),
                         ))
                         .unwrap()

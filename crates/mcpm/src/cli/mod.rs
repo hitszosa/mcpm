@@ -42,11 +42,13 @@ pub(crate) fn parse(program: Program, args: Vec<OsString>, color: ColorChoice) -
 
 /// The same native command schema used for parsing and recursive help output.
 pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
+    let styles = crate::theme::get().clap_styles();
     let root = match program {
         Program::Mcpm | Program::McpmServer => root_command::<roots::ServerRootArgs>(),
         Program::Mcpmc | Program::McpmClient => root_command::<roots::ClientRootArgs>(),
         Program::McpmTools => root_command::<roots::ToolsRootArgs>(),
-    };
+    }
+    .styles(styles.clone());
     let root = match program {
         Program::Mcpm | Program::McpmServer => crate::commands::server::configure(root, &[]),
         Program::McpmTools => {
@@ -56,7 +58,7 @@ pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
                 .cloned()
                 .collect();
             root.mut_subcommand("server", |server| {
-                crate::commands::server::configure(server, &globals)
+                crate::commands::server::configure(server.styles(styles.clone()), &globals)
             })
         }
         Program::Mcpmc | Program::McpmClient => root,

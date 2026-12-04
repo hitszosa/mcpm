@@ -201,7 +201,8 @@ impl<'a> View<'a> {
                 let value = text(&value);
                 match column {
                     Column::Filename => style.primary(value),
-                    Column::Source | Column::Id => style.secondary(value),
+                    Column::Source => style.source(&self.source.0, &value),
+                    Column::Id => style.secondary(value),
                     Column::Project => style.important(value),
                     Column::Status if self.found.is_some() => style.success(value),
                     Column::Status => style.normal(value),

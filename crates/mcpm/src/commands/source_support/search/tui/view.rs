@@ -268,7 +268,12 @@ fn draw_tabs(frame: &mut Frame, area: Rect, browser: &mut Browser) {
             spans.push(Span::styled("  ", style(Role::Muted)));
             x = x.saturating_add(2);
         }
-        let label = format!(" {}: {} ", index + 1, text(&session.display_name));
+        let failed = session.effective_status().is_some();
+        let label = if failed {
+            format!(" {}: {} ! ", index + 1, text(&session.display_name))
+        } else {
+            format!(" {}: {} ", index + 1, text(&session.display_name))
+        };
         let width = label.width().min(area.right().saturating_sub(x) as usize) as u16;
         let rect = Rect::new(x, area.y, width, 1);
         browser.tab_areas.push(rect);
@@ -277,6 +282,8 @@ fn draw_tabs(frame: &mut Frame, area: Rect, browser: &mut Browser) {
             widgets::selection()
                 .patch(widgets::source(&session.id.0))
                 .add_modifier(Modifier::BOLD)
+        } else if failed {
+            style(Role::Danger)
         } else {
             style(Role::Muted)
         };

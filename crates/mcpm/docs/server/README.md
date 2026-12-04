@@ -22,15 +22,15 @@ Commands follow the five sections shown by `mcpm --help`:
 
 | Command | Purpose | Documentation |
 | --- | --- | --- |
-| `new` | Create a vanilla server in a new or empty directory, optionally installing a mod loader. | [Create a server](new.md) |
-| `init` | Register an existing Local Server (script recognition or manual setup) or a Remote workspace. | [Basics: info, init](basics.md) |
-| `info` | Display `.mcpm/server.json` identity, RCON, and launch config summary; `-u` upgrades legacy metadata. | [Basics: info, init](basics.md) |
+| `new` | Create a Vanilla server (optionally with a mod loader) or a standalone server core (`paper`, `purpur`, `folia`, `leaves`) in a new or empty directory. | [Create a server](new.md) |
+| `init` | Register an existing Local Server (static script recognition or manual setup) or a Remote workspace. | [Basics: info, init](basics.md) |
+| `info` | Display `.mcpm/server.json` (v5) identity, RCON, and launch config summary; `-u` upgrades v1–v4 metadata. | [Basics: info, init](basics.md) |
 
 ### Configuration
 
 | Command | Purpose | Documentation |
 | --- | --- | --- |
-| `add-loader` | Install Forge, Fabric, or NeoForge in place onto a registered v4 Vanilla server. | [Add a mod loader](add-loader.md) |
+| `add-loader` | Install Forge, Fabric, or NeoForge in place onto a registered v5 Vanilla server. | [Add a mod loader](add-loader.md) |
 
 ### Server Operations
 

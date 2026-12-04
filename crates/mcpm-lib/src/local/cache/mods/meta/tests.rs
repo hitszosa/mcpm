@@ -1,7 +1,6 @@
 //! Metadata refresh integrity under disk tampering and concurrent publication.
 
 use std::{
-    collections::HashMap,
     fs,
     io::{Cursor, Write},
     sync::{Arc, Barrier},
@@ -13,7 +12,7 @@ use crate::local::{
         CacheLinkPreference,
         mods::{CacheStatus, CacheUnavailableReason, ModsCacheDir},
     },
-    modloader::BUILTIN_LOADERS,
+    modloader::ModLoaderKind,
 };
 
 #[test]
@@ -24,9 +23,7 @@ fn metadata_refresh_rejects_tampered_or_missing_cache_content_without_clobbering
     fs::write(&source, &bytes).unwrap();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     let id = cache.import(&source, CacheLinkPreference::Copy).unwrap();
-    let forge: HashMap<_, _> = [("forge".into(), BUILTIN_LOADERS.get("forge").unwrap().clone())]
-        .into_iter()
-        .collect();
+    let forge = [ModLoaderKind::Forge];
     let entry = cache
         .refresh_metadata(id, &forge, MetadataRefresh::Force)
         .unwrap();
@@ -72,14 +69,12 @@ fn concurrent_metadata_publications_are_complete_valid_snapshots() {
     let barrier = Arc::new(Barrier::new(4));
     let path = cache.path().to_owned();
     std::thread::scope(|scope| {
-        for loader in ["fabric", "forge", "neoforge"] {
+        for loader in ModLoaderKind::ALL {
             let barrier = barrier.clone();
             let path = path.clone();
             scope.spawn(move || {
                 let cache = ModsCacheDir::new(path).unwrap();
-                let selected = [(loader.into(), BUILTIN_LOADERS.get(loader).unwrap().clone())]
-                    .into_iter()
-                    .collect();
+                let selected = [*loader];
                 barrier.wait();
                 for _ in 0..25 {
                     cache

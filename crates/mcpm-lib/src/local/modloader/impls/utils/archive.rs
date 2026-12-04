@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::local::{
     archive::zip::ArchiveError,
     mcmod::{ModEntry, ModInfo, ModMeta, NestedModMeta},
-    modloader::ModLoaderMeta,
+    modloader::ModLoaderKind,
 };
 
 pub(in crate::local::modloader::impls) use crate::local::archive::zip::Archive;
@@ -31,7 +31,7 @@ pub(in crate::local::modloader::impls) fn collect(
     archive: &mut Archive,
     root: ArchiveNode,
     path: &Path,
-    loader: &ModLoaderMeta,
+    loader: ModLoaderKind,
     mut identify: impl FnMut(&mut Archive, &Path) -> Result<ArchiveNode>,
 ) -> Result<ModMeta> {
     let mut budget = Budget {
@@ -57,12 +57,12 @@ fn visit(
     node: ArchiveNode,
     path: &Path,
     depth: usize,
-    loader: &ModLoaderMeta,
+    loader: ModLoaderKind,
     budget: &mut Budget,
     identify: &mut impl FnMut(&mut Archive, &Path) -> Result<ArchiveNode>,
 ) -> Result<ModMeta> {
     let mut metadata = ModMeta {
-        loader: loader.clone(),
+        loader,
         mods: node.mods,
         nested: Vec::new(),
     };

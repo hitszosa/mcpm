@@ -6,7 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::local::{
     mcmod::{ModInfo, dependency::Dependency},
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
 };
 
 use super::super::{
@@ -26,8 +26,6 @@ use super::{
 
 /// Reads a version-1 or version-2 JSON snapshot and restores the complete declaration graph.
 ///
-/// Mod candidates resolve their loader metadata and shared runtime instances from
-/// `loaders`. Empty nodes and external candidates need no runtime loader instance.
 /// Reverse relations are rebuilt; edge and dependency order is not significant.
 /// No mod archives are opened and no dependency/version/loading checks are run.
 ///
@@ -36,10 +34,7 @@ use super::{
 /// Returns a typed [`ReadGraphError`] for I/O, syntax, schema, version or structural
 /// failures. Unknown fields are rejected rather than silently discarded. The
 /// graph is returned only after every node, candidate and edge has been validated.
-pub fn read_json(
-    mut input: impl Read,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
-) -> Result<DependencyGraph, ReadGraphError> {
+pub fn read_json(mut input: impl Read) -> Result<DependencyGraph, ReadGraphError> {
     let mut bytes = Vec::new();
     input
         .read_to_end(&mut bytes)
@@ -53,7 +48,7 @@ pub fn read_json(
     // Register every node first, including placeholders and isolated nodes.
     let mut nodes = Vec::with_capacity(snapshot.nodes.len());
     for node in snapshot.nodes {
-        let identifier = node.identifier.into_identifier();
+        let identifier = node.identifier.try_into_identifier()?;
         if graph.nodes.contains_key(&identifier) {
             return Err(GraphValidationError::DuplicateNode { node: identifier }.into());
         }
@@ -65,7 +60,7 @@ pub fn read_json(
     }
     for (identifier, candidates) in nodes {
         for candidate in candidates {
-            let candidate = restore_candidate(candidate, &identifier, &graph.nodes, loaders)?;
+            let candidate = restore_candidate(candidate, &identifier, &graph.nodes)?;
             graph.add_modcandidate(candidate);
         }
     }
@@ -95,8 +90,15 @@ struct Identifier {
 }
 
 impl Identifier {
-    fn into_identifier(self) -> DependencyIdentifier {
-        DependencyIdentifier::from_parts(LoaderId::new(self.loader), self.id)
+    fn try_into_identifier(self) -> Result<DependencyIdentifier, GraphValidationError> {
+        let loader: ModLoaderKind =
+            self.loader
+                .parse()
+                .map_err(|_| GraphValidationError::UnknownLoader {
+                    loader: self.loader,
+                    id: self.id.clone(),
+                })?;
+        Ok(DependencyIdentifier::from_parts(loader, self.id))
     }
 }
 
@@ -165,7 +167,6 @@ fn restore_candidate(
     candidate: Candidate,
     identifier: &DependencyIdentifier,
     nodes: &HashMap<DependencyIdentifier, DependencyNode>,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
 ) -> Result<DependencyCandidate, GraphValidationError> {
     let (nested, modinfo, outgoing) = match candidate {
         Candidate::External { version } => {
@@ -183,24 +184,13 @@ fn restore_candidate(
             modid: modinfo.modid,
         });
     }
-    let loader =
-        loaders
-            .get(identifier.loader())
-            .ok_or_else(|| GraphValidationError::UnknownLoader {
-                node: identifier.clone(),
-            })?;
-    if loader.id() != identifier.loader() {
-        return Err(GraphValidationError::LoaderRegistryMismatch {
-            node: identifier.clone(),
-            registered: loader.id().as_str().to_owned(),
-        });
-    }
+    let loader = identifier.loader();
 
     let mut dependencies = Vec::with_capacity(outgoing.len());
     let mut edges = Vec::with_capacity(outgoing.len());
     for edge in outgoing {
-        let target = edge.target.into_identifier();
-        if target.loader() != identifier.loader() {
+        let target = edge.target.try_into_identifier()?;
+        if target.loader() != loader {
             return Err(GraphValidationError::CrossLoaderEdge {
                 node: identifier.clone(),
                 target,
@@ -230,7 +220,7 @@ fn restore_candidate(
     });
     if nested {
         Ok(DependencyCandidate::NestedMod(NestedModCandidate {
-            loader: loader.clone(),
+            loader,
             modinfo,
             outgoing: edges
                 .into_iter()
@@ -239,7 +229,7 @@ fn restore_candidate(
         }))
     } else {
         Ok(DependencyCandidate::PrimaryMod(PrimaryModCandidate {
-            loader: loader.clone(),
+            loader,
             modinfo,
             outgoing: edges
                 .into_iter()

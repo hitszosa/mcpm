@@ -10,7 +10,7 @@ use thiserror::Error;
 
 use crate::local::mc::client::MinecraftVersionManifest;
 
-pub(in crate::local::modloader::impls) fn has_library(
+pub(in crate::local::loader::impls) fn has_library(
     manifest: &MinecraftVersionManifest,
     coordinates: &[&str],
 ) -> bool {
@@ -30,7 +30,7 @@ fn matches_coordinate(name: &str, artifact: &str) -> bool {
 }
 
 /// HMCL inserts matches into a map while traversing libraries: the last wins.
-pub(in crate::local::modloader::impls) fn identify(
+pub(in crate::local::loader::impls) fn identify(
     manifest: &MinecraftVersionManifest,
     coordinates: &[&str],
 ) -> Result<Option<String>, ClientLibraryError> {
@@ -63,7 +63,7 @@ pub enum ClientLibraryError {
 }
 
 /// Extracts a version only from a complete referenced Maven artifact path.
-pub(in crate::local::modloader::impls) fn coordinate<'a>(
+pub(in crate::local::loader::impls) fn coordinate<'a>(
     path: &'a Path,
     group: &str,
     artifact: &str,
@@ -82,7 +82,7 @@ pub(in crate::local::modloader::impls) fn coordinate<'a>(
 }
 
 /// Matches only expanded Maven argument files, never JAR artifacts.
-pub(in crate::local::modloader::impls) fn argument_coordinate<'a>(
+pub(in crate::local::loader::impls) fn argument_coordinate<'a>(
     path: &'a Path,
     group: &str,
     artifact: &str,
@@ -115,7 +115,7 @@ fn artifact_path<'a>(path: &'a Path, group: &str, artifact: &str) -> Option<(&'a
     Some((version.to_str()?, file.to_str()?))
 }
 
-pub(in crate::local::modloader::impls) fn agree(
+pub(in crate::local::loader::impls) fn agree(
     current: &mut Option<String>,
     value: &str,
     description: &str,

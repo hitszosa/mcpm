@@ -144,7 +144,7 @@ fn present_target(options: IdentifyOptions, target: Target, location: Location<'
         crate::progress::Progress::new("Preparing file identification...", "Identifying files");
     let columns = options.columns.selected();
     let mut output = io::stdout().lock();
-    output::headers(&mut output, &columns, options.headers)?;
+    let mut wrote_headers = false;
     let parallelism = options.parallelism();
     let force = options.force;
     runtime.block_on(async {
@@ -187,6 +187,10 @@ fn present_target(options: IdentifyOptions, target: Target, location: Location<'
                         let Some(result) = buffered[next].take() else { break };
                         match result {
                             Ok(result) => {
+                                if !wrote_headers {
+                                    output::headers(&mut output, &columns, options.headers)?;
+                                    wrote_headers = true;
+                                }
                                 output::write_result(&mut output, next + 1, &paths[next], &result, &columns)?;
                                 for error in result.errors() {
                                     progress.report(error.as_inner());

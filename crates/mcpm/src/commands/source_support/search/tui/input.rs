@@ -227,6 +227,9 @@ impl Browser {
         match key.code {
             KeyCode::Enter => return Action::Search,
             KeyCode::Esc => {
+                for session in &mut self.sessions {
+                    session.draft_status = None;
+                }
                 self.draft = self.committed.clone();
                 self.cursor = self.draft.len();
                 self.focus = Focus::Results;

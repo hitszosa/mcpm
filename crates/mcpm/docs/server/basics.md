@@ -66,7 +66,7 @@ mcpm info ./server --full-command
 
 ## `mcpm info --upgrade` (short: `-u`)
 
-Upgrade Local registration versions 1–3 to version 4. Ordinary `info` never rewrites registration.
+Upgrade Local registration versions 1–4 to version 5. Ordinary `info` never rewrites registration.
 
 ```sh
 mcpm info ./server --upgrade
@@ -75,15 +75,23 @@ mcpm --ssh 'ssh user@host' info /srv/minecraft --upgrade
 
 ### Registration formats
 
-- **Version 4**: Requires a non-null `loader`, such as `{"type":"vanilla"}`, `{"type":"unrecognized"}`, or `{"type":"forge","version":"47.4.0"}`. A version 4 registration does not need an upgrade.
-- **Versions 1–3**: Read using the legacy V3 format for inspection and explicit upgrade. `loader: null` means Unrecognized, and the legacy `start` field is ignored. Other server operations require version 4.
+- **Version 5**: Requires a closed, strongly typed `loader` object:
+  - `{"type":"vanilla"}` or `{"type":"unrecognized"}` (must not include `version`).
+  - A supported known loader with a non-empty `version`: `forge`, `neoforge`, `fabric`, `paper`, `purpur`, `folia`, or `leaves` (for example `{"type":"paper","version":"212"}`).
+  - Unknown `type` values or malformed fields are rejected as invalid metadata. A version 5 registration does not need an upgrade.
+- **Versions 1–4**: Read for inspection and explicit upgrade. In versions 1–3, `loader: null` means Unrecognized and the legacy `start` field is ignored. In versions 1–4, supported loaders keep their identity and version, while an unsupported legacy loader type is normalized to `unrecognized` after confirmation. Other server operations require version 5.
 - **Other versions**: Return an error without rewriting the registration.
 
 Remote workspace connections use a separate format and are unaffected.
 
+### Loader capabilities
+
+- **Mod loaders (`forge`, `neoforge`, `fabric`)**: Loading the server creates a missing `mods/` directory when needed and enables `mods` commands.
+- **Plugin server cores (`paper`, `purpur`, `folia`, `leaves`)**: Never create a `mods/` directory. Running `mods` commands (such as `mcpm mods` or `mcpm-tools server mods`) against a plugin server core returns an explicit error stating that the server uses a plugin core and has no mod loader.
+
 ### Vanilla confirmation
 
-An existing concrete loader keeps its ID and version. For an Unrecognized registration, `launch.toml` provides the main class:
+An existing supported loader keeps its identity and version. For an Unrecognized registration, `launch.toml` provides the main class:
 
 | Entry type | Main class source |
 | --- | --- |
@@ -100,9 +108,22 @@ Set loader to Vanilla? [y(es)/n(o)/C(ancel)]
 
 | Answer | Result |
 | --- | --- |
-| `y`, `yes` | Write V4 Vanilla |
-| `n`, `no` | Write V4 Unrecognized |
+| `y`, `yes` | Write V5 Vanilla |
+| `n`, `no` | Write V5 Unrecognized |
 | `c`, `cancel`, Enter, Esc, Ctrl-C, EOF | Cancel without changing registration |
+
+### Unsupported legacy loader confirmation
+
+If a legacy version 1–4 registration declares an unsupported loader type, the command displays that loader type and asks for confirmation before replacing it with `unrecognized`:
+
+```text
+Upgrade and replace unsupported loader with Unrecognized? [y(es)/C(ancel)]
+```
+
+| Answer | Result |
+| --- | --- |
+| `y`, `yes` | Write V5 Unrecognized |
+| `n`, `no`, `c`, `cancel`, Enter, Esc, Ctrl-C, EOF | Cancel without changing registration |
 
 ### Execution requirements
 
@@ -172,6 +193,8 @@ Use `-I` only if the skipped statements are irrelevant to the intended launch. F
 
 Forge and NeoForge recognition uses launch declarations and referenced Maven paths without opening dependency JARs. Legacy Forge is recognized from constants in the launched JAR; FML family or version conflicts reject that launch rather than creating competing candidates. See [Forge and NeoForge identification](../../../mcpm-lib/docs/server/forge.md).
 
+Paper, Purpur, Folia, and Leaves are recognized statically from Paperclip/Leavesclip launch JARs (`META-INF/MANIFEST.MF`, `META-INF/versions.list`, `META-INF/build-info`, `patch.properties`, and bundled metadata) without executing Java. Malformed or conflicting metadata inside a recognized Paperclip/Leavesclip archive rejects that launch rather than falling back to Vanilla.
+
 Vanilla Minecraft version sources, in order:
 
 1. **`version.json`**: Read the version ID from the launch JAR.
@@ -197,7 +220,7 @@ Git preparation and writes start after a candidate is selected. The import write
 
 | File | Contents |
 | --- | --- |
-| `.mcpm/server.json` | Version 4 server identity. |
+| `.mcpm/server.json` | Version 5 server identity. |
 | `.mcpm/mcpm.json` | Local workspace type. |
 | `.mcpm/.gitignore` | Metadata ignore rules. |
 | `launch.toml` | Entry, fixed arguments, working directory, and explicit environment overrides. |
@@ -239,8 +262,8 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 | --- | --- |
 | `[PATH]` | Existing server or workspace directory. |
 | `-v`, `--minecraft-version <VERSION>` | Required. Alias: `--mc-version`. |
-| `-l`, `--loader <LOADER>` | Required: `vanilla`, `fabric`, `forge`, or `neoforge`. |
-| `-L`, `--loader-version <VERSION>` | Required for a modded server; not allowed with `--loader vanilla`. This is the loader version, not the Minecraft or FML version. |
+| `-l`, `--loader <LOADER>` | Required: `vanilla`, `unrecognized`, `fabric`, `forge`, `neoforge`, `paper`, `purpur`, `folia`, or `leaves`. |
+| `-L`, `--loader-version <VERSION>` | Required for a known loader (loader version or core build number); not allowed with `vanilla` or `unrecognized`. This is the loader or core version, not the Minecraft or FML version. |
 | `-f`, `--force` | Replace the registration. Replace `launch.toml` with `--entry`, or remove the old file without it. Preserve `conf.toml` by default. |
 | `-F` | Equivalent to `--force --foverride-conf`. |
 | `--foverride-conf` | Regenerate `conf.toml`, replacing user settings and comments. Use with `--force`. |

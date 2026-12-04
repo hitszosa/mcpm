@@ -485,6 +485,59 @@ fn failed_re_search_preserves_tab_query_server_and_page() {
     assert_eq!(tab.page.offset, 20);
     assert_eq!(tab.page.projects.len(), 1);
     assert!(tab.status.is_some());
+
+    // Discarding an all-failed draft clears draft errors on every tab while preserving committed partial failures.
+    let empty_ok = SearchPage {
+        projects: Vec::new(),
+        offset: 0,
+        total: Some(0),
+    };
+    let mut browser = Browser::new(
+        "sodium",
+        vec![
+            session("modrinth", SearchQuery::default(), empty_ok.clone()),
+            session("curseforge", SearchQuery::default(), empty_ok.clone()),
+        ],
+        0,
+    );
+    browser.draft = "create".into();
+    browser.apply_search_results(
+        &SearchQuery {
+            query: "create".into(),
+            ..Default::default()
+        },
+        None,
+        vec![Ok(empty_ok.clone()), Err(anyhow::anyhow!("cf 503"))],
+    );
+    assert_eq!(browser.committed, "create");
+    assert!(browser.sessions[0].effective_status().is_none());
+    assert!(browser.sessions[1].effective_status().is_some());
+
+    browser.focus = Focus::Search;
+    browser.draft = "broken".into();
+    browser.cursor = browser.draft.len();
+    browser.apply_search_results(
+        &SearchQuery {
+            query: "broken".into(),
+            ..Default::default()
+        },
+        None,
+        vec![
+            Err(anyhow::anyhow!("mr 503")),
+            Err(anyhow::anyhow!("cf 503")),
+        ],
+    );
+    assert_eq!(browser.committed, "create");
+    assert!(browser.sessions[0].effective_status().is_some());
+    assert!(browser.sessions[1].effective_status().is_some());
+
+    assert_eq!(
+        browser.handle(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        Action::Redraw
+    );
+    assert_eq!(browser.draft, "create");
+    assert!(browser.sessions[0].effective_status().is_none());
+    assert!(browser.sessions[1].effective_status().is_some());
 }
 
 fn rows(terminal: &Terminal<TestBackend>) -> Vec<String> {

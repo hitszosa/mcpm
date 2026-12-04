@@ -4,7 +4,7 @@
 //! [`crate::local::java::command::expand`], merges into the existing `LaunchConfig` without
 //! modifying `conf.toml`, checks Fabric JVM property shadowing and staging-path hygiene,
 //! composes the full runtime [`JavaCommand`] via [`crate::local::mc::server::launch::compose_command`],
-//! and verifies the assembled [`ServerLaunch`] through [`BUILTIN_LOADERS`].
+//! and verifies the assembled [`ServerLaunch`] through [`LoaderKind`].
 
 use std::{
     collections::HashMap,
@@ -20,19 +20,18 @@ use super::{
     runner::{self, StagingDir},
 };
 use crate::{
-    download::loader::LoaderFamily,
+    download::loader::InstallerKind,
     local::{
         java::{
             command::{self, JavaEntry},
             jar,
         },
+        loader::LoaderKind,
         mc::server::{
             MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLaunch, ServerLoader,
-            ServerModLoader,
             config::{self, LaunchConfig, Platform},
             launch, properties,
         },
-        modloader::BUILTIN_LOADERS,
     },
 };
 
@@ -49,10 +48,10 @@ pub struct VerifiedInstall {
 }
 
 /// Expands staged installer output, merges it into `snapshot.launch`, validates cross-file
-/// constraints against `snapshot.conf`, and verifies identity via [`BUILTIN_LOADERS`].
+/// constraints against `snapshot.conf`, and verifies identity via [`LoaderKind`].
 #[cfg(test)]
 pub(crate) fn merge_and_verify(
-    family: LoaderFamily,
+    family: InstallerKind,
     expected_loader_version: &str,
     snapshot: &PreflightSnapshot,
     staging: &StagingDir,
@@ -69,7 +68,7 @@ pub(crate) fn merge_and_verify(
 }
 
 pub(crate) fn merge_and_verify_with_java(
-    family: LoaderFamily,
+    family: InstallerKind,
     expected_loader_version: &str,
     snapshot: &PreflightSnapshot,
     staging: &StagingDir,
@@ -195,10 +194,10 @@ pub(crate) fn merge_and_verify_with_java(
         metadata: MinecraftServerMetadata {
             version: SERVER_METADATA_VERSION,
             minecraft_version: snapshot.minecraft_version.clone(),
-            loader: ServerLoader::Modded(ServerModLoader {
-                loader_type: family.as_str().to_owned(),
+            loader: ServerLoader::Known {
+                kind: family.into(),
                 version: expected_loader_version.to_owned(),
-            }),
+            },
         },
         launch: new_launch,
         publish_plan: artifacts.publish_plan,
@@ -296,17 +295,15 @@ fn verify_staged_files_exist(
 
 fn identify_staged_server(
     server_launch: &ServerLaunch,
-    expected_family: LoaderFamily,
+    expected_family: InstallerKind,
     expected_loader_version: &str,
     expected_mc_version: &str,
 ) -> Result<()> {
-    let mut loaders: Vec<_> = BUILTIN_LOADERS.values().collect();
-    loaders.sort_by(|a, b| a.id().cmp(b.id()));
-
+    let expected_kind: LoaderKind = expected_family.into();
     let mut matched = Vec::new();
-    for loader in loaders {
+    for &kind in LoaderKind::ALL {
+        let loader = kind.instance();
         if let Some(identity) = loader
-            .instance()
             .try_identify_server(server_launch)
             .with_context(|| {
                 format!(
@@ -315,26 +312,26 @@ fn identify_staged_server(
                 )
             })?
         {
-            matched.push((loader.id().as_str().to_owned(), identity));
+            matched.push((kind, identity));
         }
     }
 
     ensure!(
         !matched.is_empty(),
         "staged server was not recognized as {} {expected_loader_version} for Minecraft {expected_mc_version}",
-        expected_family.as_str()
+        expected_kind
     );
     ensure!(
         matched.len() == 1,
         "staged server matched multiple loaders ({matched:?}); expected only {}",
-        expected_family.as_str()
+        expected_kind
     );
 
     let (detected_loader, identity) = &matched[0];
     ensure!(
-        detected_loader == expected_family.as_str(),
+        *detected_loader == expected_kind,
         "staged server identified as loader {detected_loader:?}, expected {:?}",
-        expected_family.as_str()
+        expected_kind
     );
     ensure!(
         identity.version == expected_loader_version,

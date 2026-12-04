@@ -3,7 +3,8 @@
 use super::*;
 use crate::local::{
     files,
-    mc::server::{MinecraftServerMetadata, ServerModLoader},
+    loader::LoaderKind,
+    mc::server::{MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader},
 };
 
 struct Fixture {
@@ -17,12 +18,12 @@ impl Fixture {
         let server = MinecraftServer::create(
             root.path(),
             MinecraftServerMetadata {
-                version: 4,
+                version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
-                loader: crate::local::mc::server::ServerLoader::Modded(ServerModLoader {
-                    loader_type: "fabric".into(),
+                loader: ServerLoader::Known {
+                    kind: LoaderKind::Fabric,
                     version: "1".into(),
-                }),
+                },
             },
         )
         .unwrap();

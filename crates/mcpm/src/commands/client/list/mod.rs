@@ -11,8 +11,8 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Args;
 use mcpm_lib::local::{
+    loader::LoaderKind,
     mc::client::{MinecraftDirectory, MinecraftModLoader, MinecraftVersion},
-    modloader::BUILTIN_LOADERS,
 };
 use thiserror::Error;
 
@@ -81,7 +81,7 @@ pub(super) fn run(args: ListArgs) -> Result<()> {
     for version in directory.versions()? {
         let name = version.name().to_owned();
         let row = match version {
-            MinecraftVersion::Normal(normal) => match normal.mod_loaders(&BUILTIN_LOADERS) {
+            MinecraftVersion::Normal(normal) => match normal.mod_loaders(LoaderKind::ALL) {
                 Ok(loaders) => {
                     let detail = if loaders.is_empty() {
                         if normal.is_modded() {
