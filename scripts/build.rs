@@ -75,11 +75,11 @@ fn build_identity(revision: Option<&Revision>) -> Result<()> {
     } else {
         match revision {
             Some(revision) => format!(
-                "{version}.{}{}",
+                "{version}+{}{}",
                 &revision.commit[..6],
                 if revision.modified { ".modified" } else { "" }
             ),
-            None => format!("{version}.unknown"),
+            None => format!("{version}+unknown"),
         }
     };
     println!("cargo:rustc-env=MCPM_BUILD_VERSION={version}");

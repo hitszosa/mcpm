@@ -67,7 +67,7 @@ mcpm-tools [OPTIONS] <COMMAND>
 
 详细信息展示完整 Commit ID；受跟踪文件存在已暂存或未暂存的变更时追加 ` + modified`，未跟踪文件不计入。信息在构建时记录，不受运行目录影响。
 
-非正式构建的版本号追加 `.<commit 前六位>`；有受跟踪文件变更时使用 `.<commit 前六位>.modified`；无法读取 Git 信息时追加 `.unknown`。`-V` 与 `--version` 使用同一版本号，官方构建保留 Cargo 包版本。
+非正式构建的版本号追加 `+<commit 前六位>`；有受跟踪文件变更时使用 `+<commit 前六位>.modified`；无法读取 Git 信息时追加 `+unknown`。`-V` 与 `--version` 使用同一版本号，官方构建保留 Cargo 包版本。
 
 非正式发布的 release 构建在执行命令时向 stderr 提示：该程序可能来自第三方构建，或包含尚未正式发布的改动。提示不改变命令结果和退出状态，`--raw` 和 `--log-level off` 不会隐藏它。Debug 构建不显示启动提示，`-V` 仅显示程序名称和版本。
 
