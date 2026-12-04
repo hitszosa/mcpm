@@ -5,14 +5,28 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use mcpm_lib::local::cache::hash::Blake3Hash;
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Debug, Args)]
 pub(super) struct Inputs {
-    /// Complete BLAKE3 IDs; redirected stdin appends one ID per nonblank line.
-    #[arg(value_name = "HASH", num_args = 0.., conflicts_with = "all")]
+    #[arg(
+        value_name = "HASH",
+        num_args = 0..,
+        conflicts_with = "all",
+        help = help::inline(&rich!(
+            "Complete BLAKE3 IDs; redirected stdin appends one ID per nonblank line"
+        ))
+    )]
     ids: Vec<Blake3Hash>,
-    /// Select every cache entry; conflicts with HASH arguments and nonblank stdin.
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = help::inline(&rich!(
+            "Select every cache entry; conflicts with `HASH` arguments and nonblank stdin"
+        ))
+    )]
     all: bool,
 }
 

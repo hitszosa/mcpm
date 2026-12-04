@@ -13,20 +13,84 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Args;
 use mcpm_lib::local::mc::client::MinecraftDirectory;
+use mcpm_rich::rich;
 use thiserror::Error;
 
 use super::{input, output as client_output, platform, selector};
+use crate::help::{self, Help};
+
+fn after_help() -> clap::builder::StyledStr {
+    let client = &crate::program::roots().client;
+    let mut help = Help::new();
+    help.section(
+        "Selection",
+        &rich!(
+            "
+            - Pass one or more `VERSION` IDs, or `--all` to verify every profile (including broken ones) without prompting.
+            - Omit both in an interactive terminal to choose a version with `Up`/`Down`, `Home`/`End`, `Enter`, or `Esc`/`Ctrl-C`.
+            - Duplicate version IDs are checked once in first-seen order.
+            "
+        ),
+    );
+    help.section(
+        "Verification",
+        &rich!(
+            "
+            - Read-only offline check; no files are downloaded or modified.
+            - By default (unless changed in `frontend/client.toml`), `libraries`, `asset-index`, `version-jar`, and `logging` use [hash](primary) (size then SHA-1), while `assets` uses [size](primary).
+            - Exits non-zero if any selected version cannot be loaded or has verification issues.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{client} check`
+            - `{client} check 1.21.1 --strict`
+            - `{client} check --all --shallow`
+            - `{client} check 1.21.1 --assets hash --logging skip`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): interactive selector when no version is given, progress on stderr, formatted reports on stdout.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated output without prompts or progress; specify `VERSION` or `--all`.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
+#[command(after_help = after_help())]
 pub(super) struct CheckArgs {
-    /// Version directory IDs; omit to select one with arrow keys.
-    #[arg(value_name = "VERSION")]
+    #[arg(
+        value_name = "VERSION",
+        help = help::inline(&rich!(
+            "Version directory IDs; omit to select one interactively"
+        ))
+    )]
     versions: Vec<String>,
-    /// Minecraft root; defaults to the last .minecraft in the current path, or the current directory.
-    #[arg(short = 'd', long, value_name = "PATH")]
+    #[arg(
+        short = 'd',
+        long,
+        value_name = "PATH",
+        help = help::inline(&rich!(
+            "Minecraft root; defaults to the nearest `.minecraft` ancestor, or the current directory"
+        ))
+    )]
     directory: Option<PathBuf>,
-    /// Check every version, including broken profiles, without prompting.
-    #[arg(long, conflicts_with = "versions")]
+    #[arg(
+        long,
+        conflicts_with = "versions",
+        help = help::inline(&rich!(
+            "Check every version, including broken profiles, without prompting"
+        ))
+    )]
     all: bool,
     #[command(flatten)]
     checks: options::OptionArgs,

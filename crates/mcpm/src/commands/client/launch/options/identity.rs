@@ -2,32 +2,55 @@
 
 use clap::Args;
 use mcpm_lib::{local::mc::client::launch::Identity, secret::Secret};
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Args)]
 #[command(next_help_heading = "Identity")]
 pub(super) struct IdentityArgs {
-    /// Player name; uses offline identity unless an access token is supplied.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Player name (default: [Player](primary) from `client.toml`); uses offline identity unless `--access-token` is supplied"
+        ))
+    )]
     username: Option<String>,
     /// Override the offline UUID, or supply the online account UUID.
     #[arg(long)]
     uuid: Option<String>,
-    /// Supplied online token; can also be read from MCPM_ACCESS_TOKEN.
     #[arg(
         long,
         env = "MCPM_ACCESS_TOKEN",
         hide_env_values = true,
-        requires = "uuid"
+        requires = "uuid",
+        help = help::inline(&rich!(
+            "Online access token (also read from `MCPM_ACCESS_TOKEN`); requires `--uuid` and switches user type to `msa`"
+        ))
     )]
     access_token: Option<String>,
-    /// Override legacy (offline) or msa (online) user type.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Override `legacy` (offline) or `msa` (online) user type"
+        ))
+    )]
     user_type: Option<String>,
-    /// Supplied Xbox user identifier.
-    #[arg(long, requires = "access_token")]
+    #[arg(
+        long,
+        requires = "access_token",
+        help = help::inline(&rich!(
+            "Xbox user identifier; requires `--access-token`"
+        ))
+    )]
     xuid: Option<String>,
-    /// Supplied authentication client identifier.
-    #[arg(long, requires = "access_token")]
+    #[arg(
+        long,
+        requires = "access_token",
+        help = help::inline(&rich!(
+            "Authentication client identifier; requires `--access-token`"
+        ))
+    )]
     client_id: Option<String>,
 }
 

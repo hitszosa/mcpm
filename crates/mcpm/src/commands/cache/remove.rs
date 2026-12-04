@@ -3,19 +3,66 @@
 use anyhow::Result;
 use clap::Args;
 use mcpm_backend::operations::cache::{List, Remove, RemoveInput};
+use mcpm_rich::rich;
 use std::io::Write;
 
 use super::input::Inputs;
+use crate::help::{self, Help};
+
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Selection",
+        &rich!(
+            "
+            - `HASH` arguments and redirected stdin are combined (one complete BLAKE3 per nonblank line).
+            - `--all` removes the complete inventory, including orphan metadata; conflicts with `HASH` arguments and nonblank stdin.
+            "
+        ),
+    );
+    help.section(
+        "Confirmation & Safety",
+        &rich!(
+            "
+            - Before removing all entries, the selected host and resolved cache path are shown for confirmation (default [No](primary)); only keys listed before confirmation are removed.
+            - Pass `--yes` in Raw or non-interactive mode; `--yes` [does not bypass stash protection](warning).
+            - Exported copies and hard links remain unaffected; the first failure stops processing while completed removals remain.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} cache remove HASH`
+            - `{tools} cache remove --all`
+            - `{tools} --raw cache remove --all --yes`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default) and [Raw](primary) (TSV; `--raw` or redirected stdout; `--headers` adds a Raw header).
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (TSV). HASH arguments and redirected stdin are combined, one BLAKE3 per line. --all removes the complete inventory, including orphan metadata; it conflicts with HASH arguments and nonblank stdin. Before removing all entries, the selected host and resolved cache path are shown for confirmation (default No). Use --yes in Raw or non-interactive mode. Only keys listed before confirmation are removed. Each completed removal emits one record. The first failure stops processing; completed removals remain. Exported copies and hard links are unaffected. --yes does not bypass stash protection."
-)]
+#[command(after_help = after_help())]
 pub(super) struct RemoveArgs {
     #[command(flatten)]
     inputs: Inputs,
-    /// Skip the remove-all confirmation; required for --all in Raw or non-interactive mode.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Skip the `--all` confirmation; required for `--all` in Raw or non-interactive mode"
+        ))
+    )]
     yes: bool,
 }
 

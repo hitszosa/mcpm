@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use mcpm_lib::local::mc::client::launch::{JavaVersionCheck, LaunchOptions};
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum VersionCheck {
@@ -15,11 +18,20 @@ enum VersionCheck {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Java")]
 pub(super) struct RuntimeArgs {
-    /// Java executable path or program name resolved through PATH.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Java executable path or program name on `PATH` (default: [java](primary) from `client.toml`)"
+        ))
+    )]
     pub(super) java: Option<PathBuf>,
-    /// Compare java -version with the manifest's majorVersion.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Compare `java -version` with the manifest's major version (default: [minimum](primary) from `client.toml`)"
+        ))
+    )]
     java_version_check: Option<VersionCheck>,
     /// Override the host architecture when using a different-architecture JVM.
     #[arg(long)]
@@ -36,8 +48,13 @@ pub(super) struct RuntimeArgs {
     /// Thread stack size in KiB.
     #[arg(long)]
     stack_size: Option<u64>,
-    /// Append one JVM argument; use --jvm-arg=-X... for flags.
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        help = help::inline(&rich!(
+            "Append one JVM argument; use `--jvm-arg=-X...` for flags"
+        ))
+    )]
     jvm_arg: Vec<std::ffi::OsString>,
     /// Append one game argument, preserving spaces within the value.
     #[arg(long, allow_hyphen_values = true)]

@@ -4,30 +4,88 @@ use super::{batch::Parallelism, input::Inputs};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use mcpm_backend::operations::cache::{ContentStatus, Verify, VerifyEvent, VerifyInput};
+use mcpm_rich::rich;
 use std::io::{self, Write};
 
 use crate::{
     display::{cache::operations, console::ConsoleWriter},
+    help::{self, Help},
     progress::Progress,
 };
 
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Selection & Parallelism",
+        &rich!(
+            "
+            - `HASH` arguments and redirected stdin are combined (one complete BLAKE3 per nonblank line) and verified sequentially.
+            - `--all` verifies the complete inventory in BLAKE3 order (including orphan metadata and invalid content types) with bounded `--parallelism` (default [10](primary); use `1` for sequential). Empty `--all` succeeds.
+            - Results retain selection order.
+            "
+        ),
+    );
+    help.section(
+        "Verification & Cleanup",
+        &rich!(
+            "
+            - Checks content against BLAKE3; `--structure-only` checks only that content is a regular file. Named metadata is never read or validated.
+            - Only `unavailable` and `not_found` entries are printed unless `--details` is set.
+            - Every selected entry is checked even after errors; `--autoremove` removes failed entries and their metadata while keeping exported copies and hard links ([refused on stash caches](warning)).
+            - Exits non-zero on any verification failure, including failures whose entries were removed.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} cache verify --all`
+            - `{tools} cache verify --all --structure-only --details`
+            - `{tools} cache verify --all --autoremove --parallelism 4`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): progress and summary statistics on stderr.
+            - [Raw](primary) (TSV; `--raw` or redirected stdout): `--headers` adds a header when rows are emitted; summary and errors go to stderr.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (TSV; --raw or redirected stdout).\n\nArguments and redirected stdin are combined, one HASH per line. --all selects the complete cache inventory in BLAKE3 order, including orphan metadata and invalid content types; it conflicts with HASH arguments or nonblank stdin. An empty --all selection succeeds. With --all, --parallelism COUNT limits concurrent entries (default 10; positive integers only). Use 1 for sequential work. Explicit HASH inputs stay sequential. Results retain selection order.\nChecks content against BLAKE3; --structure-only checks only that content is a regular file. Named metadata contents are never read or validated. By default, only unavailable and not_found entries are shown. --details also shows available entries in Console and Raw. --headers adds a Raw header when a result is shown.\nEvery selected entry is checked even if verification or automatic removal fails. --autoremove removes failed entries and their associated metadata using the same behavior as remove; exported copies and hard links remain. Progress is shown on terminal stderr unless --raw is set. Statistics are written to stderr after processing, including removal counts with --autoremove. Errors go to stderr with their cause chain. Any verification failure returns a nonzero exit code, including failures whose entries were removed."
-)]
+#[command(after_help = after_help())]
 pub(super) struct VerifyArgs {
     #[command(flatten)]
     inputs: Inputs,
     #[command(flatten)]
     parallelism: Parallelism,
-    /// Check content structure without calculating its BLAKE3 hash.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Check content structure without calculating its BLAKE3 hash"
+        ))
+    )]
     structure_only: bool,
-    /// Show every verification result, including available entries (Console and Raw).
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Show every verification result, including `available` entries (Console and Raw)"
+        ))
+    )]
     details: bool,
-    /// Remove entries that fail verification, including their associated metadata.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Remove entries that fail verification, including their associated metadata"
+        ))
+    )]
     autoremove: bool,
 }
 

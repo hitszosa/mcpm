@@ -4,32 +4,91 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
+use mcpm_rich::rich;
 
 use super::{batch::Parallelism, input::Inputs};
+use crate::help::{self, Help};
 
 mod ident;
 mod meta;
 mod output;
 use output::Presentation;
 
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Selection & Parallelism",
+        &rich!(
+            "
+            - Place `HASH` arguments before `meta` or `ident`, pipe one BLAKE3 per nonblank stdin line, or pass `--all` (conflicts with `HASH` and nonblank stdin; empty `--all` succeeds).
+            - Explicit `HASH` inputs run sequentially in first-seen order; `--all` uses `--parallelism` (default [10](primary); `1` for sequential) and retains BLAKE3 order.
+            - `--all`, `--force`, `--short`, `--details`, and `--parallelism` may appear before or after `meta`/`ident`.
+            "
+        ),
+    );
+    help.section(
+        "Output & Errors",
+        &rich!(
+            "
+            - Console switches to one-line summaries when more than 3 entries are selected (override with `--short` or `--details`, configurable in `frontend/cli.toml`); `--headers` has no effect.
+            - A failed entry stops new work while in-flight operations finish and completed writes remain; errors are written to stderr with a non-zero exit code.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} cache refresh --all meta`
+            - `{tools} cache refresh HASH ident --source modrinth`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default) and [Raw](primary) (`--raw` or redirected stdout; silent on success, exit code 0).
+            - Cache paths and source requests belong to the selected host.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    subcommand_precedence_over_arg = true,
-    after_help = "Modes: Console (default in a terminal), Raw (--raw or redirected stdout; silent on success, exit code 0). Cache paths and provider requests belong to the selected Host.\n\nPlace BLAKE3 IDs before meta or ident. Redirected stdin appends one ID per nonblank line. Duplicate IDs are processed once in first-seen order. --all selects the complete cache inventory in BLAKE3 order and conflicts with HASH arguments or nonblank stdin. An empty --all selection succeeds. With --all, --parallelism COUNT limits concurrent entries (default 10; positive integers only). Use 1 for sequential work. Explicit HASH inputs stay sequential. Results retain BLAKE3 order.\nConsole defaults to one-line BLAKE3 and success/partial_failed/failed results when more than three entries are selected; otherwise it shows BLAKE3, Status and File followed by full details. --short and --details force either format and conflict with each other. These flags and --all may appear before or after meta/ident. --headers has no effect.\nA failed entry stops new work beyond it; in-flight operations finish; completed writes remain. Errors are reported to stderr with their cause chain and a nonzero exit code."
-)]
+#[command(subcommand_precedence_over_arg = true, after_help = after_help())]
 pub(super) struct RefreshArgs {
     #[command(flatten)]
     inputs: Inputs,
     #[command(flatten)]
     parallelism: Parallelism,
-    /// Reidentify selected results even when current cached results exist.
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = help::inline(&rich!(
+            "Recompute selected results even when current cached results exist"
+        ))
+    )]
     force: bool,
-    /// Show full Console details even when more than three entries are selected.
-    #[arg(long, global = true, conflicts_with = "short")]
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "short",
+        help = help::inline(&rich!(
+            "Show full Console details even when more than three entries are selected"
+        ))
+    )]
     details: bool,
-    /// Show only BLAKE3 and success/failed on one Console line per entry.
-    #[arg(long, global = true, conflicts_with = "details")]
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "details",
+        help = help::inline(&rich!(
+            "Show only BLAKE3 and status on one Console line per entry"
+        ))
+    )]
     short: bool,
     #[command(subcommand)]
     command: RefreshCommand,
@@ -37,9 +96,9 @@ pub(super) struct RefreshArgs {
 
 #[derive(Debug, Subcommand)]
 enum RefreshCommand {
-    /// Refresh Loader metadata (Console, Raw); defaults to forge,fabric,neoforge.
+    /// Refresh mod loader metadata (Console, Raw); defaults to forge, fabric, neoforge.
     Meta(meta::MetaArgs),
-    /// Refresh source identification (Console, Raw); defaults to modrinth,curseforge.
+    /// Refresh remote source identification (Console, Raw); defaults to modrinth, curseforge.
     Ident(ident::IdentArgs),
 }
 

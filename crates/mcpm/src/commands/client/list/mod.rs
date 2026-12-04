@@ -14,15 +14,56 @@ use mcpm_lib::local::{
     loader::LoaderKind,
     mc::client::{MinecraftDirectory, MinecraftModLoader, MinecraftVersion},
 };
+use mcpm_rich::rich;
 use thiserror::Error;
 
 use super::{input, output as client_output};
+use crate::help::{self, Help};
+
+fn after_help() -> clap::builder::StyledStr {
+    let client = &crate::program::roots().client;
+    let mut help = Help::new();
+    help.section(
+        "Output",
+        &rich!(
+            "
+            - Profiles are reported as [normal](primary), [broken](warning), or [failed](warning) (when loader inspection fails, exiting non-zero).
+            - All columns (`index`, `name`, `state`, `loaders`, `detail`) are included unless filtered with `-C` or `--columns`.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{client} list`
+            - `{client} list ~/.minecraft`
+            - `{client} list -C NSL`
+            - `{client} --raw list --columns name,loaders`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): formatted profile list or selected columns.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
+#[command(after_help = after_help())]
 pub(super) struct ListArgs {
-    /// Minecraft root; defaults to the nearest .minecraft ancestor, or the current directory.
-    /// Pass . explicitly to force the current directory.
-    #[arg(value_name = "PATH")]
+    #[arg(
+        value_name = "PATH",
+        help = help::inline(&rich!(
+            "Minecraft root; defaults to the nearest `.minecraft` ancestor, or the current directory. Pass `.` explicitly to force the current directory"
+        ))
+    )]
     path: Option<PathBuf>,
     #[command(flatten)]
     columns: columns::ColumnArgs,

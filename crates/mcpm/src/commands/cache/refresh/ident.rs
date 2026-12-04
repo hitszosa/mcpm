@@ -1,7 +1,7 @@
 //! Host source refresh event consumption; credentials and all provider requests go to Host.
 
 use super::Presentation;
-use crate::commands::source_support::SourcesArgs;
+use crate::{commands::source_support::SourcesArgs, help::Help};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use mcpm_backend::operations::{
@@ -11,11 +11,55 @@ use mcpm_backend::operations::{
     },
     mods::identification::QueryStatus,
 };
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Selection & Sources",
+        &rich!(
+            "
+            - Place `HASH` arguments before `ident`, pipe one BLAKE3 per nonblank stdin line, or pass `--all` (bounded `--parallelism`, default [10](primary), BLAKE3 order).
+            - Select sources with `--sources` or repeated `--source` (default: [modrinth](primary), [curseforge](primary); `curseforge@KEY` uses the official API; each source may be selected once).
+            - Cache files and source requests belong to the selected host.
+            "
+        ),
+    );
+    help.section(
+        "Caching & Updates",
+        &rich!(
+            "
+            - Only missing sources are queried; verified cache hits succeed without credentials or network connectivity (`--force` disables reuse).
+            - Only verified positive matches are saved; unmatched and failed queries retain existing records.
+            - Partial failures preserve cache hits and exit non-zero; the first failure stops subsequent work while in-flight items finish.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} cache refresh HASH ident`
+            - `{tools} cache refresh --all ident --sources modrinth,curseforge --force`
+            - `{tools} cache refresh HASH ident --source 'curseforge@KEY'`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): details show current outcomes and the final saved snapshot (short mode above 3 entries).
+            - [Raw](primary) (`--raw` or redirected stdout): silent on success, exit code 0.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (--raw or redirected stdout; silent on success). Cache files and provider requests belong to the selected Host.\n\nPlace HASH arguments before ident, pipe one BLAKE3 per line, or use --all. Explicit keys stay sequential; --all uses bounded --parallelism and BLAKE3 order. The first failure stops subsequent work; already in-flight files may have completed. Select providers with --sources or repeated --source; defaults to modrinth,curseforge. curseforge@KEY uses the official API. Each provider may be selected once.\n\nOnly missing providers are queried. Verified cache hits work without valid request credentials or provider connectivity. --force disables reuse. Only verified positive matches are saved; unmatched and failed queries retain existing records. Partial failures retain cache hits and report failure. Console details include current outcomes and the final saved snapshot."
-)]
+#[command(after_help = after_help())]
 pub(super) struct IdentArgs {
     #[command(flatten)]
     sources: SourcesArgs,

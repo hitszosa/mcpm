@@ -2,6 +2,9 @@
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
+use mcpm_rich::rich;
+
+use crate::help::Help;
 
 mod all_help;
 mod hello;
@@ -9,7 +12,22 @@ mod lock;
 mod palette;
 mod validate;
 
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Remote Support",
+        &rich!(
+            "
+            - `debug lock` supports `--ssh` to acquire locks on a remote host.
+            - All other `debug` subcommands run locally and reject `--ssh`.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
+#[command(after_help = after_help())]
 pub(crate) struct DebugArgs {
     #[command(subcommand)]
     command: DebugCommand,
@@ -23,15 +41,15 @@ impl DebugArgs {
 
 #[derive(Subcommand, Debug)]
 enum DebugCommand {
-    /// Show the installed version and a quick start for managing Minecraft servers.
+    /// Show the installed version and a quick start for managing Minecraft servers (Console, Raw).
     Hello,
     /// Preview the 16 terminal colors and default foreground (TUI, Console, Raw).
     Palette(palette::PaletteArgs),
     /// Print long help for the root, every command group, and every command (Console, Raw).
     AllHelp,
-    /// Acquire and hold mcpm locks for concurrency debugging.
+    /// Acquire and hold mcpm locks for concurrency debugging (Console, Raw).
     Lock(lock::LockArgs),
-    /// Verify the running installation and SHA-256 of all files listed in its release manifest.
+    /// Verify the running installation and SHA-256 of all files listed in its release manifest (Console, Raw).
     Validate(validate::ValidateArgs),
 }
 
