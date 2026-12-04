@@ -7,42 +7,53 @@ use clap::{Args, ValueEnum, builder::StyledStr};
 use mcpm_backend::operations::server::shim::{
     Gap, LogBatch, LogsInput, MAX_LOG_BLOCK_BYTES, SubscribeLogs,
 };
+use mcpm_rich::rich;
 
-use super::{
-    after_help::{Help, bold},
-    shim_support::{
-        self,
-        logs::{SourceFilter, emit_history, open_filtered},
-    },
+use super::shim_support::{
+    self,
+    logs::{SourceFilter, emit_history, open_filtered},
 };
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
     display::server::logs::LogsWriter,
+    help::{self, Help},
     ssh::SshArgs,
 };
 
 fn after_help() -> StyledStr {
     let mut help = Help::new();
-    help.heading("Modes");
-    help.line(&format!(
-        "  {}: colored Minecraft log headers on terminal stdout.",
-        bold("Console")
-    ));
-    help.line(&format!(
-        "  {}: raw log bytes on stdout with {} or redirected stdout; gaps and cursors go to stderr.",
-        bold("Raw"),
-        bold("--raw")
-    ));
-    help.blank();
-    help.heading("Behavior");
-    help.line("  Read-only; leaves the running server unchanged.");
-    help.line("  Reads the managed log buffer (up to 1 MiB each for stdout and stderr),");
-    help.line("  including retained logs of the most recent exited run.");
-    help.line(&format!(
-        "  Defaults to the last 100 lines and exits; use {} to stream live output.",
-        bold("-f/--follow")
-    ));
-    help.line("  Ctrl+C stops following with exit code 130 without affecting the server.");
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Read-only: leaves the server unchanged and never sends commands.
+            - Reads the managed log buffer (default `1 MiB` each for stdout and stderr in `backend/shim.toml`), including retained logs from the most recent exited run.
+            - Defaults to the last `100` lines (`frontend/server.toml`) and exits; pass `-f`/`--follow` to stream live output until Java exits or `Ctrl+C` (exit code `130`).
+            - `--lines 0` skips retained history (combine with `--follow` for live-only streaming, or with `--print-cursor` to read the current cursor).
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            `mcpm logs -n 50`
+
+            `mcpm logs -f --source stderr`
+
+            `mcpm logs --since-cursor 4096 --print-cursor`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary): colored Minecraft log headers on terminal stdout, with Java stderr prefixed by `[[java stderr]]`.
+            - [Raw](primary) (`--raw` or redirected stdout): raw log bytes on stdout; retention gaps and `--print-cursor` summaries go to stderr.
+            "
+        ),
+    );
     help.finish()
 }
 
@@ -52,29 +63,47 @@ pub(super) struct LogsArgs {
     /// Registered server directory or Remote workspace; defaults to the current directory.
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
-    /// Number of trailing logical lines to display (default: 100 when neither --all nor --since-cursor is set).
+    /// Follow live log output until Java exits or Ctrl+C is pressed.
+    #[arg(short = 'f', long)]
+    follow: bool,
+    /// Print the final byte cursor and run id to stderr after finishing.
+    #[arg(long)]
+    print_cursor: bool,
     #[arg(
         short = 'n',
         long,
         value_name = "LINES",
-        conflicts_with_all = ["all", "since_cursor"]
+        conflicts_with_all = ["all", "since_cursor"],
+        help_heading = "Selection options",
+        help = help::inline(&rich!(
+            "Number of trailing logical lines to display (default from `frontend/server.toml`: `100`)"
+        ))
     )]
     lines: Option<usize>,
     /// Display all currently retained log output.
-    #[arg(short = 'a', long, conflicts_with_all = ["lines", "since_cursor"])]
+    #[arg(
+        short = 'a',
+        long,
+        conflicts_with_all = ["lines", "since_cursor"],
+        help_heading = "Selection options"
+    )]
     all: bool,
-    /// Follow live log output until Java exits or Ctrl+C is pressed.
-    #[arg(short = 'f', long)]
-    follow: bool,
-    /// Filter output by Java stream source.
-    #[arg(long, value_enum, default_value = "all")]
-    source: LogSource,
     /// Read only bytes produced at or after this monotonic byte cursor.
-    #[arg(long, value_name = "SEQ", conflicts_with_all = ["lines", "all"])]
+    #[arg(
+        long,
+        value_name = "SEQ",
+        conflicts_with_all = ["lines", "all"],
+        help_heading = "Selection options"
+    )]
     since_cursor: Option<u64>,
-    /// Print the final byte cursor and run id to stderr after finishing.
-    #[arg(long)]
-    print_cursor: bool,
+    /// Filter output by Java stream source.
+    #[arg(
+        long,
+        value_enum,
+        default_value = "all",
+        help_heading = "Selection options"
+    )]
+    source: LogSource,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

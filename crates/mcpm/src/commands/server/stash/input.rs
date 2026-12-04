@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
 use mcpm_backend::operations::server::stash::Selector;
+use mcpm_rich::rich;
 use uuid::Uuid;
+
+use crate::help;
 
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
@@ -35,20 +38,31 @@ enum InputType {
 
 #[derive(Debug, Args)]
 pub(super) struct Multiple {
-    /// Exact name; repeat to select more. Commas are literal.
+    /// Exact name; repeat to select more (commas are literal).
     #[arg(long)]
     name: Vec<String>,
-    /// Comma-separated names, combined with --name.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = help::inline(&rich!("Comma-separated names, combined with `--name`"))
+    )]
     names: Vec<String>,
     /// Complete UUID; repeat to select more.
     #[arg(long)]
     id: Vec<Uuid>,
-    /// Comma-separated UUIDs, combined with --id.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        help = help::inline(&rich!("Comma-separated UUIDs, combined with `--id`"))
+    )]
     ids: Vec<Uuid>,
-    /// Interpret nonblank stdin lines explicitly; no automatic type inference.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Interpret nonblank stdin lines as `name` or `id`; no automatic type inference"
+        ))
+    )]
     input: Option<InputType>,
 }
 

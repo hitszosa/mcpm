@@ -7,6 +7,7 @@ use crate::{
         attach::{Display, SendDecision, help_page_count},
         format_exit,
     },
+    help::{self, Help},
     ssh::SshArgs,
 };
 use anyhow::{Context, Result, ensure};
@@ -14,6 +15,7 @@ use clap::Args;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 use mcpm_backend::operations::server::shim::{self, *};
 use mcpm_exec::service::Executor;
+use mcpm_rich::rich;
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 use tokio::{
     sync::mpsc,
@@ -26,124 +28,97 @@ mod input;
 const MAX_HELP_PAGES: usize = 99;
 use input::Input;
 
-/// Builds the `attach` after-help text.
+/// Builds attachment behavior, built-in commands, hints, input rules, and mode notes.
 fn after_help() -> clap::builder::StyledStr {
-    use super::after_help::{Help, bold};
-
+    let modifier = crate::display::server::attach::modifier_name();
     let mut help = Help::new();
-    help.heading("Modes");
-    help.blank();
-    help.line(&format!("  {} (terminal default)", bold("Inline TUI")));
-    help.line("    The inline input stays below ordinary scrollback output.");
-    help.line(&format!(
-        "    {}+Up/Down changes its height.",
-        crate::display::server::attach::modifier_name()
-    ));
-    help.blank();
-    help.line(&format!("  {} ({})", bold("Console"), bold("--no-ui")));
-    help.line("    Use ordinary console output without the inline interface.");
-    help.blank();
-    help.line(&format!(
-        "  {} ({} or redirected stdout)",
-        bold("Raw"),
-        bold("--raw")
-    ));
-    help.line("    Disable TUI interaction, formatting, colors, progress, and hints.");
-
-    help.blank();
-    help.heading("Attachment");
-    help.blank();
-    help.line("  Attach connects to an existing Java instance and never starts Java.");
-    help.line("  Command history replay defaults to one terminal screen of lines.");
-    help.line(&format!(
-        "  {} changes the limit; zero disables replay.",
-        bold("--history-lines")
-    ));
-    help.line("  Re-attaching does not replay old command results.");
-
-    help.blank();
-    help.heading("Commands");
-    help.blank();
-    help.line("  Every attached client can send commands and receive live command results.");
-    help.line("  Your own replies appear as usual; replies from another client are labeled");
-    help.line("  \"Executed by another Listener\".");
-    help.blank();
-    help.line(&format!("  {} / EOF / Ctrl+D: detach.", bold("@detach")));
-    help.line(&format!(
-        "  {}: send stop without escalation.",
-        bold("@stop")
-    ));
-    help.line(&format!("  {}: force-kill Java.", bold("@kill")));
-    help.line(&format!(
-        "  {}: switch the speed row between compact 100ms averages (default)",
-        bold("@speed")
-    ));
-    help.line("          and full 100ms/1000ms lifetime peaks and averages.");
-    help.line(&format!(
-        "  {}: toggle frontend debug variables (e.g. display_content_range).",
-        bold("@debug <var_name> <true|false>")
-    ));
-    help.line(&format!(
-        "  {}: send a built-in command literally.",
-        bold("@@<command>")
-    ));
-    help.blank();
-    help.line("  Ctrl+C sends stop; another Ctrl+C while stopping force-kills.");
-    help.line(&format!(
-        "  In {} / {} mode, {} prints a snapshot instead of updating a row.",
-        bold("Console"),
-        bold("Raw"),
-        bold("@speed")
-    ));
-    help.line("  Local runs without traffic reporting show speed as unavailable.");
-
-    help.blank();
-    help.heading("Help and hints");
-    help.blank();
-    help.line("  When this attachment connects over RCON, it requests help once;");
-    help.line("  the result stays local to that attachment.");
-    help.line("  Hints appear for nonblank input, normally match command names,");
-    help.line("  wrap long syntax, and display five candidates.");
-    help.line("  Recognized gamerule syntax enables rule-name completion and reports");
-    help.line("  invalid type or value without blocking submission.");
-    help.line("  Built-in hints remain available even if help fails.");
-
-    help.blank();
-    help.heading("Command input");
-    help.blank();
-    help.line("  With empty input:");
-    help.line("    Up/Down recalls commands submitted in this attachment.");
-    help.line("    Arrows continue through recalled entries until editing.");
-    help.line("    Down past the newest entry clears input.");
-    help.blank();
-    help.line("  Otherwise:");
-    help.line("    Up/Down browses hints with a position counter.");
-    help.line("    Tab fills.");
-    help.line("    Enter sends the current input, including input with syntax warnings.");
-    help.line("    Server commands and @stop are only recommended when Server is Done;");
-    help.line("    otherwise press Enter twice within 3s without other input to force send.");
-    help.blank();
-    help.line("  Leading spaces trigger a warning in the Command Input title:");
-    help.line("  Minecraft may not recognize the command.");
-    help.line("  Commands are never trimmed.");
-
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height.
+            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
+            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
+            "
+        ),
+    );
+    help.section(
+        "Attachment",
+        &rich!(
+            "
+            - Connects to an existing managed Java instance without starting a new one.
+            - Replays retained log lines on connect (default: one terminal screen, or `24` lines when unavailable); `--history-lines` changes the limit and `0` disables replay.
+            - Re-attaching does not replay past command results.
+            - Every attached client can send commands and see live results; replies from another client are labeled `Executed by another Listener`.
+            "
+        ),
+    );
+    help.section(
+        "Built-in Commands",
+        &rich!(
+            "
+            - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
+            - `@stop`: send `stop` without escalating to force-kill.
+            - `@kill`: force-kill Java (or cancel a pending auto-restart).
+            - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
+            - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
+            - `@@<command>`: send a built-in command name literally to the server.
+            - `Ctrl+C`: sends `stop` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
+            "
+        ),
+    );
+    help.section(
+        "Hints",
+        &rich!(
+            "
+            - When connected over RCON in TUI mode, requests server `help` once for this attachment.
+            - Hints appear for nonblank input, wrap long syntax, and show up to `5` candidates by default (`frontend/server.toml`).
+            - Recognized `gamerule` syntax enables rule-name completion and flags invalid types or values without blocking submission.
+            - Built-in hints remain available even if server help fails.
+            "
+        ),
+    );
+    help.section(
+        "Command Input",
+        &rich!(
+            "
+            - Empty input: `Up`/`Down` recalls commands submitted in this attachment until edited; `Down` past the newest entry clears input.
+            - Non-empty input: `Up`/`Down` browses hints; `Tab` fills; `Enter` sends the current input even with syntax warnings.
+            - Server commands and `@stop` are recommended only when the server is `Done`; otherwise press `Enter` twice within `3s` (configurable in `frontend/server.toml`) without other input to force send.
+            - Commands are never trimmed; leading spaces display a warning in the Command Input title because Minecraft may not recognize them.
+            "
+        ),
+    );
     help.finish()
 }
 
 #[derive(Debug, Args)]
 #[command(after_help = after_help())]
 pub(super) struct AttachArgs {
-    /// Registered server directory on the selected Host.
+    /// Registered server directory on the selected host.
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
-    /// Number of retained history lines to replay; defaults to terminal height (24 when unavailable).
-    #[arg(short = 'n', long, value_name = "LINES")]
+    #[arg(
+        short = 'n',
+        long,
+        value_name = "LINES",
+        help = help::inline(&rich!(
+            "Number of retained log lines to replay (default: terminal height, or `24` when unavailable; `0` disables)"
+        ))
+    )]
     history_lines: Option<usize>,
-    /// Initial inline input height, adjustable while attached.
-    #[arg(long, value_parser = clap::value_parser!(u16).range(3..), help = format!("Initial inline input height; {}+Up/Down adjusts it while attached", crate::display::server::attach::modifier_name()))]
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(u16).range(3..),
+        help_heading = "Mode options",
+        help = help::inline(&rich!(
+            "Initial inline input height (min `3`, default from `frontend/server.toml`: `4`); `{}+Up/Down` adjusts while attached",
+            crate::display::server::attach::modifier_name()
+        ))
+    )]
     input_height: Option<u16>,
     /// Disable the inline interface and use Console/Raw output.
-    #[arg(long)]
+    #[arg(long, help_heading = "Mode options")]
     no_ui: bool,
 }
 pub(super) fn run(args: AttachArgs, ssh: SshArgs) -> Result<Exit> {

@@ -10,7 +10,12 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 
-use crate::{commands::execution::Runtime, progress::Progress, ssh::SshArgs};
+use crate::{
+    commands::execution::Runtime,
+    help::{self, Help},
+    progress::Progress,
+    ssh::SshArgs,
+};
 use mcpm_backend::operations::server::init::{
     Init, InitEvent, InitRconProbe, InitRconRequest, Initialize, Initialized, LocalImport, Phase,
     ProbeInitRcon, ProbeRcon, Recognize, RecognizeEvent, RecognizeServer,
@@ -21,6 +26,7 @@ use mcpm_lib::local::{
         MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, properties,
     },
 };
+use mcpm_rich::rich;
 
 mod manual;
 mod output;
@@ -29,48 +35,58 @@ mod rcon_prompt;
 mod reference;
 mod selector;
 
-/// Builds initialization modes and their examples.
+/// Builds initialization modes, examples, RCON behavior, and target resolution notes.
 fn after_help() -> clap::builder::StyledStr {
-    use super::after_help::Help;
-
     let mut help = Help::new();
-    help.heading("Initialization modes");
-    help.blank();
-    help.line("  Recognize a startup script");
-    help.line("    Omit identity options to import an existing Java launch.");
-    help.line("    One candidate is used directly. Console lists multiple candidates with");
-    help.line("    manual initialization commands; enter a number to import a launch.");
-    help.line("    Raw lists the candidates and fails (--raw or redirected stdout).");
-    help.line("    Example: mcpm init ./server --start-script run.sh");
-    help.line("    Example: mcpm init -FIg ./server");
-    help.blank();
-    help.line("  Set the identity manually");
-    help.line("    Supply the complete identity. Add --entry to write launch.toml and");
-    help.line("    --conf to set fields in the generated conf.toml.");
-    help.line("    Example: mcpm init ./server --minecraft-version 1.21.1 --loader vanilla");
-    help.line("    Example: mcpm init . --minecraft-version 1.21.1 --loader vanilla");
-    help.line("      --entry jar@server.jar --conf jvm.heap.maximum=4G");
-    help.blank();
-    help.line("  Register a Remote workspace");
-    help.line("    With --remote, PATH is local and REMOTE_PATH names an already registered");
-    help.line("    server on the SSH host.");
-    help.line("    Example: mcpm --ssh 'ssh user@host' init ./workspace --remote /srv/minecraft");
-    help.blank();
-    help.heading("RCON configuration");
-    help.blank();
-    help.line("  Console mode prompts to enable RCON for Minecraft 1.9-pre4+ whenever");
-    help.line("  server.properties lacks a complete enabled RCON setup (default: Y,");
-    help.line("  port default: 25575, missing password generates a UUID).");
-    help.line(
-        "  Raw mode leaves RCON disabled unless --rcon / --rcon-port / --rcon-password is passed.",
+    help.section(
+        "Initialization Modes",
+        &rich!(
+            "
+            - [Recognize a startup script](primary) (default when identity options are omitted): scans a launch script (`run.sh` then `start.sh`; `run.bat` then `start.bat` on Windows) to import the server identity and launch configuration. A single match is used directly; multiple matches prompt in Console or fail with a candidate list in Raw.
+            - [Set the identity manually](primary): pass `--minecraft-version` and `--loader` (plus `--loader-version` for known loaders). Add `--entry` to write `launch.toml` and `--conf` to set fields in `conf.toml`.
+            - [Register a Remote workspace](primary): pass `--remote` with global `--ssh`; `PATH` is the local workspace directory and `REMOTE_PATH` names an already registered server on the SSH host.
+            "
+        ),
     );
-    help.line("  Explicit --rcon* options skip prompting, override matching fields, and");
-    help.line("  require both rcon.port and rcon.password to be specified or present.");
-    help.blank();
-    help.heading("Server location");
-    help.blank();
-    help.line("  Without --remote, an explicit --ssh makes PATH a remote server directory.");
-    help.line("  Otherwise, PATH selects a local directory or follows its saved connection.");
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            `mcpm init ./server --start-script run.sh`
+
+            `mcpm init -FIg ./server`
+
+            `mcpm init ./server --minecraft-version 1.21.1 --loader vanilla`
+
+            `mcpm init . -v 1.21.1 -l vanilla --entry jar@server.jar --conf jvm.heap.maximum=4G`
+
+            `mcpm --ssh 'ssh user@host' init ./workspace --remote /srv/minecraft`
+            "
+        ),
+    );
+    help.section(
+        "RCON",
+        &rich!(
+            "
+            - For Minecraft `1.9-pre4` and later, Console prompts to enable RCON whenever `server.properties` lacks a complete enabled setup (default: `Y`, default port: `25575`, missing password generates a UUID).
+            - Raw skips prompting and leaves `server.properties` unchanged unless `--rcon`, `--rcon-port`, or `--rcon-password` is passed.
+            - Explicit `--rcon*` options skip prompting, require Minecraft `1.9-pre4+`, override matching fields, and require both `rcon.port` and `rcon.password` to be specified or already valid in `server.properties`.
+            "
+        ),
+    );
+    help.section(
+        "Server Location",
+        &rich!(
+            "
+            - Without `--remote`, an explicit `--ssh` makes `PATH` a remote server directory.
+            - Otherwise, `PATH` selects a local directory or follows its saved workspace connection.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw with `--raw` or redirected stdout."),
+    );
     help.finish()
 }
 
@@ -83,17 +99,36 @@ pub(super) struct InitArgs {
     /// Existing server or workspace directory.
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
-    /// Register a local workspace pointing to this existing remote Local Server; requires --ssh.
-    #[arg(short = 'r', long, value_name = "REMOTE_PATH", help_heading = "Remote workspace", conflicts_with_all = ["start_script", "minecraft_version", "loader", "loader_version"])]
+    /// Show the complete startup command generated from launch.toml and conf.toml.
+    #[arg(long)]
+    full_command: bool,
+    #[arg(
+        short = 'r',
+        long,
+        value_name = "REMOTE_PATH",
+        help_heading = "Identity & Recognition",
+        conflicts_with_all = ["start_script", "minecraft_version", "loader", "loader_version"],
+        help = help::inline(&rich!(
+            "Register a local workspace pointing to an existing remote server; requires `--ssh`"
+        ))
+    )]
     remote: Option<String>,
-    /// Scan this server-relative script. Default: run.sh then start.sh (run.bat then start.bat on Windows).
-    #[arg(short = 'S', long, value_name = "FILE", help_heading = "Script recognition", conflicts_with_all = ["minecraft_version", "loader", "loader_version"])]
+    #[arg(
+        short = 'S',
+        long,
+        value_name = "FILE",
+        help_heading = "Identity & Recognition",
+        conflicts_with_all = ["minecraft_version", "loader", "loader_version"],
+        help = help::inline(&rich!(
+            "Scan this server-relative script (default: `run.sh`/`start.sh`, or `run.bat`/`start.bat` on Windows)"
+        ))
+    )]
     start_script: Option<PathBuf>,
     /// Warn and skip unsupported statements without changing the known working directory or variables.
     #[arg(
         short = 'I',
         long,
-        help_heading = "Script recognition",
+        help_heading = "Identity & Recognition",
         conflicts_with_all = ["remote", "minecraft_version", "loader", "loader_version"]
     )]
     ignore_unknown_vars: bool,
@@ -103,68 +138,102 @@ pub(super) struct InitArgs {
         long,
         alias = "mc-version",
         value_name = "VERSION",
-        help_heading = "Manual identity"
+        help_heading = "Identity & Recognition"
     )]
     minecraft_version: Option<String>,
     /// Loader type for manual initialization.
-    #[arg(short = 'l', long, value_parser = loader_parser(), help_heading = "Manual identity")]
+    #[arg(
+        short = 'l',
+        long,
+        value_parser = loader_parser(),
+        help_heading = "Identity & Recognition"
+    )]
     loader: Option<String>,
-    /// Required for a known loader; omit for vanilla or unrecognized.
-    #[arg(short = 'L', long, value_name = "VERSION", help_heading = "Manual identity")]
+    #[arg(
+        short = 'L',
+        long,
+        value_name = "VERSION",
+        help_heading = "Identity & Recognition",
+        help = help::inline(&rich!(
+            "Required for a known loader; omit for `vanilla` or `unrecognized`"
+        ))
+    )]
     loader_version: Option<String>,
     #[command(flatten)]
     manual: manual::ManualArgs,
     /// Replace the existing server or Remote workspace registration.
-    #[arg(short = 'f', long, help_heading = "Write options")]
+    #[arg(short = 'f', long, help_heading = "Write & Git options")]
     force: bool,
-    /// Replace registration and regenerate conf.toml (same as --force --foverride-conf).
-    #[arg(short = 'F', conflicts_with = "remote", help_heading = "Write options")]
+    #[arg(
+        short = 'F',
+        conflicts_with = "remote",
+        help_heading = "Write & Git options",
+        help = help::inline(&rich!(
+            "Replace registration and regenerate `conf.toml` (same as `--force --foverride-conf`)"
+        ))
+    )]
     force_all: bool,
-    /// Regenerate conf.toml, including active settings and comments; requires --force.
     #[arg(
         long,
         requires = "force_write",
         conflicts_with = "remote",
-        help_heading = "Write options"
+        help_heading = "Write & Git options",
+        help = help::inline(&rich!(
+            "Regenerate `conf.toml`, including active settings and comments; requires `--force`"
+        ))
     )]
     foverride_conf: bool,
-    /// Use --conf only when generating a new conf.toml; keep existing settings unchanged.
-    #[arg(long, requires = "conf", conflicts_with_all = ["foverride_conf", "force_all"], help_heading = "Write options")]
+    #[arg(
+        long,
+        requires = "conf",
+        conflicts_with_all = ["foverride_conf", "force_all"],
+        help_heading = "Write & Git options",
+        help = help::inline(&rich!(
+            "Apply `--conf` only when generating a new `conf.toml`; keep existing settings unchanged"
+        ))
+    )]
     preserve_conf: bool,
     /// Skip Git discovery and initialization on the actual server host.
-    #[arg(short = 'G', long, help_heading = "Git options")]
+    #[arg(short = 'G', long, help_heading = "Write & Git options")]
     no_git: bool,
-    /// Require a Git repository in the server directory itself.
+    /// Ensure the server directory itself has a Git repository.
     #[arg(
         short = 'g',
         long,
         conflicts_with = "no_git",
-        help_heading = "Git options"
+        help_heading = "Write & Git options"
     )]
     git: bool,
-    /// Enable RCON in server.properties without prompting; requires complete config or overrides.
-    #[arg(long, conflicts_with = "remote", help_heading = "RCON options")]
+    #[arg(
+        long,
+        conflicts_with = "remote",
+        help_heading = "RCON options",
+        help = help::inline(&rich!(
+            "Enable RCON in `server.properties` without prompting; requires complete config or overrides"
+        ))
+    )]
     rcon: bool,
-    /// Set and override rcon.port in server.properties; implies --rcon.
     #[arg(
         long,
         value_name = "PORT",
         value_parser = clap::value_parser!(u16).range(1..),
         conflicts_with = "remote",
-        help_heading = "RCON options"
+        help_heading = "RCON options",
+        help = help::inline(&rich!(
+            "Set and override `rcon.port` (`1..=65535`) in `server.properties`; implies `--rcon`"
+        ))
     )]
     rcon_port: Option<u16>,
-    /// Set and override rcon.password in server.properties; implies --rcon.
     #[arg(
         long,
         value_name = "PASSWORD",
         conflicts_with = "remote",
-        help_heading = "RCON options"
+        help_heading = "RCON options",
+        help = help::inline(&rich!(
+            "Set and override `rcon.password` in `server.properties`; implies `--rcon`"
+        ))
     )]
     rcon_password: Option<String>,
-    /// Show the complete startup command generated from launch.toml and conf.toml.
-    #[arg(long, help_heading = "Result options")]
-    full_command: bool,
 }
 
 impl fmt::Debug for InitArgs {

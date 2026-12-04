@@ -3,10 +3,15 @@
 use std::io::Write;
 
 use anyhow::{Context as _, Result};
+use clap::builder::StyledStr;
 use mcpm_backend::operations::server::stash::{Switch, SwitchEvent, SwitchInput};
+use mcpm_rich::rich;
 
 use super::{Context, input, options::WorkArgs};
-use crate::display::stash::{self, FileProgress};
+use crate::{
+    display::stash::{self, FileProgress},
+    help::Help,
+};
 
 pub(super) async fn run(
     switch: SwitchArgs,
@@ -43,14 +48,42 @@ pub(super) async fn run(
     Ok(())
 }
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Always fully verifies the target backup and any required server-local stash cache contents before checking `mods/`, including with `--force` and when selecting `HEAD`.
+            - Refuses modified or untracked workspaces unless `--force` is passed to [discard local changes without creating an automatic backup](warning).
+            - Replaces the entire `mods/` directory by copying snapshot files and removing extra files.
+            - Advances `HEAD` only after applying the snapshot succeeds.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            `mcpm stash switch --name before-update`
+
+            `mcpm stash switch --name before-update --force`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+    );
+    help.finish()
+}
+
 #[derive(Debug, clap::Args)]
-#[command(
-    after_help = "Modes: Console and Raw. Always fully verifies the target backup and any required server-local stash cache contents before checking the workspace, including with --force and when selecting HEAD. Modified or untracked workspaces are refused unless --force discards their contents. Copies replace the entire mods directory, including removal of extra files. No automatic backup of discarded modifications. HEAD changes only after successful application."
-)]
+#[command(after_help = after_help())]
 pub(super) struct SwitchArgs {
     #[command(flatten)]
     selection: input::Single,
-    /// Discard modified/untracked contents; never bypass verification or check errors.
+    /// Discard modified or untracked contents; never bypasses verification or check errors.
     #[arg(long)]
     force: bool,
     #[command(flatten)]

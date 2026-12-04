@@ -3,10 +3,12 @@
 use std::io::Write;
 
 use anyhow::{Result, ensure};
+use clap::builder::StyledStr;
 use mcpm_backend::operations::server::stash::{Info, InfoInput};
+use mcpm_rich::rich;
 
 use super::{Context, columns, input, query};
-use crate::display::stash;
+use crate::{display::stash, help::Help};
 
 pub(super) async fn run(info: InfoArgs, context: &Context, mut out: &mut impl Write) -> Result<()> {
     let selectors = info.selection.read()?;
@@ -47,16 +49,42 @@ pub(super) async fn run(info: InfoArgs, context: &Context, mut out: &mut impl Wr
     Ok(())
 }
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Selection",
+        &rich!(
+            "
+            - Accepts repeated `--name`/`--id`, comma-separated `--names`/`--ids`, and typed stdin (`--input name` or `--input id`).
+            - Duplicate selectors resolving to the same stash are deduplicated while preserving input order.
+            "
+        ),
+    );
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Reads selected stash indices and manifests without verifying backup file contents.
+            - Explicit columns replace the default full column set (`name`, `id`, `time`, `head`, `backup`, `path`, `checksum`, `files`, `size`).
+            - `--details` appends per-file manifest records in Console mode only and does not change selected summary fields.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+    );
+    help.finish()
+}
+
 #[derive(Debug, clap::Args)]
-#[command(
-    after_help = "Modes: Console and Raw. Accepts repeated --name/--id, plural lists and typed stdin. Does not verify backup file contents. Explicit columns replace defaults. --details adds manifest file records in Console only."
-)]
+#[command(after_help = after_help())]
 pub(super) struct InfoArgs {
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Selection options")]
     selection: input::Multiple,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Output options")]
     columns: columns::InfoColumns,
     /// Append per-file manifest records in Console only; does not change selected summary fields.
-    #[arg(long)]
+    #[arg(long, help_heading = "Output options")]
     details: bool,
 }

@@ -8,14 +8,13 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::server::shim::{CommandVisibility, ServerStatus, State};
+use mcpm_rich::rich;
 
-use super::{
-    after_help::{Help, bold},
-    shim_support,
-};
+use super::shim_support;
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
     display::server::{exec as display, format_exit},
+    help::{self, Help},
     ssh::SshArgs,
 };
 
@@ -23,36 +22,39 @@ const MAX_COMMAND_BYTES: usize = 16 * 1024;
 
 fn after_help() -> StyledStr {
     let mut help = Help::new();
-    help.heading("Modes");
-    help.line(&format!(
-        "  {}: prints RCON output on stdout; empty/stdin notices go to stderr.",
-        bold("Console")
-    ));
-    help.line(&format!(
-        "  {}: prints raw RCON output on stdout with {} or redirected stdout; notices go to stderr.",
-        bold("Raw"),
-        bold("--raw")
-    ));
-    help.blank();
-    help.heading("Behavior");
-    help.line(&format!(
-        "  Requires the server to be Running and Done by default; pass {} to override.",
-        bold("-f/--force")
-    ));
-    help.line("  Sends literal Minecraft commands only (attach @-builtins are not interpreted).");
-    help.line(&format!(
-        "  Pass {} before commands containing negative coordinates or flags (e.g. {} tp Steve -10 64 -20).",
-        bold("--"),
-        bold("--")
-    ));
-    help.line(&format!(
-        "  Pass {} to fail instead of falling back to Java stdin.",
-        bold("-r/--require-rcon")
-    ));
-    help.line(&format!(
-        "  Pass {} to deduplicate retries across invocations for the same run.",
-        bold("--command-id")
-    ));
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Requires the server to be Running and `Done` by default; pass `-f`/`--force` to send while starting, stopping, or waiting to restart (still fails if the server has exited).
+            - Sends literal Minecraft commands only (attach `@`-builtins are not interpreted); each command must be one line of at most `16 KiB`.
+            - Pass `--` before commands containing negative coordinates or leading hyphens.
+            - Pass `-r`/`--require-rcon` to fail instead of falling back to Java stdin.
+            - Pass `--command-id` to deduplicate retries across invocations for the same run.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            `mcpm exec list`
+
+            `mcpm exec -- tp Steve -10 64 -20`
+
+            `printf 'save-all\\nlist\\n' | mcpm exec --stdin`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary): prints cleaned RCON output on stdout; empty-output and stdin-delivery notices go to stderr.
+            - [Raw](primary) (`--raw` or redirected stdout): prints raw RCON output on stdout; stdin-delivery and diagnostic notices go to stderr.
+            "
+        ),
+    );
     help.finish()
 }
 
@@ -68,14 +70,29 @@ pub(super) struct ExecArgs {
     /// Read one Minecraft command per non-empty line from stdin and execute serially.
     #[arg(short = 'i', long, conflicts_with_all = ["command", "command_id"])]
     stdin: bool,
-    /// Send even when the server is not yet Done.
-    #[arg(short = 'f', long)]
+    #[arg(
+        short = 'f',
+        long,
+        help = help::inline(&rich!("Send even when the server is not yet `Done`"))
+    )]
     force: bool,
-    /// Explicit idempotency key for single-command execution (1..=128 characters).
-    #[arg(long, value_name = "ID", conflicts_with = "stdin")]
+    #[arg(
+        long,
+        value_name = "ID",
+        conflicts_with = "stdin",
+        help = help::inline(&rich!(
+            "Explicit idempotency key for single-command execution (`1..=128` bytes)"
+        ))
+    )]
     command_id: Option<String>,
-    /// Minecraft server command (single string or multiple words; use -- before hyphenated arguments).
-    #[arg(value_name = "COMMAND", trailing_var_arg = true, allow_hyphen_values = true)]
+    #[arg(
+        value_name = "COMMAND",
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        help = help::inline(&rich!(
+            "Minecraft server command (single string or multiple words; use `--` before hyphenated arguments)"
+        ))
+    )]
     command: Vec<String>,
 }
 

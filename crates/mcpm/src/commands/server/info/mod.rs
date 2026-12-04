@@ -7,30 +7,70 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Args;
-
-use crate::{commands::execution::Runtime, ssh::SshArgs};
 use mcpm_backend::operations::server::{
     info::{Info, InfoInput},
     upgrade::{
         ApplyUpgrade, ApplyUpgradeInput, PrepareUpgrade, PrepareUpgradeInput, UpgradeDecision,
     },
 };
+use mcpm_rich::rich;
+
+use crate::{
+    commands::execution::Runtime,
+    help::{self, Help},
+    ssh::SshArgs,
+};
 
 mod upgrade_prompt;
 
+/// Builds metadata upgrade rules, target resolution, and output mode notes.
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Legacy Upgrades",
+        &rich!(
+            "
+            - Legacy registration (`v1`–`v4`) cannot be used by other server commands; run `info --upgrade` in Console mode first.
+            - Without `--upgrade`, Console reports an upgrade error, still shows the legacy metadata, and exits non-zero.
+            - Raw rejects legacy metadata without output, including with `--upgrade`.
+            - Upgrading a detected Vanilla candidate or dropping an unsupported legacy loader requires local Console confirmation (default: `Cancel`).
+            - Version `5` metadata is current and needs no upgrade.
+            "
+        ),
+    );
+    help.section(
+        "Server Location",
+        &rich!(
+            "Explicit `--ssh` selects the remote host; otherwise workspace registration selects a local server or follows its saved connection."
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console (terminal stdout); Raw with `--raw` or redirected stdout (tab-separated server snapshot)."),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
-#[command(
-    after_help = "Modes: Console (terminal stdout), Raw (--raw or redirected stdout). Explicit --ssh selects the remote host; otherwise workspace registration selects the server. Legacy metadata cannot be used by server commands: run info --upgrade in Console mode first. Console info reports an upgrade error, then shows legacy metadata and exits unsuccessfully. Raw rejects legacy metadata without output, including with --upgrade. A Vanilla candidate or unsupported legacy loader requires local Console confirmation; Cancel is the default. Version 5 needs no upgrade."
-)]
+#[command(after_help = after_help())]
 pub(super) struct InfoArgs {
     /// Server directory on the selected host; defaults to its current directory.
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
-    /// Upgrade legacy registration; confirm a detected Vanilla identity or unsupported legacy loader in the local console.
-    #[arg(short = 'u', long)]
+    #[arg(
+        short = 'u',
+        long,
+        help = help::inline(&rich!(
+            "Upgrade legacy registration (`v1`–`v4`); confirms Vanilla or unsupported loader changes in Console"
+        ))
+    )]
     upgrade: bool,
-    /// Show the complete startup command generated from launch.toml and conf.toml.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Show the complete startup command generated from `launch.toml` and `conf.toml`"
+        ))
+    )]
     full_command: bool,
 }
 

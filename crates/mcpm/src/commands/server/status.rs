@@ -8,12 +8,12 @@ use std::{
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::server::shim::{FullStatus, FullStatusInput};
+use mcpm_rich::rich;
 
-use super::after_help::{Help, bold};
-use crate::{commands::execution::Runtime, ssh::SshArgs};
+use crate::{commands::execution::Runtime, help::Help, ssh::SshArgs};
 
 #[derive(Args, Debug)]
-#[command(after_help = help())]
+#[command(after_help = after_help())]
 pub(super) struct StatusArgs {
     /// Server directory on the selected host.
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
@@ -23,20 +23,26 @@ pub(super) struct StatusArgs {
     headers: bool,
 }
 
-fn help() -> StyledStr {
+fn after_help() -> StyledStr {
     let mut help = Help::new();
-    help.heading("Modes");
-    help.line(&format!(
-        "  {}: human-readable status when stdout is a terminal.",
-        bold("Console")
-    ));
-    help.line(&format!(
-        "  {}: tab-separated status with --raw or redirected stdout; --headers adds column names.",
-        bold("Raw")
-    ));
-    help.blank();
-    help.line("Read-only: does not start, stop, restart, or send commands to the server.");
-    help.line("A valid status exits successfully, including stopped, crashed, and no managed run. Lookup or communication errors exit unsuccessfully.");
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Read-only: leaves the server unchanged without starting, stopping, restarting, or sending commands.
+            - Any valid status exits `0`, including stopped, crashed, and no managed run; lookup or communication errors exit non-zero.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary): human-readable server state, process, ports, RCON, and crash summary on terminal stdout.
+            - [Raw](primary) (`--raw` or redirected stdout): 14 tab-separated columns; pass `-H`/`--headers` to include column names.
+            "
+        ),
+    );
     help.finish()
 }
 
