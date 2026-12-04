@@ -53,7 +53,7 @@ pub fn build(
     directory: &ModDirectory,
     loaders: &HashMap<LoaderId, ModLoaderMeta>,
     options: &BuildOptions<'_>,
-    on_error: impl FnMut(&anyhow::Error),
+    on_error: impl FnMut(anyhow::Error),
 ) -> Result<DependencyGraph> {
     build_with_progress(
         directory,
@@ -71,7 +71,7 @@ pub fn build_with_progress(
     directory: &ModDirectory,
     loaders: &HashMap<LoaderId, ModLoaderMeta>,
     options: &BuildOptions<'_>,
-    mut on_error: impl FnMut(&anyhow::Error),
+    mut on_error: impl FnMut(anyhow::Error),
     mut on_progress: impl FnMut(usize, usize) -> Result<()>,
     checkpoint: impl Fn() -> Result<()>,
 ) -> Result<DependencyGraph> {
@@ -99,8 +99,7 @@ pub fn build_with_progress(
         |index, inspected| {
             let inspected = inspected?;
             for failure in &inspected.failures {
-                let error = failure.error.clone().into_error();
-                on_error(&error);
+                on_error(failure.error.clone().into_error());
             }
             results[index] = Some(inspected);
             completed += 1;

@@ -47,11 +47,7 @@ impl Operation for Build {
                     if send_error.borrow().is_some() {
                         return;
                     }
-                    if let Err(error) = sender.send(BuildEvent::Diagnostic(
-                        mcpm_exec::error::ErrorReport::capture(error)
-                            .into_error()
-                            .into(),
-                    )) {
+                    if let Err(error) = sender.send(BuildEvent::Diagnostic(error.into())) {
                         *send_error.borrow_mut() = Some(error);
                     }
                 },

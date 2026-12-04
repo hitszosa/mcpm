@@ -42,13 +42,19 @@ async fn build(session: Option<&Session>, input: BuildInput) -> Result<BuildOutp
     let output = finished.context("missing Finished event")?;
     let graph = storage::read_json(output.snapshot.as_slice(), &BUILTIN_LOADERS)?;
     assert_eq!(diagnostics.len(), output.identification_failures);
-    assert_eq!(diagnostics.len(), graph.identification_failures().len());
-    for (diagnostic, failure) in diagnostics.iter().zip(graph.identification_failures()) {
-        assert_eq!(
-            mcpm_exec::error::ErrorReport::capture(diagnostic.as_inner()),
-            failure.error
-        );
-    }
+    let mut actual: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| mcpm_exec::error::ErrorReport::capture(diagnostic.as_inner()))
+        .collect();
+    let mut expected: Vec<_> = graph
+        .identification_failures()
+        .iter()
+        .map(|failure| failure.error.clone())
+        .collect();
+    // Diagnostics stream in worker completion order while snapshot failures are sorted by path.
+    actual.sort_by_cached_key(|report| serde_json::to_string(report).unwrap());
+    expected.sort_by_cached_key(|report| serde_json::to_string(report).unwrap());
+    assert_eq!(actual, expected);
     Ok(output)
 }
 

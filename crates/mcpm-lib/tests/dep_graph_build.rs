@@ -58,6 +58,7 @@ impl ModLoader for CountingLoader {
         calls.active += 1;
         calls.peak = calls.peak.max(calls.active);
         self.overlap.notify_all();
+        let mut timed_out = false;
         if self.wait_for_overlap && calls.peak == 1 {
             // Hold the first inspection until another worker enters, with a bounded wait.
             let (guard, timeout) = self
@@ -65,7 +66,12 @@ impl ModLoader for CountingLoader {
                 .wait_timeout_while(calls, Duration::from_secs(3), |calls| calls.peak < 2)
                 .unwrap();
             calls = guard;
-            anyhow::ensure!(!timeout.timed_out(), "parallel inspections did not overlap");
+            timed_out = timeout.timed_out();
+        }
+        if timed_out {
+            calls.active -= 1;
+            drop(calls);
+            panic!("parallel inspections did not overlap");
         }
         drop(calls);
         let result = self.metadata().instance().try_identify(entry);
@@ -136,7 +142,7 @@ fn scan(
         directory,
         loaders,
         options,
-        |error| errors.push(ErrorReport::capture(error)),
+        |error| errors.push(ErrorReport::capture(&error)),
         |n, total| {
             progress.push((n, total));
             Ok(())

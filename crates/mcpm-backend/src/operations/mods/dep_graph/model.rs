@@ -38,6 +38,7 @@ pub struct BuildInput {
     pub external: Vec<ExternalInput>,
     #[serde(default)]
     pub include_disabled: bool,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
     #[serde(default)]
     pub parallelism: Option<usize>,
 }
