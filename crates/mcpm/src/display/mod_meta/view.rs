@@ -64,7 +64,7 @@ impl<'a> From<&'a ModMeta> for View<'a> {
     fn from(meta: &'a ModMeta) -> Self {
         let mut records = Vec::new();
         append(Tree::Runtime(meta), &mut Vec::new(), &mut records);
-        Self::declarations(meta.loader.id().as_str(), meta.loader.name(), records)
+        Self::declarations(meta.loader.as_str(), meta.loader.name(), records)
     }
 }
 

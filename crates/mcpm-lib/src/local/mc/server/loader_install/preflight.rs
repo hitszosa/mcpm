@@ -2,7 +2,7 @@
 //!
 //! Preflight performs zero disk writes: it acquires a non-creating shared [`ServerLock`],
 //! reads `.mcpm/server.json`, `launch.toml`, and `conf.toml` once via [`config::read_snapshot_locked`],
-//! validates v4 Vanilla eligibility, entry shape, path boundaries, and vanilla JAR identity,
+//! validates Vanilla eligibility, entry shape, path boundaries, and vanilla JAR identity,
 //! and records BLAKE3 hashes for optimistic re-verification at commit time.
 
 use std::{
@@ -58,7 +58,7 @@ impl PreflightSnapshot {
     }
 }
 
-/// Validates that `root` is an eligible v4 Vanilla server with a `-jar` entry and
+/// Validates that `root` is an eligible Vanilla server with a `-jar` entry and
 /// captures a consistent read-only input snapshot without writing to disk.
 ///
 /// If an interrupted v1 publication journal (`.mcpm/launch-publication.json`) is present,

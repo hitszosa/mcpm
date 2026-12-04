@@ -1,14 +1,9 @@
 //! Cache-aware opening: loader bypass, partial results, stale identities and directory ownership.
 
 use std::{
-    collections::HashMap,
     fs,
     io::{Cursor, Write},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
 };
 
 use mcpm_lib::local::cache::CacheLinkPreference;
@@ -20,53 +15,11 @@ use mcpm_lib::local::mcmod::IdentificationErrorAction;
 use mcpm_lib::local::mcmod::LoaderCacheMissReason;
 use mcpm_lib::local::mcmod::LoaderCacheUsage;
 use mcpm_lib::local::mcmod::ModEntry;
-use mcpm_lib::local::mcmod::ModMeta;
 use mcpm_lib::local::mcmod::ModOpenCacheReport;
-use mcpm_lib::local::modloader::BUILTIN_LOADERS;
-use mcpm_lib::local::modloader::LoaderId;
-use mcpm_lib::local::modloader::ModLoader;
-use mcpm_lib::local::modloader::ModLoaderMeta;
+use mcpm_lib::local::modloader::ModLoaderKind;
 use mcpm_lib::local::runtime::RuntimeEnvironment;
 
-#[derive(Debug)]
-struct CountingLoader {
-    inner: ModLoaderMeta,
-    calls: Arc<AtomicUsize>,
-}
-impl ModLoader for CountingLoader {
-    fn metadata(&self) -> &ModLoaderMeta {
-        &self.inner
-    }
-    fn try_identify(&self, entry: &ModEntry) -> anyhow::Result<Option<ModMeta>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.instance().try_identify(entry)
-    }
-}
-
-fn loaders() -> (
-    HashMap<LoaderId, ModLoaderMeta>,
-    Arc<AtomicUsize>,
-    Arc<AtomicUsize>,
-) {
-    let fabric_calls = Arc::new(AtomicUsize::new(0));
-    let forge_calls = Arc::new(AtomicUsize::new(0));
-    let loaders = [("fabric", &fabric_calls), ("forge", &forge_calls)]
-        .into_iter()
-        .map(|(id, calls)| {
-            let inner = BUILTIN_LOADERS[id].clone();
-            let loader = ModLoaderMeta::new(
-                inner.id().clone(),
-                inner.name().to_owned(),
-                Arc::new(CountingLoader {
-                    inner,
-                    calls: calls.clone(),
-                }),
-            );
-            (loader.id().clone(), loader)
-        })
-        .collect();
-    (loaders, fabric_calls, forge_calls)
-}
+const LOADERS: [ModLoaderKind; 2] = [ModLoaderKind::Fabric, ModLoaderKind::Forge];
 
 fn fixture(root: &Path) -> (ModsCacheDir, std::path::PathBuf) {
     let cache = ModsCacheDir::initialize(root.join("cache")).unwrap();
@@ -88,14 +41,10 @@ fn context(cache: &ModsCacheDir) -> RuntimeEnvironment {
     }))
 }
 
-fn open(
-    path: &Path,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
-    context: &RuntimeEnvironment,
-) -> mcmod::ModOpenReport {
+fn open(path: &Path, loaders: &[ModLoaderKind], context: &RuntimeEnvironment) -> mcmod::ModOpenReport {
     mcmod::open(
         ModEntry::new(path.to_owned()).unwrap(),
-        loaders.clone(),
+        loaders,
         context,
         |_, _, _, _| IdentificationErrorAction::Abort,
     )
@@ -106,25 +55,20 @@ fn open(
 fn recognized_and_null_results_bypass_loaders_and_preserve_input_identity() {
     let root = tempfile::tempdir().unwrap();
     let (cache, source) = fixture(root.path());
-    let (loaders, fabric_calls, forge_calls) = loaders();
     let writer = &cache;
     let id = writer
-        .import(&source, mcpm_lib::local::cache::CacheLinkPreference::Copy)
+        .import(&source, CacheLinkPreference::Copy)
         .unwrap();
     writer
-        .refresh_metadata(id, &loaders, MetadataRefresh::Force)
+        .refresh_metadata(id, &LOADERS, MetadataRefresh::Force)
         .unwrap();
     let linked = root.path().join("renamed.jar.disabled");
     writer
-        .export_file(&(id), &linked, CacheLinkPreference::HardLink)
+        .export_file(&id, &linked, CacheLinkPreference::HardLink)
         .unwrap();
-    fabric_calls.store(0, Ordering::SeqCst);
-    forge_calls.store(0, Ordering::SeqCst);
     let context = context(&cache);
-    let report = open(&linked, &loaders, &context);
+    let report = open(&linked, &LOADERS, &context);
     assert_eq!(report.cache.reuse(), mcmod::ModCacheReuse::Full);
-    assert_eq!(fabric_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(forge_calls.load(Ordering::SeqCst), 0);
     assert_eq!(report.file.entry.path(), linked);
     assert!(matches!(
         report.file.entry.status(),
@@ -139,15 +83,15 @@ fn recognized_and_null_results_bypass_loaders_and_preserve_input_identity() {
             ..
         } => {
             assert_eq!(matched, id);
-            assert_eq!(loaders["fabric"], LoaderCacheUsage::Recognized);
-            assert_eq!(loaders["forge"], LoaderCacheUsage::Unrecognized);
+            assert_eq!(loaders[&ModLoaderKind::Fabric], LoaderCacheUsage::Recognized);
+            assert_eq!(loaders[&ModLoaderKind::Forge], LoaderCacheUsage::Unrecognized);
         }
         other => panic!("unexpected report: {other:?}"),
     }
     // Direct .dat paths also match, while preserving the separately supplied name.
     let data = cache.mod_metadata(id).data_path().to_owned();
     let entry = ModEntry::from_parts(data, mcmod::ModEntryName::new("cache.jar").unwrap());
-    let direct = mcmod::open(entry, loaders, &context, |_, _, _, _| {
+    let direct = mcmod::open(entry, &LOADERS, &context, |_, _, _, _| {
         IdentificationErrorAction::Abort
     })
     .unwrap();
@@ -160,79 +104,59 @@ fn recognized_and_null_results_bypass_loaders_and_preserve_input_identity() {
 fn missing_loader_is_identified_but_cached_null_is_not() {
     let root = tempfile::tempdir().unwrap();
     let (cache, source) = fixture(root.path());
-    let (loaders, fabric_calls, forge_calls) = loaders();
     let writer = &cache;
     let id = writer
-        .import(&source, mcpm_lib::local::cache::CacheLinkPreference::Copy)
+        .import(&source, CacheLinkPreference::Copy)
         .unwrap();
-    let forge_only = [(LoaderId::from("forge"), loaders["forge"].clone())]
-        .into_iter()
-        .collect();
     let entry = writer
-        .refresh_metadata(id, &forge_only, MetadataRefresh::Force)
+        .refresh_metadata(id, &[ModLoaderKind::Forge], MetadataRefresh::Force)
         .unwrap();
     let saved = fs::read(entry.digest_path()).unwrap();
     let linked = root.path().join("linked.jar");
     writer
-        .export_file(&(id), &linked, CacheLinkPreference::HardLink)
+        .export_file(&id, &linked, CacheLinkPreference::HardLink)
         .unwrap();
-    forge_calls.store(0, Ordering::SeqCst);
-    let report = open(&linked, &loaders, &context(&cache));
+    let report = open(&linked, &LOADERS, &context(&cache));
     assert_eq!(report.cache.reuse(), mcmod::ModCacheReuse::Partial);
-    assert_eq!(fabric_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(forge_calls.load(Ordering::SeqCst), 0);
     assert_eq!(report.file.metadata.len(), 1);
     match report.cache {
         ModOpenCacheReport::Matched { loaders, .. } => {
             assert_eq!(
-                loaders["fabric"],
+                loaders[&ModLoaderKind::Fabric],
                 LoaderCacheUsage::Miss(LoaderCacheMissReason::Missing)
             );
-            assert_eq!(loaders["forge"], LoaderCacheUsage::Unrecognized);
+            assert_eq!(loaders[&ModLoaderKind::Forge], LoaderCacheUsage::Unrecognized);
         }
         other => panic!("unexpected report: {other:?}"),
     }
     assert_eq!(fs::read(entry.digest_path()).unwrap(), saved);
-    let repeated = open(&linked, &loaders, &context(&cache));
+    let repeated = open(&linked, &LOADERS, &context(&cache));
     assert_eq!(repeated.cache.reuse(), mcmod::ModCacheReuse::Partial);
-    assert_eq!(fabric_calls.load(Ordering::SeqCst), 2);
-}
-
-#[derive(Debug)]
-struct FailingLoader {
-    inner: ModLoaderMeta,
-}
-
-impl ModLoader for FailingLoader {
-    fn metadata(&self) -> &ModLoaderMeta {
-        &self.inner
-    }
-    fn try_identify(&self, _entry: &ModEntry) -> anyhow::Result<Option<ModMeta>> {
-        anyhow::bail!("deliberate loader failure")
-    }
 }
 
 #[test]
 fn skipped_and_aborted_loader_errors_do_not_publish() {
     let root = tempfile::tempdir().unwrap();
-    let (cache, source) = fixture(root.path());
+    let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
+    let source = root.path().join("broken_forge.jar");
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    archive
+        .start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    archive
+        .write_all(br#"{"schemaVersion":1,"id":"example","version":"1"}"#)
+        .unwrap();
+    archive
+        .start_file("META-INF/mods.toml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    archive.write_all(b"invalid = [").unwrap();
+    fs::write(&source, archive.finish().unwrap().into_inner()).unwrap();
+
     let context = context(&cache);
-    let inner = BUILTIN_LOADERS["forge"].clone();
-    let failure = ModLoaderMeta::new(
-        inner.id().clone(),
-        inner.name().to_owned(),
-        Arc::new(FailingLoader { inner }),
-    );
-    let loaders = [
-        (failure.id().clone(), failure),
-        ("fabric".into(), BUILTIN_LOADERS["fabric"].clone()),
-    ]
-    .into_iter()
-    .collect::<HashMap<_, _>>();
     assert!(
         mcmod::open(
             ModEntry::new(source.clone()).unwrap(),
-            loaders.clone(),
+            &LOADERS,
             &context,
             |_, _, _, _| IdentificationErrorAction::Abort
         )
@@ -240,8 +164,8 @@ fn skipped_and_aborted_loader_errors_do_not_publish() {
     );
     assert!(cache.list_metadata().unwrap().is_empty());
     let report = mcmod::open(
-        ModEntry::new(source.clone()).unwrap(),
-        loaders,
+        ModEntry::new(source).unwrap(),
+        &LOADERS,
         &context,
         |_, _, _, _| IdentificationErrorAction::Skip,
     )
@@ -254,13 +178,12 @@ fn skipped_and_aborted_loader_errors_do_not_publish() {
 fn independent_copies_reuse_content_without_becoming_hard_links() {
     let root = tempfile::tempdir().unwrap();
     let (cache, source) = fixture(root.path());
-    let (loaders, fabric_calls, _) = loaders();
     let writer = &cache;
     let id = writer
-        .import(&source, mcpm_lib::local::cache::CacheLinkPreference::Copy)
+        .import(&source, CacheLinkPreference::Copy)
         .unwrap();
     writer
-        .refresh_metadata(id, &loaders, MetadataRefresh::Force)
+        .refresh_metadata(id, &LOADERS, MetadataRefresh::Force)
         .unwrap();
     let data = writer.mod_metadata(id).data_path().to_owned();
     let copy = root.path().join("copy.jar");
@@ -270,19 +193,16 @@ fn independent_copies_reuse_content_without_becoming_hard_links() {
         copy_identity,
         mcpm_lib::local::files::FileIdentity::read(&data).unwrap()
     );
-    fabric_calls.store(0, Ordering::SeqCst);
     let context = context(&cache);
-    let report = open(&copy, &loaders, &context);
+    let report = open(&copy, &LOADERS, &context);
     assert_eq!(report.cache.reuse(), mcmod::ModCacheReuse::Full);
-    assert_eq!(fabric_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         mcpm_lib::local::files::FileIdentity::read(&copy).unwrap(),
         copy_identity
     );
-    cache.remove(&(id)).unwrap();
-    let report = open(&copy, &loaders, &context);
+    cache.remove(&id).unwrap();
+    let report = open(&copy, &LOADERS, &context);
     assert!(matches!(report.cache, ModOpenCacheReport::Miss { .. }));
-    assert_eq!(fabric_calls.load(Ordering::SeqCst), 1);
     assert!(cache.list_metadata().unwrap().is_empty());
 }
 
@@ -290,27 +210,26 @@ fn independent_copies_reuse_content_without_becoming_hard_links() {
 fn missing_and_corrupt_digests_are_not_written_by_open() {
     let root = tempfile::tempdir().unwrap();
     let (cache, source) = fixture(root.path());
-    let (loaders, fabric_calls, _) = loaders();
     let writer = &cache;
     let id = writer
-        .import(&source, mcpm_lib::local::cache::CacheLinkPreference::Copy)
+        .import(&source, CacheLinkPreference::Copy)
         .unwrap();
     let entry = writer.mod_metadata(id);
     let linked = root.path().join("linked.jar");
     writer
-        .export_file(&(id), &linked, CacheLinkPreference::HardLink)
+        .export_file(&id, &linked, CacheLinkPreference::HardLink)
         .unwrap();
     let context = context(&cache);
     for corrupt in [None, Some(b"invalid JSON".as_slice())] {
         if let Some(bytes) = corrupt {
             fs::write(entry.digest_path(), bytes).unwrap();
         }
-        let report = open(&linked, &loaders, &context);
+        let report = open(&linked, &LOADERS, &context);
         assert_eq!(report.file.metadata[0].mods[0].modid, "example");
         match report.cache {
             ModOpenCacheReport::Matched { loaders, .. } => {
                 assert_eq!(
-                    loaders["fabric"],
+                    loaders[&ModLoaderKind::Fabric],
                     LoaderCacheUsage::Miss(LoaderCacheMissReason::Unavailable)
                 );
             }
@@ -322,7 +241,6 @@ fn missing_and_corrupt_digests_are_not_written_by_open() {
             assert!(!entry.digest_path().exists());
         }
     }
-    assert_eq!(fabric_calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -334,10 +252,9 @@ fn unusable_cached_content_falls_back_to_loader_and_source_identification() {
         }
         let root = tempfile::tempdir().unwrap();
         let (cache, source) = fixture(root.path());
-        let (loaders, fabric_calls, forge_calls) = loaders();
         let key = cache.import(&source, CacheLinkPreference::Copy).unwrap();
         cache
-            .refresh_metadata(key, &loaders, MetadataRefresh::Force)
+            .refresh_metadata(key, &LOADERS, MetadataRefresh::Force)
             .unwrap();
         let stored = cache.content_path(&key);
         fs::remove_file(&stored).unwrap();
@@ -353,13 +270,9 @@ fn unusable_cached_content_falls_back_to_loader_and_source_identification() {
                 std::os::unix::fs::symlink(&source, &stored).unwrap();
             }
         }
-        fabric_calls.store(0, Ordering::SeqCst);
-        forge_calls.store(0, Ordering::SeqCst);
-        let report = open(&source, &loaders, &context(&cache));
+        let report = open(&source, &LOADERS, &context(&cache));
         assert_eq!(report.file.metadata[0].mods[0].modid, "example");
         assert_eq!(report.cache.reuse(), mcmod::ModCacheReuse::None);
-        assert_eq!(fabric_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(forge_calls.load(Ordering::SeqCst), 1);
         let source_snapshot = cache.find_ident_info(&source).unwrap().unwrap();
         assert!(matches!(
             source_snapshot.status(),

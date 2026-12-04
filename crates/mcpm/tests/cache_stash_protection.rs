@@ -9,7 +9,7 @@ use std::{
 
 use mcpm_lib::local::{
     cache::{CacheLinkPreference, hash::Blake3Hash, mods::ModsCacheDir},
-    mc::server::{MinecraftServer, MinecraftServerMetadata, stash},
+    mc::server::{MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION, stash},
 };
 
 struct Fixture {
@@ -24,7 +24,7 @@ impl Fixture {
         let server = MinecraftServer::create(
             root.path(),
             MinecraftServerMetadata {
-                version: 4,
+                version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
                 loader: mcpm_lib::local::mc::server::ServerLoader::Vanilla,
             },

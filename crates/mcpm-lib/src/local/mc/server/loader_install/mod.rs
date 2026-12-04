@@ -1,12 +1,12 @@
 //! Staged in-place mod loader installation, verification, and atomic publication.
 //!
-//! Orchestrates pure local mechanics for converting a v4 Vanilla Minecraft server into
+//! Orchestrates pure local mechanics for converting a Vanilla Minecraft server into
 //! Forge, NeoForge, or Fabric without performing network I/O or holding server locks across
 //! installer execution:
 //! 1. [`preflight`] validates Vanilla eligibility and snapshots inputs with zero disk writes.
 //! 2. [`StagingDir`] isolates installer execution under `.mcpm/loader-install/<id>/`.
 //! 3. [`stage_and_verify`] prepares adapter inputs, runs the installer JAR via [`runner`],
-//!    expands/merges `launch.toml`, and verifies identity through [`crate::local::modloader::BUILTIN_LOADERS`].
+//!    expands/merges `launch.toml`, and verifies identity through [`crate::local::loader::LoaderKind`].
 //! 4. [`publish_locked`] re-verifies the snapshot under a caller-held write [`ServerLock`],
 //!    writes allowlisted files after full pre-write safety checks, and commits `.mcpm/server.json`
 //!    and `launch.toml` atomically while preserving `conf.toml`.
@@ -19,7 +19,7 @@ use std::{
 use anyhow::Result;
 use thiserror::Error;
 
-use crate::download::loader::LoaderFamily;
+use crate::download::loader::InstallerKind;
 
 mod adapters;
 mod injector;
@@ -38,7 +38,7 @@ pub use verify::VerifiedInstall;
 /// Parameters for executing a staged loader installer and verifying its output.
 #[derive(Debug, Clone)]
 pub struct InstallRequest<'a> {
-    pub family: LoaderFamily,
+    pub family: InstallerKind,
     pub loader_version: &'a str,
     pub force: bool,
     pub agent: Option<&'a MirrorAgentSpec>,
@@ -147,7 +147,7 @@ pub fn stage_and_verify_with_java(
 #[derive(Debug, Error)]
 #[error("{family} installer exited with {status}{stderr_tail}{stdout_tail}")]
 pub struct InstallerFailed {
-    pub family: LoaderFamily,
+    pub family: InstallerKind,
     pub status: ExitStatus,
     stderr_tail: String,
     stdout_tail: String,
@@ -175,9 +175,9 @@ mod tests {
     use super::*;
     use crate::local::{
         java::command::JavaEntry,
+        loader::LoaderKind,
         mc::server::{
             MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader,
-            ServerModLoader,
             config::{self, ConfAction, LaunchAction, Platform, Publication, ServerLock},
         },
     };
@@ -300,10 +300,10 @@ mod tests {
             let meta = MinecraftServerMetadata {
                 version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".to_owned(),
-                loader: ServerLoader::Modded(ServerModLoader {
-                    loader_type: "fabric".to_owned(),
+                loader: ServerLoader::Known {
+                    kind: LoaderKind::Fabric,
                     version: "0.16.10".to_owned(),
-                }),
+                },
             };
             config::commit(
                 modded_dir.path(),
@@ -481,15 +481,15 @@ mod tests {
 
         // Without --force, conflicting serverJar is rejected.
         let prepared_no_force =
-            adapters::prepare(LoaderFamily::Fabric, "0.11.7", &snapshot, &staging, false).unwrap();
+            adapters::prepare(InstallerKind::Fabric, "0.11.7", &snapshot, &staging, false).unwrap();
         assert!(adapters::collect(prepared_no_force, &snapshot, &staging).is_err());
 
         // With --force, serverJar is updated while preserving comments and extra keys.
         let prepared =
-            adapters::prepare(LoaderFamily::Fabric, "0.11.7", &snapshot, &staging, true).unwrap();
+            adapters::prepare(InstallerKind::Fabric, "0.11.7", &snapshot, &staging, true).unwrap();
         let artifacts = adapters::collect(prepared, &snapshot, &staging).unwrap();
         let verified =
-            verify::merge_and_verify(LoaderFamily::Fabric, "0.11.7", &snapshot, &staging, artifacts)
+            verify::merge_and_verify(InstallerKind::Fabric, "0.11.7", &snapshot, &staging, artifacts)
                 .unwrap();
 
         assert_eq!(verified.launch.platform, None);
@@ -523,10 +523,10 @@ mod tests {
         let loaded = MinecraftServer::inspect(dir.path()).unwrap();
         assert_eq!(
             loaded.metadata().loader,
-            ServerLoader::Modded(ServerModLoader {
-                loader_type: "fabric".to_owned(),
+            ServerLoader::Known {
+                kind: LoaderKind::Fabric,
                 version: "0.11.7".to_owned(),
-            })
+            }
         );
     }
 
@@ -557,11 +557,11 @@ mod tests {
             None,
         );
         let prepared =
-            adapters::prepare(LoaderFamily::Fabric, "0.16.10", &snapshot, &staging, false).unwrap();
+            adapters::prepare(InstallerKind::Fabric, "0.16.10", &snapshot, &staging, false).unwrap();
         let artifacts = adapters::collect(prepared, &snapshot, &staging).unwrap();
         assert!(artifacts.verification_external_vanilla_jar.is_some());
         let verified = verify::merge_and_verify(
-            LoaderFamily::Fabric,
+            InstallerKind::Fabric,
             "0.16.10",
             &snapshot,
             &staging,
@@ -594,7 +594,7 @@ mod tests {
             None,
         );
         let prepared = adapters::prepare(
-            LoaderFamily::Fabric,
+            InstallerKind::Fabric,
             "0.16.10",
             &shadow_snap,
             &shadow_staging,
@@ -604,7 +604,7 @@ mod tests {
         let artifacts = adapters::collect(prepared, &shadow_snap, &shadow_staging).unwrap();
         assert!(
             verify::merge_and_verify(
-                LoaderFamily::Fabric,
+                InstallerKind::Fabric,
                 "0.16.10",
                 &shadow_snap,
                 &shadow_staging,
@@ -653,7 +653,7 @@ mod tests {
         );
 
         let prepared = adapters::prepare(
-            LoaderFamily::NeoForge,
+            InstallerKind::NeoForge,
             "21.1.72",
             &snapshot,
             &staging,
@@ -706,7 +706,7 @@ mod tests {
 
         let artifacts = adapters::collect(prepared, &snapshot, &staging).unwrap();
         let verified = verify::merge_and_verify(
-            LoaderFamily::NeoForge,
+            InstallerKind::NeoForge,
             "21.1.72",
             &snapshot,
             &staging,
@@ -802,10 +802,10 @@ mod tests {
             metadata: MinecraftServerMetadata {
                 version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".to_owned(),
-                loader: ServerLoader::Modded(ServerModLoader {
-                    loader_type: "fabric".to_owned(),
+                loader: ServerLoader::Known {
+                    kind: LoaderKind::Fabric,
                     version: "0.16.10".to_owned(),
-                }),
+                },
             },
             launch: snapshot.launch.clone(),
             publish_plan: adapters::PublishPlan {
@@ -863,10 +863,10 @@ mod tests {
         );
 
         let prepared =
-            adapters::prepare(LoaderFamily::Fabric, "0.11.7", &snapshot, &staging, false).unwrap();
+            adapters::prepare(InstallerKind::Fabric, "0.11.7", &snapshot, &staging, false).unwrap();
         let artifacts = adapters::collect(prepared, &snapshot, &staging).unwrap();
         let verified =
-            verify::merge_and_verify(LoaderFamily::Fabric, "0.11.7", &snapshot, &staging, artifacts)
+            verify::merge_and_verify(InstallerKind::Fabric, "0.11.7", &snapshot, &staging, artifacts)
                 .unwrap();
 
         // Concurrent mutation of fabric-server-launcher.properties must be rejected even with --force.
@@ -915,10 +915,10 @@ mod tests {
                 metadata: MinecraftServerMetadata {
                     version: SERVER_METADATA_VERSION,
                     minecraft_version: "1.21.1".to_owned(),
-                    loader: ServerLoader::Modded(ServerModLoader {
-                        loader_type: "fabric".to_owned(),
+                    loader: ServerLoader::Known {
+                        kind: LoaderKind::Fabric,
                         version: "0.16.10".to_owned(),
-                    }),
+                    },
                 },
                 launch: snapshot.launch.clone(),
                 publish_plan: adapters::PublishPlan {
@@ -989,10 +989,10 @@ mod tests {
         );
 
         let prepared =
-            adapters::prepare(LoaderFamily::Fabric, "0.16.10", &snapshot, &staging, false).unwrap();
+            adapters::prepare(InstallerKind::Fabric, "0.16.10", &snapshot, &staging, false).unwrap();
         let artifacts = adapters::collect(prepared, &snapshot, &staging).unwrap();
         let verified = verify::merge_and_verify(
-            LoaderFamily::Fabric,
+            InstallerKind::Fabric,
             "0.16.10",
             &snapshot,
             &staging,
@@ -1033,7 +1033,7 @@ mod tests {
         );
 
         let prepared =
-            adapters::prepare(LoaderFamily::Forge, "7.8.1.738", &snapshot, &staging, false)
+            adapters::prepare(InstallerKind::Forge, "7.8.1.738", &snapshot, &staging, false)
                 .unwrap();
         // Installer pre-placement uses versioned name.
         assert!(staging.stage_cwd().join("minecraft_server.1.5.2.jar").is_file());

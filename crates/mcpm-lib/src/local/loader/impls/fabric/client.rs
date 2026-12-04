@@ -1,7 +1,7 @@
 //! Loader-specific client version identification.
 
-use super::super::utils::coordinate;
-use super::FabricError;
+use super::super::coordinate;
+use super::FabricHostError;
 use crate::local::mc::client::MinecraftVersionManifest;
 use anyhow::Result;
 
@@ -14,5 +14,5 @@ pub(super) fn identify(manifest: &MinecraftVersionManifest) -> Result<Option<Str
         return Ok(None);
     }
     coordinate::identify(manifest, &["net.fabricmc:fabric-loader"])
-        .map_err(|source| FabricError::ClientIdentification { source }.into())
+        .map_err(|source| FabricHostError::ClientIdentification { source }.into())
 }

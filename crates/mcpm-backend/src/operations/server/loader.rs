@@ -21,7 +21,7 @@ use mcpm_exec::operation::{Operation, StreamSender, StreamingOutput};
 use mcpm_lib::{
     download::{
         self, DownloadConfig, Downloader,
-        loader::{self, LoaderFamily},
+        loader::{self, InstallerKind},
         sources,
     },
     local::{
@@ -42,7 +42,7 @@ use crate::{server::shim, workspace};
 
 const INSTALLER_EVENT_CHANNEL_CAPACITY: usize = 128;
 
-/// Streaming operation converting an existing v4 Vanilla server into a Modded server in place.
+/// Streaming operation converting an existing Vanilla server into a Modded server in place.
 pub struct AddLoader;
 
 impl Operation for AddLoader {
@@ -83,7 +83,7 @@ impl Operation for AddLoader {
 #[serde(deny_unknown_fields)]
 pub struct AddLoaderInput {
     pub path: PathBuf,
-    pub family: LoaderFamily,
+    pub family: InstallerKind,
     #[serde(default)]
     pub loader_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,7 +98,7 @@ pub struct AddLoaderInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoaderRequest {
-    pub family: LoaderFamily,
+    pub family: InstallerKind,
     #[serde(default)]
     pub version: Option<String>,
 }
@@ -107,7 +107,7 @@ pub struct LoaderRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PreparedLoader {
-    pub family: LoaderFamily,
+    pub family: InstallerKind,
     pub loader_version: String,
 }
 
@@ -263,12 +263,12 @@ where
     })
 }
 
-/// Executes the complete 6-stage loader installation pipeline onto an existing v4 Vanilla
+/// Executes the complete 6-stage loader installation pipeline onto an existing Vanilla
 /// server directory, forwarding progress, notices, and live installer activities through `map_event`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn install_on_existing_server<E, F>(
     path: PathBuf,
-    family: LoaderFamily,
+    family: InstallerKind,
     loader_version: Option<String>,
     force: bool,
     downloader: &Downloader,
@@ -780,9 +780,12 @@ fn map_download_event(event: download::Event<'_>, file_label: &str) -> ProgressU
 mod tests {
     use mcpm_lib::{
         download::DownloadOptions,
-        local::mc::server::{
-            MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, ServerModLoader,
-            config::{self, ConfAction, LaunchAction, Publication, ServerLock},
+        local::{
+            loader::LoaderKind,
+            mc::server::{
+                MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader,
+                config::{self, ConfAction, LaunchAction, Publication, ServerLock},
+            },
         },
     };
 
@@ -857,15 +860,15 @@ mod tests {
         let modded = tempfile::tempdir().unwrap();
         write_vanilla_server(
             modded.path(),
-            ServerLoader::Modded(ServerModLoader {
-                loader_type: "fabric".into(),
+            ServerLoader::Known {
+                kind: LoaderKind::Fabric,
                 version: "0.16.10".into(),
-            }),
+            },
         );
         fs::remove_file(modded.path().join(".mcpm/server.lock")).unwrap();
         let mut stream = AddLoader::run(AddLoaderInput {
             path: modded.path().to_path_buf(),
-            family: LoaderFamily::Fabric,
+            family: InstallerKind::Fabric,
             loader_version: None,
             download_config: Some(DownloadConfig::default().encode().unwrap()),
             download_overrides: Default::default(),

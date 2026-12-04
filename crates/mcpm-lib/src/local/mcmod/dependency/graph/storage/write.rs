@@ -22,7 +22,8 @@ pub fn write_json(graph: &DependencyGraph, mut output: impl Write) -> Result<()>
     let mut nodes: Vec<_> = graph.nodes.iter().collect();
     nodes.sort_by(|(left, _), (right, _)| {
         left.loader()
-            .cmp(right.loader())
+            .as_str()
+            .cmp(right.loader().as_str())
             .then_with(|| left.id().cmp(right.id()))
     });
     let nodes = nodes

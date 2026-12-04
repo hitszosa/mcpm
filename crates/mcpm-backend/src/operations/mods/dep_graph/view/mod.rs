@@ -30,8 +30,8 @@ pub(super) fn build(graph: &DependencyGraph, args: ViewInput) -> Result<ViewOutp
     } else {
         args.targets
             .into_iter()
-            .map(|target| target.into_runtime())
-            .collect()
+            .map(super::model::Identifier::try_into_runtime)
+            .collect::<Result<Vec<_>>>()?
     };
     let mut trees = Vec::new();
     for identifier in targets {

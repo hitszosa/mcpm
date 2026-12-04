@@ -9,7 +9,9 @@ use mcpm_exec::{
     messaging::Session,
     operation::{self, Operation},
 };
-use mcpm_lib::local::mc::server::{MinecraftServer, MinecraftServerMetadata};
+use mcpm_lib::local::mc::server::{
+    MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION,
+};
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -20,7 +22,7 @@ impl Fixture {
         MinecraftServer::create(
             root.path(),
             MinecraftServerMetadata {
-                version: 4,
+                version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
                 loader: mcpm_lib::local::mc::server::ServerLoader::Vanilla,
             },

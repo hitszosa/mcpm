@@ -7,8 +7,8 @@ use crate::local::{
         class::{self, ConstantField},
         jar,
     },
+    loader::ServerLoaderIdentity,
     mc::server::{ServerLaunch, properties},
-    modloader::ServerLoaderIdentity,
 };
 
 const FORGE_VERSION: &str = "net/minecraftforge/common/ForgeVersion.class";

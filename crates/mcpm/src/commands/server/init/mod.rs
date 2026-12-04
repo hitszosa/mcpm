@@ -15,8 +15,11 @@ use mcpm_backend::operations::server::init::{
     Init, InitEvent, InitRconProbe, InitRconRequest, Initialize, Initialized, LocalImport, Phase,
     ProbeInitRcon, ProbeRcon, Recognize, RecognizeEvent, RecognizeServer,
 };
-use mcpm_lib::local::mc::server::{
-    MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, ServerModLoader, properties,
+use mcpm_lib::local::{
+    loader::LoaderKind,
+    mc::server::{
+        MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, properties,
+    },
 };
 
 mod manual;
@@ -106,7 +109,7 @@ pub(super) struct InitArgs {
     /// Loader type for manual initialization.
     #[arg(short = 'l', long, value_parser = loader_parser(), help_heading = "Manual identity")]
     loader: Option<String>,
-    /// Required for a modded server; omit for vanilla.
+    /// Required for a known loader; omit for vanilla or unrecognized.
     #[arg(short = 'L', long, value_name = "VERSION", help_heading = "Manual identity")]
     loader_version: Option<String>,
     #[command(flatten)]
@@ -395,11 +398,13 @@ fn manual_metadata(
     let loader = match (loader.as_str(), loader_version) {
         ("vanilla", None) => ServerLoader::Vanilla,
         ("vanilla", Some(_)) => bail!("vanilla does not have a loader version"),
-        (_, Some(version)) => ServerLoader::Modded(ServerModLoader {
-            loader_type: loader,
-            version,
-        }),
-        (_, None) => bail!("manual initialization with {loader} requires --loader-version"),
+        ("unrecognized", None) => ServerLoader::Unrecognized,
+        ("unrecognized", Some(_)) => bail!("unrecognized does not have a loader version"),
+        (other, Some(version)) => {
+            let kind: LoaderKind = other.parse()?;
+            ServerLoader::Known { kind, version }
+        }
+        (other, None) => bail!("manual initialization with {other} requires --loader-version"),
     };
     Ok(Some(MinecraftServerMetadata {
         version: SERVER_METADATA_VERSION,
@@ -437,11 +442,9 @@ fn write_info(info: &Initialized, full_command: bool) -> Result<()> {
 
 /// CLI choices come from the same loader registry used by recognition and initialization.
 fn loader_parser() -> clap::builder::PossibleValuesParser {
-    let mut loaders: Vec<_> = mcpm_lib::local::modloader::BUILTIN_LOADERS
-        .keys()
-        .map(|id| id.as_str())
-        .collect();
+    let mut loaders: Vec<_> = LoaderKind::ALL.iter().map(|kind| kind.as_str()).collect();
     loaders.push("vanilla");
+    loaders.push("unrecognized");
     loaders.sort_unstable();
     clap::builder::PossibleValuesParser::new(loaders)
 }

@@ -1,7 +1,7 @@
 //! Forge server entry dispatch and manifest launch defaults.
 
 use super::super::server::{self, Family, FmlLaunch};
-use crate::local::{mc::server::ServerLaunch, modloader::ServerLoaderIdentity};
+use crate::local::{loader::ServerLoaderIdentity, mc::server::ServerLaunch};
 use anyhow::{Context, Result};
 
 mod legacy;

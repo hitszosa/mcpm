@@ -1,16 +1,15 @@
 //! Shared Host-side Mod scopes, selection and loading, independent of CLI and presentation.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use mcpm_lib::local::{
     cache::mods::ModsCacheSelection,
-    mc::server::ServerLoader,
     mcmod::{
         ModFile,
         dependency::graph::{candidate::ExternalCandidate, identifier::DependencyIdentifier},
     },
-    modloader::{BUILTIN_LOADERS, LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
     runtime::RuntimeEnvironment,
 };
 use serde::{Deserialize, Serialize};
@@ -58,14 +57,12 @@ impl ScopeInput {
                     loaders
                         .into_iter()
                         .map(|id| {
-                            let loader = BUILTIN_LOADERS
-                                .get(id.as_str())
-                                .with_context(|| format!("unavailable mod loader: {id}"))?;
-                            Ok((loader.id().clone(), loader.clone()))
+                            id.parse::<ModLoaderKind>()
+                                .with_context(|| format!("unavailable mod loader: {id}"))
                         })
-                        .collect::<Result<_>>()?
+                        .collect::<Result<Vec<_>>>()?
                 } else {
-                    BUILTIN_LOADERS.clone()
+                    ModLoaderKind::ALL.to_vec()
                 };
                 Ok(ResolvedScope {
                     scope: selection::Scope::directory(directory.clone()),
@@ -80,33 +77,17 @@ impl ScopeInput {
                 let server = crate::workspace::load_local(path)?;
                 let container = server
                     .mods()
-                    .with_context(|| match &server.metadata().loader {
-                        ServerLoader::Vanilla => format!(
-                            "server {:?} is Vanilla and has no mod loader",
-                            server.path()
-                        ),
-                        ServerLoader::Unrecognized => {
-                            format!("server {:?} has an unrecognized loader", server.path())
-                        }
-                        ServerLoader::Modded(loader) => format!(
-                            "server {:?} declares unsupported mod loader {:?}",
-                            server.path(),
-                            loader.loader_type
-                        ),
-                    })?;
+                    .with_context(|| super::source::server::no_mod_loader_reason(&server))?;
                 let loader = container.loader();
-                let loader_id = loader.loader.id().clone();
-                let loader_modid = match loader_id.as_str() {
-                    "fabric" => "fabricloader",
-                    id => id,
-                };
+                let loader_kind = loader.loader;
+                let loader_modid = loader_kind.instance().builtin_mod_id();
                 let external = [
                     ("minecraft", server.metadata().minecraft_version.as_str()),
                     (loader_modid, loader.version.as_str()),
                 ]
                 .into_iter()
                 .map(|(id, version)| ExternalCandidate {
-                    identifier: DependencyIdentifier::from_parts(loader_id.clone(), id.to_owned()),
+                    identifier: DependencyIdentifier::from_parts(loader_kind, id.to_owned()),
                     version: Some(version.to_owned()),
                 })
                 .collect();
@@ -121,7 +102,7 @@ impl ScopeInput {
                 Ok(ResolvedScope {
                     scope: selection::Scope::container(directory.clone()),
                     directory,
-                    loaders: [(loader_id, loader.loader.clone())].into_iter().collect(),
+                    loaders: vec![loader_kind],
                     environment,
                     hide_unrecognized: true,
                     external,
@@ -135,7 +116,7 @@ impl ScopeInput {
 pub struct ResolvedScope {
     pub scope: selection::Scope,
     pub directory: PathBuf,
-    pub loaders: HashMap<LoaderId, ModLoaderMeta>,
+    pub loaders: Vec<ModLoaderKind>,
     pub environment: RuntimeEnvironment,
     pub hide_unrecognized: bool,
     pub external: Vec<ExternalCandidate>,
@@ -143,19 +124,7 @@ pub struct ResolvedScope {
 
 /// Preserve the library's stable metadata presentation order after acquisition.
 pub fn sort_metadata(file: &mut ModFile) {
-    fn order(id: &LoaderId) -> usize {
-        match id.as_str() {
-            "forge" => 0,
-            "neoforge" => 1,
-            "fabric" => 2,
-            _ => 4,
-        }
-    }
-    file.metadata.sort_by(|left, right| {
-        order(left.loader.id())
-            .cmp(&order(right.loader.id()))
-            .then_with(|| left.loader.id().cmp(right.loader.id()))
-    });
+    file.metadata.sort_by_key(|meta| meta.loader);
 }
 
 /// Freeze the Host cache identity before subsequent source lookups.

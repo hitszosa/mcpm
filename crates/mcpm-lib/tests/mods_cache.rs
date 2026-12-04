@@ -1,13 +1,8 @@
 //! Mod metadata cache state transitions, nested snapshots, and unrecognized caching.
 
 use std::{
-    collections::HashMap,
     fs,
     io::{Cursor, Write},
-    sync::{
-        Arc, LazyLock,
-        atomic::{AtomicUsize, Ordering},
-    },
 };
 
 use mcpm_lib::local::cache::CacheLinkPreference;
@@ -17,12 +12,7 @@ use mcpm_lib::local::cache::mods::CacheUnavailableReason;
 use mcpm_lib::local::cache::mods::MetadataRefresh;
 use mcpm_lib::local::cache::mods::ModsCacheDir;
 use mcpm_lib::local::cache::mods::meta::CachedIdentification;
-use mcpm_lib::local::mcmod::ModEntry;
-use mcpm_lib::local::mcmod::ModMeta;
-use mcpm_lib::local::modloader::BUILTIN_LOADERS;
-use mcpm_lib::local::modloader::LoaderId;
-use mcpm_lib::local::modloader::ModLoader;
-use mcpm_lib::local::modloader::ModLoaderMeta;
+use mcpm_lib::local::modloader::ModLoaderKind;
 use serde_json::{Value, json};
 
 #[test]
@@ -117,19 +107,46 @@ fn nested_metadata_roundtrips_and_loader_updates_publish_all_or_nothing() {
     else {
         panic!("expected recognized Fabric metadata");
     };
-    let restored = snapshot.to_mod_meta(&fabric).unwrap();
+    let restored = snapshot.to_mod_meta().unwrap();
     assert_eq!(restored.nested[0].meta.mods[0].modid, "child");
     assert!(!restored.mods[0].dependencies.is_empty());
-    assert!(snapshot.to_mod_meta(&HashMap::new()).is_err());
-    let original = fs::read(entry.digest_path()).unwrap();
-    let mut failing = selected(&["forge"]);
-    failing.insert(FAILURE.id().clone(), FAILURE.clone());
+    let mut bad_snapshot = snapshot.clone();
+    bad_snapshot.loader = "unknown-loader".into();
+    assert!(bad_snapshot.to_mod_meta().is_err());
+
+    // Failing refresh on a malformed Forge descriptor keeps existing cached metadata intact.
+    let broken_source = root.path().join("broken.jar");
+    fs::write(
+        &broken_source,
+        archive(&[
+            (
+                "fabric.mod.json",
+                json!({"schemaVersion":1,"id":"ok","version":"1"})
+                    .to_string()
+                    .into_bytes(),
+            ),
+            ("META-INF/mods.toml", b"not valid toml = [".to_vec()),
+        ]),
+    )
+    .unwrap();
+    let broken_id = access
+        .import(&broken_source, CacheLinkPreference::Copy)
+        .unwrap();
+    let broken_entry = access
+        .refresh_metadata(broken_id, &fabric, MetadataRefresh::Force)
+        .unwrap();
+    let original = fs::read(broken_entry.digest_path()).unwrap();
     assert!(
         access
-            .refresh_metadata(id, &failing, MetadataRefresh::Force)
+            .refresh_metadata(
+                broken_id,
+                &selected(&["forge"]),
+                MetadataRefresh::Force
+            )
             .is_err()
     );
-    assert_eq!(fs::read(entry.digest_path()).unwrap(), original);
+    assert_eq!(fs::read(broken_entry.digest_path()).unwrap(), original);
+
     let entry = access
         .refresh_metadata(id, &selected(&["forge"]), MetadataRefresh::Force)
         .unwrap();
@@ -174,7 +191,7 @@ fn unrecognized_is_a_cached_result_not_a_missing_digest() {
     );
     // No result is invented when no loaders are selected.
     writer
-        .refresh_metadata(id, &HashMap::new(), MetadataRefresh::Force)
+        .refresh_metadata(id, &[], MetadataRefresh::Force)
         .unwrap();
     assert!(!missing.digest_path().exists());
     writer
@@ -184,35 +201,23 @@ fn unrecognized_is_a_cached_result_not_a_missing_digest() {
             CacheLinkPreference::Copy,
         )
         .unwrap();
-    let failing = [(FAILURE.id().clone(), FAILURE.clone())]
-        .into_iter()
-        .collect();
-    assert!(
-        writer
-            .refresh_metadata(id, &failing, MetadataRefresh::Force)
-            .is_err()
-    );
-    assert!(!missing.digest_path().exists());
-    let loaders = [(UNRECOGNIZED.id().clone(), UNRECOGNIZED.clone())]
-        .into_iter()
-        .collect();
+    let loaders = selected(&["forge"]);
     let recognized = writer
         .refresh_metadata(id, &loaders, MetadataRefresh::MissingOrOutdated)
         .unwrap();
     assert_eq!(recognized.status(), &CacheStatus::Available);
     assert!(matches!(
-        recognized.digest().unwrap().identification("unrecognized"),
+        recognized.digest().unwrap().identification("forge"),
         CachedIdentification::Unrecognized
     ));
-    assert_eq!(UNRECOGNIZED_CALLS.load(Ordering::SeqCst), 1);
+    let digest_bytes = fs::read(recognized.digest_path()).unwrap();
     writer
         .refresh_metadata(id, &loaders, MetadataRefresh::MissingOrOutdated)
         .unwrap();
-    assert_eq!(UNRECOGNIZED_CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(recognized.digest_path()).unwrap(), digest_bytes);
     writer
         .refresh_metadata(id, &loaders, MetadataRefresh::Force)
         .unwrap();
-    assert_eq!(UNRECOGNIZED_CALLS.load(Ordering::SeqCst), 2);
     assert_eq!(
         writer.verify_metadata(id, VerificationMode::Content),
         CacheStatus::Available
@@ -225,7 +230,7 @@ fn unrecognized_is_a_cached_result_not_a_missing_digest() {
     writer
         .refresh_metadata(id, &loaders, MetadataRefresh::MissingOrOutdated)
         .unwrap();
-    assert_eq!(UNRECOGNIZED_CALLS.load(Ordering::SeqCst), 3);
+    assert_eq!(writer.mod_metadata(id).status(), &CacheStatus::Available);
 }
 
 fn archive(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
@@ -238,53 +243,6 @@ fn archive(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-fn selected(ids: &[&str]) -> HashMap<LoaderId, ModLoaderMeta> {
-    ids.iter()
-        .map(|id| {
-            let loader = BUILTIN_LOADERS.get(*id).unwrap();
-            (loader.id().clone(), loader.clone())
-        })
-        .collect()
-}
-
-static FAILURE: LazyLock<ModLoaderMeta> = LazyLock::new(|| {
-    ModLoaderMeta::new(
-        "zz_failure".into(),
-        "Failure".into(),
-        Arc::new(FailingLoader),
-    )
-});
-
-#[derive(Debug)]
-struct FailingLoader;
-
-impl ModLoader for FailingLoader {
-    fn metadata(&self) -> &ModLoaderMeta {
-        &FAILURE
-    }
-    fn try_identify(&self, _entry: &ModEntry) -> anyhow::Result<Option<ModMeta>> {
-        anyhow::bail!("deliberate identification failure")
-    }
-}
-
-static UNRECOGNIZED_CALLS: AtomicUsize = AtomicUsize::new(0);
-static UNRECOGNIZED: LazyLock<ModLoaderMeta> = LazyLock::new(|| {
-    ModLoaderMeta::new(
-        "unrecognized".into(),
-        "Unrecognized".into(),
-        Arc::new(UnrecognizedLoader),
-    )
-});
-
-#[derive(Debug)]
-struct UnrecognizedLoader;
-
-impl ModLoader for UnrecognizedLoader {
-    fn metadata(&self) -> &ModLoaderMeta {
-        &UNRECOGNIZED
-    }
-    fn try_identify(&self, _entry: &ModEntry) -> anyhow::Result<Option<ModMeta>> {
-        UNRECOGNIZED_CALLS.fetch_add(1, Ordering::SeqCst);
-        Ok(None)
-    }
+fn selected(ids: &[&str]) -> Vec<ModLoaderKind> {
+    ids.iter().map(|id| id.parse().unwrap()).collect()
 }

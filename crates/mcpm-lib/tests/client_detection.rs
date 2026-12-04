@@ -3,10 +3,10 @@
 use std::fs;
 
 use mcpm_lib::local::{
+    loader::LoaderKind,
     mc::client::{
         MinecraftDirectory, MinecraftVersion, MinecraftVersionError, MinecraftVersionManifest,
     },
-    modloader::BUILTIN_LOADERS,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -14,10 +14,10 @@ use tempfile::TempDir;
 fn inspect(value: Value) -> Vec<(String, String)> {
     let manifest: MinecraftVersionManifest = serde_json::from_value(value).unwrap();
     manifest
-        .mod_loaders(&BUILTIN_LOADERS)
+        .mod_loaders(LoaderKind::ALL)
         .unwrap()
         .into_iter()
-        .map(|loader| (loader.loader.id().to_string(), loader.version))
+        .map(|loader| (loader.loader.as_str().to_owned(), loader.version))
         .collect()
 }
 
@@ -171,7 +171,7 @@ fn main_class_heuristic_does_not_invent_loader_versions() {
         write_profile(&root, "child", json!({"id":"child", "inheritsFrom":"base"}));
         let version = directory.version("child").unwrap();
         assert_eq!(version.is_modded().unwrap(), modded, "{main}");
-        assert!(version.mod_loaders(&BUILTIN_LOADERS).unwrap().is_empty());
+        assert!(version.mod_loaders(LoaderKind::ALL).unwrap().is_empty());
     }
     write_profile(
         &root,
@@ -235,7 +235,7 @@ fn directory_enumeration_retains_broken_profiles_and_resolves_inheritance() {
     );
     let child = directory.version("中文 child").unwrap();
     assert_eq!(
-        child.mod_loaders(&BUILTIN_LOADERS).unwrap()[0].version,
+        child.mod_loaders(LoaderKind::ALL).unwrap()[0].version,
         "0.19.3"
     );
     assert!(child.manifest().unwrap().inherits_from().is_none());
@@ -246,7 +246,7 @@ fn directory_enumeration_retains_broken_profiles_and_resolves_inheritance() {
     );
     // Existing objects retain their snapshot; a reload sees the new cycle.
     assert_eq!(
-        child.mod_loaders(&BUILTIN_LOADERS).unwrap()[0].version,
+        child.mod_loaders(LoaderKind::ALL).unwrap()[0].version,
         "0.19.3"
     );
     let reloaded = directory.version("中文 child").unwrap();
@@ -280,7 +280,7 @@ fn broken_parent_errors_are_preserved_and_reload_can_recover() {
         if path == &root.path().join("versions/parent/parent.json"))
     );
     assert!(child.is_modded().is_err());
-    assert!(child.mod_loaders(&BUILTIN_LOADERS).is_err());
+    assert!(child.mod_loaders(LoaderKind::ALL).is_err());
 
     write_profile(
         &root,

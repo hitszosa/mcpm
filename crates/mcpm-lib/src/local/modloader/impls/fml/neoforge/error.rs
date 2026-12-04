@@ -1,25 +1,12 @@
-//! Typed errors owned by this module.
+//! Typed errors owned by NeoForge mod archive identification.
 
 use std::path::PathBuf;
 
 use thiserror::Error;
 
-/// Errors reported by the NeoForge identification boundary.
+/// Errors reported by the NeoForge mod archive identification boundary.
 #[derive(Debug, Error)]
 pub enum NeoForgeError {
-    #[error("NeoForge: failed to identify server launch")]
-    ServerIdentification {
-        #[source]
-        source: anyhow::Error,
-    },
-
-    /// Recognized client library declarations are invalid.
-    #[error("NeoForge: failed to identify client loader version")]
-    ClientIdentification {
-        #[source]
-        source: crate::local::modloader::impls::ClientLibraryError,
-    },
-
     /// The archive could not be opened or decoded as ZIP.
     #[error("NeoForge: failed to open mod archive {path:?}")]
     OpenArchive {

@@ -1,4 +1,6 @@
-//! Fabric loader integration for mods, client profiles and server launches.
+//! Fabric mod archive identification and dependency matching.
+
+use anyhow::Result;
 
 use super::utils::archive;
 use crate::local::{
@@ -6,48 +8,30 @@ use crate::local::{
         ModEntry, ModInfo, ModMeta,
         dependency::{Dependency, DependencyMatch},
     },
-    modloader::{ModLoader, ModLoaderMeta},
+    modloader::{ModLoader, ModLoaderKind},
 };
-use anyhow::Result;
-use std::sync::{Arc, LazyLock};
 
-mod client;
 mod constraints;
 mod error;
-mod matching;
+pub(crate) mod matching;
 mod metadata;
-mod server;
+
 pub use error::FabricError;
-pub use server::supports_game_jar_property;
 
 #[derive(Debug, Default)]
-pub struct FabricLoader;
+pub struct FabricModLoader;
 
-static METADATA: LazyLock<ModLoaderMeta> =
-    LazyLock::new(|| ModLoaderMeta::new("fabric".into(), "Fabric".into(), Arc::new(FabricLoader)));
+impl ModLoader for FabricModLoader {
+    fn kind(&self) -> ModLoaderKind {
+        ModLoaderKind::Fabric
+    }
 
-impl ModLoader for FabricLoader {
-    fn metadata(&self) -> &ModLoaderMeta {
-        &METADATA
+    fn builtin_mod_id(&self) -> &'static str {
+        "fabricloader"
     }
 
     fn matches_dependency(&self, candidate: &ModInfo, dependency: &Dependency) -> DependencyMatch {
         matching::matches(candidate, dependency)
-    }
-
-    fn try_identify_server(
-        &self,
-        launch: &crate::local::mc::server::ServerLaunch,
-    ) -> Result<Option<crate::local::modloader::ServerLoaderIdentity>> {
-        server::identify(launch)
-            .map_err(|source| FabricError::ServerIdentification { source }.into())
-    }
-
-    fn try_identify_client(
-        &self,
-        manifest: &crate::local::mc::client::MinecraftVersionManifest,
-    ) -> Result<Option<String>> {
-        client::identify(manifest)
     }
 
     fn try_identify(&self, entry: &ModEntry) -> Result<Option<ModMeta>> {
@@ -60,7 +44,7 @@ impl ModLoader for FabricLoader {
             &mut archive,
             root,
             entry.path(),
-            self.metadata(),
+            self.kind(),
             metadata::read_archive,
         )
         .map_err(|source| FabricError::NestedIdentification {

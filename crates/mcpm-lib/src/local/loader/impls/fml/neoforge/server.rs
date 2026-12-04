@@ -1,7 +1,7 @@
 //! Loader-specific server launch recognition.
 
 use super::super::server::{self, Family};
-use crate::local::{mc::server::ServerLaunch, modloader::ServerLoaderIdentity};
+use crate::local::{loader::ServerLoaderIdentity, mc::server::ServerLaunch};
 use anyhow::Result;
 
 /// Identifies only NeoForge results from the shared ordinary FML entry points.

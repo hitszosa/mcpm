@@ -20,7 +20,7 @@ mod upgrade_prompt;
 
 #[derive(Args, Debug)]
 #[command(
-    after_help = "Modes: Console (terminal stdout), Raw (--raw or redirected stdout). Explicit --ssh selects the remote host; otherwise workspace registration selects the server. Legacy metadata cannot be used by server commands: run info --upgrade in Console mode first. Console info reports an upgrade error, then shows legacy metadata and exits unsuccessfully. Raw rejects legacy metadata without output, including with --upgrade. A Vanilla candidate requires local yes/no/Cancel confirmation; Cancel is the default. Version 4 needs no upgrade."
+    after_help = "Modes: Console (terminal stdout), Raw (--raw or redirected stdout). Explicit --ssh selects the remote host; otherwise workspace registration selects the server. Legacy metadata cannot be used by server commands: run info --upgrade in Console mode first. Console info reports an upgrade error, then shows legacy metadata and exits unsuccessfully. Raw rejects legacy metadata without output, including with --upgrade. A Vanilla candidate or unsupported legacy loader requires local Console confirmation; Cancel is the default. Version 5 needs no upgrade."
 )]
 pub(super) struct InfoArgs {
     /// Server directory on the selected host; defaults to its current directory.
@@ -59,6 +59,12 @@ pub(super) fn run(args: InfoArgs, ssh: SshArgs) -> Result<crate::commands::Comma
                         return Ok::<_, anyhow::Error>(None);
                     };
                     decision
+                } else if let Some(unsupported) = &preview.dropped_unsupported_loader {
+                    if !upgrade_prompt::confirm_drop_unsupported_loader(unsupported)? {
+                        upgrade_prompt::cancelled()?;
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    UpgradeDecision::Preserve
                 } else {
                     UpgradeDecision::Preserve
                 };

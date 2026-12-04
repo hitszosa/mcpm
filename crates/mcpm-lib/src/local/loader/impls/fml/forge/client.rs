@@ -1,8 +1,8 @@
 //! Loader-specific client version identification.
 
-use super::super::super::utils::coordinate;
+use super::super::super::coordinate;
 use super::super::client;
-use super::ForgeError;
+use super::ForgeHostError;
 use crate::local::mc::client::MinecraftVersionManifest;
 use anyhow::Result;
 
@@ -15,5 +15,5 @@ pub(super) fn identify(manifest: &MinecraftVersionManifest) -> Result<Option<Str
         &["net.minecraftforge:forge", "net.minecraftforge:fmlloader"],
     )
     .map(|version| version.map(|version| client::forge_version(&version).to_owned()))
-    .map_err(|source| ForgeError::ClientIdentification { source }.into())
+    .map_err(|source| ForgeHostError::ClientIdentification { source }.into())
 }

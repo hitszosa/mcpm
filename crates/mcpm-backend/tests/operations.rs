@@ -29,7 +29,7 @@ use tokio::task::JoinSet;
 
 fn identity(version: &str) -> MinecraftServerMetadata {
     serde_json::from_value(
-        serde_json::json!({"version":4,"minecraft_version":version,"loader":{"type":"vanilla"}}),
+        serde_json::json!({"version":5,"minecraft_version":version,"loader":{"type":"vanilla"}}),
     )
     .unwrap()
 }
@@ -270,11 +270,11 @@ async fn metadata_transport_preserves_legacy_identity_without_loading_tuning() {
     .await
     .unwrap();
     assert_eq!(info.path, root.display().to_string());
-    let mcpm_backend::operations::server::info::ServerLoaderInfo::Modded(loader) = info.loader
+    let mcpm_backend::operations::server::info::ServerLoaderInfo::Known(loader) = info.loader
     else {
         panic!("expected retained Fabric declaration");
     };
-    assert_eq!(loader.id, "fabric");
+    assert_eq!(loader.kind.as_str(), "fabric");
     assert_eq!(loader.version, "0.16.10");
     assert_eq!(info.metadata_version, 1);
     assert!(info.start.is_none());

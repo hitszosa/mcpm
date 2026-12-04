@@ -2,7 +2,7 @@
 
 use mcpm_lib::local::{
     mcmod::{ModInfo, ModMeta},
-    modloader::ModLoaderMeta,
+    modloader::ModLoaderKind,
 };
 
 /// Stable positions within collect() for one loader of one file.
@@ -15,7 +15,7 @@ pub struct RecordKey {
 #[derive(Debug)]
 pub struct ModRecord<'a> {
     pub index: String,
-    pub loader: &'a ModLoaderMeta,
+    pub loader: ModLoaderKind,
     pub info: &'a ModInfo,
     pub source: Vec<String>,
     pub nested_indices: Vec<usize>,
@@ -77,7 +77,7 @@ fn append<'a>(
         };
         records.push(ModRecord {
             index,
-            loader: &metadata.loader,
+            loader: metadata.loader,
             info,
             source: source.clone(),
             nested_indices: nested_indices.clone(),

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use mcpm_lib::local::mcmod::ModEntry;
-use mcpm_lib::local::modloader::ModLoaderMeta;
+use mcpm_lib::local::modloader::ModLoaderKind;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::source_path::PathArgs;
@@ -133,7 +133,7 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
             let prefix = if !multiple_loaders {
                 file_index.clone()
             } else {
-                format!("{file_index}-{}", metadata.loader.id().as_str())
+                format!("{file_index}-{}", metadata.loader.as_str())
             };
             mod_records::selected(metadata, metadata_index, &prefix, listed.records.as_deref())
         })
@@ -170,12 +170,12 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
         }
         for failure in &listed.scanned.failures {
             rows.push(Row::new(
-                indices.failure(number, failure.loader.id().as_str()),
+                indices.failure(number, failure.loader.as_str()),
                 file.entry.name(),
                 "",
                 filename(&[], &file.entry, options.paths),
                 vec![
-                    loader_piece(&failure.loader),
+                    loader_piece(failure.loader),
                     Piece::new(" [failed]", warning()),
                     Piece::new(
                         format!(" {}", failure.error.message),
@@ -195,10 +195,10 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
                 Paint::Role(Role::Muted),
             ));
         }
-        let mut displayed = HashSet::from([loader.id().as_str()]);
+        let mut displayed = HashSet::from([loader]);
         for record in records.iter().skip(1) {
             let loader = record.loader;
-            if displayed.insert(loader.id().as_str()) {
+            if displayed.insert(loader) {
                 loaders.push(space());
                 loaders.push(loader_piece(loader));
             }
@@ -209,7 +209,7 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
                 if index > 0 {
                     loaders.push(space());
                 }
-                loaders.push(loader_piece(&failure.loader));
+                loaders.push(loader_piece(failure.loader));
             }
             loaders.push(failure_count(listed.scanned.failures.len()));
         }
@@ -243,10 +243,10 @@ fn filename(source: &[String], entry: &ModEntry, paths: &PathArgs) -> Vec<Piece>
     pieces
 }
 
-fn loader_piece(loader: &ModLoaderMeta) -> Piece {
+fn loader_piece(loader: ModLoaderKind) -> Piece {
     let mut piece = Piece::new(
         format!("[{}]", loader.name()),
-        loader_style(loader.id().as_str()),
+        loader_style(loader.as_str()),
     );
     piece.value = Some(1..piece.text.len() - 1);
     piece

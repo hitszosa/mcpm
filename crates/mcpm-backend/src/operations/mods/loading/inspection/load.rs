@@ -1,10 +1,9 @@
 //! Ordered mod selection and inspection events, independent of transport and rendering.
 
-use mcpm_lib::local::runtime::RuntimeEnvironment;
-use std::{cell::RefCell, collections::HashMap, path::PathBuf};
+use std::{cell::RefCell, path::PathBuf};
 
 use anyhow::Result;
-use mcpm_lib::local::modloader::{LoaderId, ModLoaderMeta};
+use mcpm_lib::local::{modloader::ModLoaderKind, runtime::RuntimeEnvironment};
 
 use super::super::{
     scan::{self, ScanSession},
@@ -15,7 +14,7 @@ use super::{Event, File};
 pub fn load(
     selection: Selection,
     scope: Scope,
-    loaders: HashMap<LoaderId, ModLoaderMeta>,
+    loaders: Vec<ModLoaderKind>,
     hide_unrecognized: bool,
     environment: &RuntimeEnvironment,
     loading: impl Into<scan::Options>,
@@ -97,7 +96,7 @@ struct UnrecognizedModFile {
 mod tests {
     use std::cell::Cell;
 
-    use mcpm_lib::local::modloader::BUILTIN_LOADERS;
+    use mcpm_lib::local::modloader::ModLoaderKind;
     use serde_json::{Value, json};
 
     use super::super::{super::selection::SelectionInput, Validator};
@@ -137,7 +136,7 @@ mod tests {
             load(
                 selection(input.clone()),
                 Scope::directory(root.path().into()),
-                BUILTIN_LOADERS.clone(),
+                ModLoaderKind::ALL.to_vec(),
                 false,
                 &RuntimeEnvironment::new().with_mods_cache(None),
                 2,
@@ -156,7 +155,7 @@ mod tests {
                 let failure = load(
                     selection(input.clone()),
                     Scope::directory(root.path().into()),
-                    BUILTIN_LOADERS.clone(),
+                    ModLoaderKind::ALL.to_vec(),
                     false,
                     &RuntimeEnvironment::new().with_mods_cache(None),
                     2,
@@ -193,7 +192,7 @@ mod tests {
             let failure = load(
                 selection(input),
                 Scope::directory(root.path().into()),
-                BUILTIN_LOADERS.clone(),
+                ModLoaderKind::ALL.to_vec(),
                 false,
                 &RuntimeEnvironment::new().with_mods_cache(None),
                 2,
@@ -232,7 +231,7 @@ mod tests {
                 {"kind":"file","value":"good.jar"}
             ]})),
             Scope::directory(root.path().into()),
-            BUILTIN_LOADERS.clone(),
+            ModLoaderKind::ALL.to_vec(),
             false,
             &RuntimeEnvironment::new().with_mods_cache(None),
             2,

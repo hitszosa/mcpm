@@ -2,10 +2,11 @@
 
 use super::super::loading::ScopeInput;
 use super::view::filter::FilterInput;
+use anyhow::Result;
 use mcpm_exec::error::PortableError;
 use mcpm_lib::local::mcmod::dependency::graph::identifier::DependencyIdentifier;
 use mcpm_lib::local::mcmod::dependency::{Dependency, DependencyMatch};
-use mcpm_lib::local::modloader::LoaderId;
+use mcpm_lib::local::modloader::ModLoaderKind;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -15,8 +16,9 @@ pub struct Identifier {
     pub id: String,
 }
 impl Identifier {
-    pub(crate) fn into_runtime(self) -> DependencyIdentifier {
-        DependencyIdentifier::from_parts(LoaderId::new(self.loader), self.id)
+    pub(crate) fn try_into_runtime(self) -> Result<DependencyIdentifier> {
+        let loader: ModLoaderKind = self.loader.parse()?;
+        Ok(DependencyIdentifier::from_parts(loader, self.id))
     }
 }
 impl From<&DependencyIdentifier> for Identifier {

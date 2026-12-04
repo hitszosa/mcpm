@@ -9,12 +9,12 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::TippedError;
 use mcpm_lib::local::{
+    loader::LoaderKind,
     mc::server::{
         config::LaunchConfig,
         identify::{self, ScriptPolicy, ServerCandidate, UncertainScriptState},
         properties,
     },
-    modloader::BUILTIN_LOADERS,
 };
 use mcpm_rich::rich;
 
@@ -139,7 +139,7 @@ fn recognize_script(
     } else {
         ScriptPolicy::Strict
     };
-    let result = identify::identify_with_policy(&args.path, script, &BUILTIN_LOADERS, policy);
+    let result = identify::identify_with_policy(&args.path, script, LoaderKind::ALL, policy);
     for warning in warnings {
         emit(RecognizeEvent::Warning(warning))?;
     }
@@ -306,7 +306,7 @@ mod tests {
         Initialize {
             path: path.into(),
             metadata: serde_json::from_value(serde_json::json!({
-                "version":4,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}
+                "version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}
             }))
             .unwrap(),
             force,
@@ -494,7 +494,7 @@ mod tests {
                 let root = tempfile::tempdir().unwrap();
                 let manifest = root.path().join(".mcpm/server.json");
                 let old =
-                    br#"{"version":4,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}}"#;
+                    br#"{"version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}}"#;
                 if force {
                     fs::create_dir(root.path().join(".mcpm")).unwrap();
                     fs::write(&manifest, old).unwrap();

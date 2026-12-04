@@ -11,7 +11,7 @@ use crate::local::mcmod::{
 use super::super::utils::dependency;
 
 mod version;
-pub(super) use version::SemanticVersion;
+pub(crate) use version::SemanticVersion;
 
 pub(super) fn matches(candidate: &ModInfo, required: &Dependency) -> DependencyMatch {
     let semantic = SemanticVersion::parse(&candidate.version, false);

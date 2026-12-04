@@ -1,16 +1,16 @@
 //! Adapts library identification reports to command-local scan results and diagnostics.
 
-use mcpm_lib::local::runtime::RuntimeEnvironment;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
+use mcpm_exec::error::ErrorReport;
 use mcpm_lib::local::{
     mcmod::{self, IdentificationErrorAction, ModCacheReuse, ModEntry},
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
+    runtime::RuntimeEnvironment,
 };
 
 use super::super::sort_metadata;
 use super::{FailedIdentification, ScannedFile};
-use mcpm_exec::error::ErrorReport;
 
 /// A cached inspection includes unsuccessful inputs and complete loader error chains.
 #[derive(Debug)]
@@ -27,13 +27,13 @@ impl ScanResult {
 
 #[derive(Debug)]
 pub struct ScanError {
-    pub loader: Option<ModLoaderMeta>,
+    pub loader: Option<ModLoaderKind>,
     pub error: ErrorReport,
 }
 
 pub(super) fn read(
     path: PathBuf,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     environment: &RuntimeEnvironment,
 ) -> ScanResult {
     let started = std::time::Instant::now();
@@ -41,14 +41,17 @@ pub(super) fn read(
     let mut errors = Vec::new();
     let mut failures = Vec::new();
     let result = ModEntry::new(path.clone()).and_then(|entry| {
-        mcmod::open(entry, loaders.clone(), environment, |_, loader, _, error| {
-            tracing::debug!(path = %path.display(), loader = %loader.id(), error = %format_args!("{error:#}"), "Mod loader identification failed");
+        mcmod::open(entry, loaders, environment, |_, loader, _, error| {
+            tracing::debug!(path = %path.display(), loader = %loader, error = %format_args!("{error:#}"), "Mod loader identification failed");
             let report = ErrorReport::capture(error);
             failures.push(FailedIdentification {
-                loader: loader.clone(),
+                loader,
                 error: report.clone(),
             });
-            errors.push(ScanError { loader: Some(loader.clone()), error: report });
+            errors.push(ScanError {
+                loader: Some(loader),
+                error: report,
+            });
             IdentificationErrorAction::Skip
         })
     });
@@ -72,9 +75,8 @@ pub(super) fn read(
     };
     errors.sort_by(|a, b| {
         a.loader
-            .as_ref()
-            .map(|loader| loader.id())
-            .cmp(&b.loader.as_ref().map(|loader| loader.id()))
+            .map(ModLoaderKind::as_str)
+            .cmp(&b.loader.map(ModLoaderKind::as_str))
     });
     tracing::debug!(path = %path.display(), loaded = file.is_some(), errors = errors.len(), elapsed_ms = started.elapsed().as_millis(), "Mod identification completed");
     ScanResult {

@@ -1,23 +1,24 @@
 //! Provenance-checked Loader metadata refresh and atomic commits.
 
-use super::super::MetadataRefresh;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use anyhow::{Context, Result, ensure};
+
 use super::{
-    CACHE_FORMAT_VERSION, CacheDigest, CacheEntry, MOD_METADATA_VERSION, codec::METANAME,
-    observation,
+    CACHE_FORMAT_VERSION, CacheDigest, CacheEntry, MOD_METADATA_VERSION,
+    super::MetadataRefresh, codec::METANAME, observation,
 };
 use crate::local::{
     cache::{CacheContent, CacheDir, hash::Blake3Hash},
     codec::Codec,
     mcmod::{CachedModMeta, ModEntry, ModEntryName, ModMeta},
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
 };
-use anyhow::{Context, Result, ensure};
-use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn refresh(
     cache: &CacheDir,
     key: Blake3Hash,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     mode: MetadataRefresh,
 ) -> Result<CacheEntry> {
     if loaders.is_empty() {
@@ -25,22 +26,20 @@ pub(super) fn refresh(
     }
     let (content, digest) = prepare(cache, key)?;
     let entry = ModEntry::from_parts(content.path().to_owned(), ModEntryName::new("cache.jar")?);
-    let mut selected: Vec<_> = loaders.values().collect();
-    selected.sort_by_key(|loader| loader.id());
+    let selected: BTreeSet<ModLoaderKind> = loaders.iter().copied().collect();
     let mut metadata = HashMap::new();
     for loader in selected {
-        if mode == MetadataRefresh::MissingOrOutdated
-            && digest.loaders.contains_key(loader.id().as_str())
+        if mode == MetadataRefresh::MissingOrOutdated && digest.loaders.contains_key(loader.as_str())
         {
             continue;
         }
         let result = loader.instance().try_identify(&entry).with_context(|| {
             format!(
                 "loader {:?} failed to identify cached content {key}",
-                loader.id()
+                loader.as_str()
             )
         })?;
-        metadata.insert(loader.id().clone(), result);
+        metadata.insert(loader, result);
     }
     content.validate()?;
     write_metadata(cache, key, &digest.sha256, &metadata)
@@ -51,7 +50,7 @@ fn write_metadata(
     cache: &CacheDir,
     key: Blake3Hash,
     expected_sha256: &str,
-    metadata: &HashMap<LoaderId, Option<ModMeta>>,
+    metadata: &HashMap<ModLoaderKind, Option<ModMeta>>,
 ) -> Result<CacheEntry> {
     let (content, mut digest) = prepare(cache, key)?;
     ensure!(

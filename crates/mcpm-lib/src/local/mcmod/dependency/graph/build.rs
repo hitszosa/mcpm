@@ -1,12 +1,10 @@
 //! Builds dependency graphs from directories, retaining skipped identification failures.
 
-use std::collections::HashMap;
-
 use anyhow::{Context, Result};
 
 use crate::local::{
     mcmod::{self, IdentificationErrorAction, ModDirectory},
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
 };
 
 use super::DependencyGraph;
@@ -22,7 +20,7 @@ pub use super::diagnostic::IdentificationFailure;
 /// No external candidates are inferred from unresolved references.
 pub fn build(
     directory: &ModDirectory,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     on_error: impl FnMut(&anyhow::Error),
 ) -> Result<DependencyGraph> {
     build_with_progress(directory, loaders, on_error, |_, _| Ok(()), || Ok(()))
@@ -36,7 +34,7 @@ pub fn build(
 /// not interrupted.
 pub fn build_with_progress(
     directory: &ModDirectory,
-    loaders: &HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     mut on_error: impl FnMut(&anyhow::Error),
     mut on_progress: impl FnMut(usize, usize) -> Result<()>,
     mut checkpoint: impl FnMut() -> Result<()>,
@@ -51,13 +49,13 @@ pub fn build_with_progress(
         let path = entry.path().to_owned();
         let mut file = mcmod::open(
             entry,
-            loaders.clone(),
+            loaders,
             &crate::local::runtime::RuntimeEnvironment::new().with_mods_cache(None),
             |entry, loader, _, error| {
                 on_error(error);
                 graph.identification_failures.push(IdentificationFailure {
                     path: entry.path().to_owned(),
-                    loader: loader.id().as_str().to_owned(),
+                    loader: loader.as_str().to_owned(),
                     error: mcpm_exec::error::ErrorReport::capture(error),
                 });
                 IdentificationErrorAction::Skip
@@ -66,7 +64,7 @@ pub fn build_with_progress(
         .with_context(|| format!("failed to build dependency graph from {path:?}"))?
         .file;
         file.metadata
-            .sort_by(|left, right| left.loader.id().cmp(right.loader.id()));
+            .sort_by(|left, right| left.loader.as_str().cmp(right.loader.as_str()));
         for metadata in &file.metadata {
             graph.add_modfile(metadata);
         }

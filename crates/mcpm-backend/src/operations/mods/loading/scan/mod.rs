@@ -9,7 +9,7 @@ use std::{
 use anyhow::Result;
 use mcpm_lib::local::{
     mcmod::{ModDirectory, ModFile},
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
     runtime::RuntimeEnvironment,
 };
 
@@ -31,7 +31,7 @@ pub struct ScannedFile {
 
 #[derive(Debug)]
 pub struct FailedIdentification {
-    pub loader: ModLoaderMeta,
+    pub loader: ModLoaderKind,
     pub error: ErrorReport,
 }
 
@@ -49,7 +49,7 @@ impl From<usize> for Options {
 /// Results, including failures, live for this command only; no filesystem invalidation.
 #[derive(Debug)]
 pub struct ScanSession<'a> {
-    loaders: HashMap<LoaderId, ModLoaderMeta>,
+    loaders: Vec<ModLoaderKind>,
     cache: HashMap<PathBuf, Arc<ScanResult>>,
     parallelism: usize,
     environment: &'a RuntimeEnvironment,
@@ -57,10 +57,7 @@ pub struct ScanSession<'a> {
     observer: Option<Observer<'a>>,
 }
 impl<'a> ScanSession<'a> {
-    pub fn new(
-        loaders: HashMap<LoaderId, ModLoaderMeta>,
-        environment: &'a RuntimeEnvironment,
-    ) -> Self {
+    pub fn new(loaders: Vec<ModLoaderKind>, environment: &'a RuntimeEnvironment) -> Self {
         Self {
             loaders,
             cache: HashMap::new(),

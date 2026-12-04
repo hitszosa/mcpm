@@ -4,12 +4,12 @@ use std::{collections::HashMap, path::Path};
 
 use anyhow::{Context, Result};
 
-use super::super::utils::coordinate::{agree, coordinate};
-use super::matching::SemanticVersion;
+use super::super::coordinate::{agree, coordinate};
 use crate::local::{
     java::jar,
+    loader::ServerLoaderIdentity,
     mc::server::{ServerLaunch, properties},
-    modloader::ServerLoaderIdentity,
+    modloader::impls::fabric::matching::SemanticVersion,
 };
 
 /// Fabric Loader 0.12.0+ supports `-Dfabric.gameJarPath` / `-Dfabric.gameJarPath.server`.

@@ -2,21 +2,29 @@
 
 use mcpm_backend::operations::server::init::Candidate;
 use mcpm_exec::error::TippedError;
-use mcpm_lib::local::mc::server::config::{ImportedValue, JavaEntry, LaunchConfig, Platform};
+use mcpm_lib::local::mc::server::{
+    ServerLoader,
+    config::{ImportedValue, JavaEntry, LaunchConfig, Platform},
+};
 use mcpm_rich::{Role, rich};
 
 use crate::display::style::text;
 
 /// Identity, source, main class, entry, and application summary from the existing draft.
 pub(super) fn summary(candidate: &Candidate) -> Summary {
-    let loader = &candidate.metadata.loader;
-    let identity = match loader.declaration() {
-        Some(loader) => format!(
+    let identity = match &candidate.metadata.loader {
+        ServerLoader::Known { kind, version } => format!(
             "{} {} / Minecraft {}",
-            loader.loader_type, loader.version, candidate.metadata.minecraft_version
+            kind.as_str(),
+            version,
+            candidate.metadata.minecraft_version
         ),
-        None => format!(
+        ServerLoader::Vanilla => format!(
             "Vanilla / Minecraft {}",
+            candidate.metadata.minecraft_version
+        ),
+        ServerLoader::Unrecognized => format!(
+            "Unrecognized / Minecraft {}",
             candidate.metadata.minecraft_version
         ),
     };
@@ -113,11 +121,17 @@ pub(super) fn manual_command(
         "--minecraft-version",
         &metadata.minecraft_version,
     )?;
-    if let Some(loader) = metadata.loader.declaration() {
-        append_option(&mut command, "--loader", &loader.loader_type)?;
-        append_option(&mut command, "--loader-version", &loader.version)?;
-    } else {
-        command.push_str(" --loader vanilla");
+    match &metadata.loader {
+        ServerLoader::Known { kind, version } => {
+            append_option(&mut command, "--loader", kind.as_str())?;
+            append_option(&mut command, "--loader-version", version)?;
+        }
+        ServerLoader::Vanilla => {
+            command.push_str(" --loader vanilla");
+        }
+        ServerLoader::Unrecognized => {
+            command.push_str(" --loader unrecognized");
+        }
     }
     if let Some(draft) = &candidate.configuration {
         append_launch_options(&mut command, &draft.launch)?;

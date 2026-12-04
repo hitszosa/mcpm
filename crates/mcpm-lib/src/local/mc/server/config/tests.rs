@@ -1,7 +1,7 @@
 //! Import preservation, configuration ownership, runtime overrides and publication boundaries.
 
 use super::*;
-use crate::local::{mc::server::identify, modloader::BUILTIN_LOADERS};
+use crate::local::{loader::LoaderKind, mc::server::identify};
 
 #[test]
 fn authentication_import_uses_manifest_identity_and_preserves_foreign_operands() {
@@ -24,7 +24,7 @@ fn authentication_import_uses_manifest_identity_and_preserves_foreign_operands()
     archive.finish().unwrap();
     fs::write(root.path().join("agents/foreign.jar"), b"foreign agent").unwrap();
     fs::write(root.path().join("run.sh"), "cd agents\njava '-javaagent:renamed.jar=https://example.com/api/?a=b' -Dauthlibinjector.debug -Dauthlibinjector.noLogFile=false -Dauthlibinjector.future=x -Dauthlibinjector.httpdPort=invalid -javaagent:foreign.jar=opaque -cp '-Dauthlibinjector.profileKey=disabled' cpw.mods.bootstraplauncher.BootstrapLauncher --fml.forgeGroup net.minecraftforge --fml.mcVersion 1.21.1 --fml.forgeVersion 52.0.1\n").unwrap();
-    let candidate = identify::identify(root.path(), "run.sh", &BUILTIN_LOADERS)
+    let candidate = identify::identify(root.path(), "run.sh", LoaderKind::ALL)
         .unwrap()
         .remove(0);
     let conf = decode_conf(&candidate.configuration.template().unwrap()).unwrap();
@@ -87,7 +87,7 @@ fn authentication_overrides_can_set_fields_in_an_absent_optional_table() {
 
 fn candidate(root: &Path, options: &str) -> identify::ServerCandidate {
     fs::write(root.join("run.sh"), format!("java {options} cpw.mods.bootstraplauncher.BootstrapLauncher --fml.forgeGroup net.minecraftforge --fml.mcVersion 1.21.1 --fml.forgeVersion 52.0.1 --launchTarget forge_server nogui\n")).unwrap();
-    identify::identify(root, "run.sh", &BUILTIN_LOADERS)
+    identify::identify(root, "run.sh", LoaderKind::ALL)
         .unwrap()
         .remove(0)
 }
@@ -490,7 +490,7 @@ fn independent_exports_keep_per_command_environment_snapshots() {
     let launch = "java cpw.mods.bootstraplauncher.BootstrapLauncher --fml.forgeGroup net.minecraftforge --fml.mcVersion 1.21.1 --fml.forgeVersion 52.0.1\n";
     fs::write(root.path().join("child.sh"), launch).unwrap();
     fs::write(root.path().join("run.sh"), format!("EXPORTED='first value'\nLOCAL_ONLY=private\nexport EXPORTED LATER\nLATER=later\nsh ./child.sh\nEXPORTED='second value'\n{launch}")).unwrap();
-    let candidates = identify::identify(root.path(), "run.sh", &BUILTIN_LOADERS).unwrap();
+    let candidates = identify::identify(root.path(), "run.sh", LoaderKind::ALL).unwrap();
     assert_eq!(candidates.len(), 2);
     for (candidate, value) in candidates.iter().zip(["first value", "second value"]) {
         let environment = &candidate.configuration.launch.process.environment;

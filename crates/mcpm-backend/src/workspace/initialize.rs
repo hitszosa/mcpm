@@ -7,12 +7,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::CombinedError;
-use mcpm_lib::local::{
-    mc::server::{
-        MinecraftServer, MinecraftServerError, MinecraftServerMetadata,
-        config::{self, ConfigurationDraft, ConfigurationOverrides, OverwritePolicy, Published},
-    },
-    modloader::BUILTIN_LOADERS,
+use mcpm_lib::local::mc::server::{
+    MinecraftServer, MinecraftServerError, MinecraftServerMetadata,
+    config::{self, ConfigurationDraft, ConfigurationOverrides, OverwritePolicy, Published},
 };
 
 use super::{Writer, append_gitignore, require_current_if_registered, require_local};
@@ -58,13 +55,6 @@ pub(crate) fn initialize_local<G>(
     phase(Phase::Validating)?;
     require_local(&input.path)?;
     require_current_if_registered(&input.path)?;
-    if let Some(loader) = input.metadata.loader.declaration() {
-        ensure!(
-            BUILTIN_LOADERS.contains_key(loader.loader_type.as_str()),
-            "unsupported server loader {:?}",
-            loader.loader_type
-        );
-    }
     require_replaceable_registration(&input.path, input.force)?;
     checkpoint()?;
     phase(Phase::Writing)?;

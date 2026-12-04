@@ -222,7 +222,9 @@ async fn inventory_observation_and_verification_keep_metadata_and_content_indepe
 #[cfg(unix)]
 #[tokio::test]
 async fn host_preflight_checks_every_export_target_and_original_stash_alias() -> Result<()> {
-    use mcpm_lib::local::mc::server::{MinecraftServer, MinecraftServerMetadata};
+    use mcpm_lib::local::mc::server::{
+        MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION,
+    };
     use std::os::unix::fs::symlink;
     let session = client();
     for remote in [None, Some(&session)] {
@@ -231,7 +233,7 @@ async fn host_preflight_checks_every_export_target_and_original_stash_alias() ->
         let server = MinecraftServer::create(
             root.path().join("server"),
             MinecraftServerMetadata {
-                version: 4,
+                version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
                 loader: mcpm_lib::local::mc::server::ServerLoader::Vanilla,
             },

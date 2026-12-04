@@ -1,12 +1,12 @@
 //! Client version manifest decoding, inspection and inheritance.
 
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::local::modloader::{LoaderId, ModLoaderMeta};
+use crate::local::loader::LoaderKind;
 
 use super::MinecraftModLoader;
 
@@ -192,34 +192,32 @@ impl MinecraftVersionManifest {
         self.minecraft_arguments.as_deref()
     }
 
-    /// Runs the supplied loader implementations without referencing built-in loaders.
-    pub fn mod_loaders(
-        &self,
-        loaders: &HashMap<LoaderId, ModLoaderMeta>,
-    ) -> Result<Vec<MinecraftModLoader>> {
-        let mut loaders: Vec<_> = loaders.values().collect();
-        loaders.sort_by(|a, b| a.id().cmp(b.id()));
+    /// Runs the selected built-in host loader detectors in canonical ID order.
+    pub fn mod_loaders(&self, loaders: &[LoaderKind]) -> Result<Vec<MinecraftModLoader>> {
+        let mut selected: Vec<LoaderKind> = loaders
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        selected.sort_by_key(|loader| loader.as_str());
         let mut detected = Vec::new();
-        for loader in loaders {
+        for loader in selected {
             let mut version = loader
                 .instance()
                 .try_identify_client(self)
                 .with_context(|| {
-                    format!("failed to inspect client {:?} for {}", self.id, loader.id())
+                    format!("failed to inspect client {:?} for {}", self.id, loader)
                 })?;
             // HMCL scans libraries first, then lets visible patch declarations
-            // overwrite the entry with the same patch ID. Unknown IDs are ignored
-            // here because callers explicitly select their supported loaders.
+            // overwrite the entry with the same patch ID.
             for patch in &self.patches {
-                if !patch.is_hidden() && patch.id == loader.id().as_str() {
+                if !patch.is_hidden() && patch.id == loader.as_str() {
                     version = patch.version.clone();
                 }
             }
             if let Some(version) = version {
-                detected.push(MinecraftModLoader {
-                    loader: loader.clone(),
-                    version,
-                });
+                detected.push(MinecraftModLoader { loader, version });
             }
         }
         Ok(detected)

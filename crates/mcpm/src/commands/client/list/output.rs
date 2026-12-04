@@ -60,7 +60,7 @@ pub(super) fn write_list(
                                 format!(
                                     "{} {}",
                                     style.loader(
-                                        loader.loader.id().as_str(),
+                                        loader.loader.as_str(),
                                         &text(loader.loader.name())
                                     ),
                                     style.secondary(text(&loader.version))
@@ -119,7 +119,7 @@ pub(super) fn write_list(
                     output,
                     "{}{} {}",
                     style.muted("Loader: "),
-                    style.loader(loader.loader.id().as_str(), &text(loader.loader.name())),
+                    style.loader(loader.loader.as_str(), &text(loader.loader.name())),
                     style.secondary(text(&loader.version))
                 )?;
             }

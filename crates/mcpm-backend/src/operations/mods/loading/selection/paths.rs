@@ -2,15 +2,12 @@
 
 use mcpm_lib::local::runtime::RuntimeEnvironment;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
 };
 
 use anyhow::Result;
-use mcpm_lib::local::{
-    mcmod::ModDirectory,
-    modloader::{LoaderId, ModLoaderMeta},
-};
+use mcpm_lib::local::{mcmod::ModDirectory, modloader::ModLoaderKind};
 
 use super::super::scan::{Event, ScanSession};
 use super::{QueryKind, ResolveError, Resolver, Scope, Selection};
@@ -21,7 +18,7 @@ use super::{QueryKind, ResolveError, Resolver, Scope, Selection};
 pub fn resolve_paths(
     selection: Selection,
     scope: Scope,
-    loaders: HashMap<LoaderId, ModLoaderMeta>,
+    loaders: Vec<ModLoaderKind>,
     environment: &RuntimeEnvironment,
     parallelism: usize,
     checkpoint: impl Fn() -> Result<()>,
@@ -116,7 +113,7 @@ mod tests {
         let error = resolve_paths(
             modid_selection(),
             Scope::container(directory.path().to_owned()),
-            HashMap::new(),
+            Vec::new(),
             &RuntimeEnvironment::new().with_mods_cache(None),
             2,
             || {
@@ -143,7 +140,7 @@ mod tests {
         let error = resolve_paths(
             modid_selection(),
             Scope::container(directory.path().to_owned()),
-            HashMap::new(),
+            Vec::new(),
             &RuntimeEnvironment::new().with_mods_cache(None),
             2,
             || Ok(()),

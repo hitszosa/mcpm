@@ -1,16 +1,11 @@
 //! Minecraft client version discovery and state.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use thiserror::Error;
 
-use crate::local::modloader::{LoaderId, ModLoaderMeta};
+use crate::local::loader::LoaderKind;
 
 use super::{MinecraftDirectory, MinecraftModLoader, MinecraftVersionManifest};
 
@@ -108,10 +103,7 @@ impl MinecraftVersion {
     /// Inspects cached declarations using only the supplied loaders, in ID order.
     /// An empty result does not guarantee vanilla or that libraries are installed.
     /// Load and loader-recognition errors are returned without a partial result.
-    pub fn mod_loaders(
-        &self,
-        loaders: &HashMap<LoaderId, ModLoaderMeta>,
-    ) -> Result<Vec<MinecraftModLoader>> {
+    pub fn mod_loaders(&self, loaders: &[LoaderKind]) -> Result<Vec<MinecraftModLoader>> {
         self.manifest()?.mod_loaders(loaders)
     }
 }
@@ -158,10 +150,7 @@ impl NormalVersion {
         })
     }
 
-    pub fn mod_loaders(
-        &self,
-        loaders: &HashMap<LoaderId, ModLoaderMeta>,
-    ) -> Result<Vec<MinecraftModLoader>> {
+    pub fn mod_loaders(&self, loaders: &[LoaderKind]) -> Result<Vec<MinecraftModLoader>> {
         self.manifest.mod_loaders(loaders)
     }
 }

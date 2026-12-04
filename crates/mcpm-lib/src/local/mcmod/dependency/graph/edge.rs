@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::local::{mcmod::dependency::Dependency, modloader::ModLoaderMeta};
+use crate::local::{mcmod::dependency::Dependency, modloader::ModLoaderKind};
 
 use super::identifier::DependencyIdentifier;
 
@@ -24,7 +24,7 @@ pub struct NestedEdge {
 
 pub(super) fn declarations(
     dependencies: &[Dependency],
-    loader: &ModLoaderMeta,
+    loader: ModLoaderKind,
 ) -> Vec<(DependencyIdentifier, Arc<Dependency>)> {
     dependencies
         .iter()

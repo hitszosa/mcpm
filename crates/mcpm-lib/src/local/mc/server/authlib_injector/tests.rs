@@ -30,7 +30,7 @@ fn launch_preflights_before_downloading_and_returns_a_plan_without_a_lease() {
     MinecraftServer::create(
         root.path(),
         MinecraftServerMetadata {
-            version: 4,
+            version: crate::local::mc::server::SERVER_METADATA_VERSION,
             minecraft_version: "1.21.1".into(),
             loader: crate::local::mc::server::ServerLoader::Vanilla,
         },

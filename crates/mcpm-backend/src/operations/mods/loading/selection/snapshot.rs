@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::ErrorReport;
 use mcpm_lib::local::{
     mcmod::{CachedModMeta, ModEntry, ModEntryName, ModFile},
-    modloader::BUILTIN_LOADERS,
+    modloader::ModLoaderKind,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
@@ -48,7 +48,7 @@ impl Serialize for SelectedFile {
                 .failures
                 .iter()
                 .map(|failure| Failure {
-                    loader: failure.loader.id().as_str().to_owned(),
+                    loader: failure.loader.as_str().to_owned(),
                     error: failure.error.clone(),
                 })
                 .collect(),
@@ -70,7 +70,7 @@ impl Snapshot {
         let metadata = self
             .metadata
             .iter()
-            .map(|metadata| metadata.to_mod_meta(&BUILTIN_LOADERS))
+            .map(CachedModMeta::to_mod_meta)
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(keys) = &self.records {
             ensure!(!keys.is_empty(), "empty selected declaration list");
@@ -89,9 +89,9 @@ impl Snapshot {
             .into_iter()
             .map(|failure| {
                 Ok(FailedIdentification {
-                    loader: BUILTIN_LOADERS
-                        .get(failure.loader.as_str())
-                        .cloned()
+                    loader: failure
+                        .loader
+                        .parse::<ModLoaderKind>()
                         .with_context(|| format!("unsupported loader {:?}", failure.loader))?,
                     error: failure.error,
                 })

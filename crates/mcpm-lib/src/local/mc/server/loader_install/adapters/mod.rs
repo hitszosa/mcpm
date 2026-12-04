@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{preflight::PreflightSnapshot, runner::StagingDir};
-use crate::download::loader::LoaderFamily;
+use crate::download::loader::InstallerKind;
 
 mod fabric;
 mod fml;
@@ -71,21 +71,21 @@ pub(crate) struct InstalledArtifacts {
 
 /// Prepares the staging directory and installer CLI arguments for `family`.
 pub(crate) fn prepare(
-    family: LoaderFamily,
+    family: InstallerKind,
     loader_version: &str,
     snapshot: &PreflightSnapshot,
     staging: &StagingDir,
     force: bool,
 ) -> Result<PreparedInstall> {
     match family {
-        LoaderFamily::Forge | LoaderFamily::NeoForge => {
+        InstallerKind::Forge | InstallerKind::NeoForge => {
             let (installer_args, plan) = fml::prepare(family, snapshot, staging)?;
             Ok(PreparedInstall {
                 installer_args,
                 plan: AdapterPlan::Fml(plan),
             })
         }
-        LoaderFamily::Fabric => {
+        InstallerKind::Fabric => {
             let (installer_args, plan) =
                 fabric::prepare(loader_version, snapshot, staging, force)?;
             Ok(PreparedInstall {

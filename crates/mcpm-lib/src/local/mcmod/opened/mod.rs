@@ -1,43 +1,37 @@
-//! Common mod identification metadata supplied independently by loaders.
+//! Common mod identification metadata supplied independently by mod loaders.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::local::{
+    cache::mods::{CacheStatus, meta::CachedIdentification},
     mcmod::{ModEntry, dependency::Dependency},
-    modloader::{LoaderId, ModLoaderMeta},
+    modloader::ModLoaderKind,
+    runtime::RuntimeEnvironment,
 };
-
-use crate::local::runtime::RuntimeEnvironment;
 
 mod cache;
 pub use cache::{
     LoaderCacheMissReason, LoaderCacheUsage, ModCacheReuse, ModOpenCacheReport, ModOpenReport,
 };
 
-use crate::local::cache::mods::CacheStatus;
-use crate::local::cache::mods::meta::CachedIdentification;
-
-/// A mod file with independent metadata records from its loaders.
+/// A mod file with independent metadata records from its supplying mod loaders.
 #[derive(Debug)]
 pub struct ModFile {
     /// The file's path, filename, and enabled state.
     pub entry: ModEntry,
-    /// One metadata record per loader that recognizes this file.
+    /// One metadata record per mod loader that recognizes this file.
     /// Records remain separate even when their mod IDs match.
     pub metadata: Vec<ModMeta>,
 }
 
-/// Common identification metadata supplied by one loader for one mod file.
-///
-/// The supplying loader interprets its source format and supplies these common
-/// properties. A file can declare multiple mods through a single loader.
+/// Common identification metadata supplied by one mod loader for one mod file.
 #[derive(Debug)]
 pub struct ModMeta {
-    /// The loader that supplied this record, including its instance.
-    pub loader: ModLoaderMeta,
+    /// The mod ecosystem that supplied this record.
+    pub loader: ModLoaderKind,
     /// Only the mods declared directly in this JAR according to the supplying loader.
     pub mods: Vec<ModInfo>,
     /// JARs declared directly inside this JAR, in declaration order.
@@ -89,36 +83,19 @@ pub enum IdentificationErrorAction {
     Abort,
 }
 
-/// Identifies a mod entry using each loader in the supplied map.
+/// Identifies a mod entry using each unique mod loader in `loaders` (in canonical order).
 ///
-/// Loader iteration order is unspecified. Each successful identification adds a
-/// separate metadata record; loaders that return `None` are skipped.
-/// If no loader recognizes the entry, the returned file has empty metadata.
-/// The entry and loader map are consumed, and the file is not modified.
-/// Use a shared environment across opens to reuse cache selection and resources.
-/// On failure, `on_error` receives the entry, loader, attempt number (starting
-/// at one for each loader), and the error with loader/path context. It may retry,
-/// skip, or abort. Skipped errors are the caller's responsibility to record.
 /// Valid cached recognition and non-recognition bypass the loader; missing or
 /// unavailable results are identified normally. Cache use is read-only: opening
-/// never imports files, creates hard links, changes permissions or saves metadata.
-/// Use explicit cache operations to store files or refresh metadata.
-/// The returned file retains the input path and enabled state.
-/// An empty metadata list can mean no recognition or that all errors were skipped.
-///
-/// # Errors
-///
-/// Returns the original contextual error when `on_error` selects
-/// [`IdentificationErrorAction::Abort`], or a cache directory/lookup error.
-/// No partial file is returned in those cases.
+/// never imports files, creates hard links, changes permissions, or saves metadata.
 pub fn open<F>(
     entry: ModEntry,
-    loaders: HashMap<LoaderId, ModLoaderMeta>,
+    loaders: &[ModLoaderKind],
     environment: &RuntimeEnvironment,
     mut on_error: F,
 ) -> Result<ModOpenReport>
 where
-    F: FnMut(&ModEntry, &ModLoaderMeta, usize, &anyhow::Error) -> IdentificationErrorAction,
+    F: FnMut(&ModEntry, ModLoaderKind, usize, &anyhow::Error) -> IdentificationErrorAction,
 {
     let mut metadata = Vec::new();
     let cache = environment.mods_cache()?;
@@ -126,20 +103,25 @@ where
         .map(|cache| cache.find_metadata(entry.path()))
         .transpose()?
         .flatten();
-    tracing::debug!(path = %entry.path().display(), cache = ?cached.as_ref().map(|entry| (entry.id(), entry.status())), "Checked mod cache association");
+    tracing::debug!(
+        path = %entry.path().display(),
+        cache = ?cached.as_ref().map(|entry| (entry.id(), entry.status())),
+        "Checked mod cache association"
+    );
     let mut usage = HashMap::new();
+    let selected: BTreeSet<ModLoaderKind> = loaders.iter().copied().collect();
 
-    for loader in loaders.values() {
+    for loader in selected {
         if let Some(cached) = &cached {
             let result = if cached.status() != &CacheStatus::Available {
                 LoaderCacheUsage::Miss(LoaderCacheMissReason::Unavailable)
             } else if let Some(digest) = cached.digest() {
-                match digest.identification(loader.id().as_str()) {
+                match digest.identification(loader.as_str()) {
                     CachedIdentification::Missing => {
                         LoaderCacheUsage::Miss(LoaderCacheMissReason::Missing)
                     }
                     CachedIdentification::Unrecognized => LoaderCacheUsage::Unrecognized,
-                    CachedIdentification::Recognized(meta) => match meta.to_mod_meta(&loaders) {
+                    CachedIdentification::Recognized(meta) => match meta.to_mod_meta() {
                         Ok(meta) => {
                             metadata.push(meta);
                             LoaderCacheUsage::Recognized
@@ -150,7 +132,7 @@ where
             } else {
                 LoaderCacheUsage::Miss(LoaderCacheMissReason::Unavailable)
             };
-            usage.insert(loader.id().clone(), result);
+            usage.insert(loader, result);
             if !matches!(result, LoaderCacheUsage::Miss(_)) {
                 continue;
             }
@@ -160,7 +142,7 @@ where
             let identified = loader.instance().try_identify(&entry).with_context(|| {
                 format!(
                     "loader {:?} failed to identify mod file {:?}",
-                    loader.id(),
+                    loader.as_str(),
                     entry.path()
                 )
             });

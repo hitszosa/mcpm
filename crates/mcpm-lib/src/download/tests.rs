@@ -715,12 +715,12 @@ fn catalog_lag_falls_back_and_fixed_installer_download_never_requeries_catalog()
     let release = rt
         .block_on(loader::resolve(
             &downloader,
-            loader::LoaderFamily::Forge,
+            loader::InstallerKind::Forge,
             "1.20.4",
             Some("49.2.0"),
         ))
         .unwrap();
-    assert_eq!(release.family(), loader::LoaderFamily::Forge);
+    assert_eq!(release.family(), loader::InstallerKind::Forge);
     assert_eq!(release.loader_version(), "49.2.0");
 
     let root = tempfile::tempdir().unwrap();
@@ -834,12 +834,12 @@ fn forge_promotions_failure_and_missing_promoted_version_fall_back_to_latest() {
         let release = runtime()
             .block_on(loader::resolve(
                 &downloader,
-                loader::LoaderFamily::Forge,
+                loader::InstallerKind::Forge,
                 "1.20.4",
                 None,
             ))
             .unwrap();
-        assert_eq!(release.family(), loader::LoaderFamily::Forge);
+        assert_eq!(release.family(), loader::InstallerKind::Forge);
         assert_eq!(release.loader_version(), "49.2.0");
         assert!(release.has_checksum());
         server.join().unwrap();
@@ -936,7 +936,7 @@ fn loader_resolve_continues_without_checksum_when_all_sources_miss_sha1() {
     let release = runtime()
         .block_on(loader::resolve(
             &downloader,
-            loader::LoaderFamily::NeoForge,
+            loader::InstallerKind::NeoForge,
             "26.1",
             None,
         ))

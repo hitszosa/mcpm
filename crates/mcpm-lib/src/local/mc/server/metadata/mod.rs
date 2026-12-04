@@ -1,15 +1,17 @@
-//! Sole local registration codec: explicit V4 identities and read-only V1–V3 adaptation.
+//! Sole local registration codec: closed V5 typed loader identities and read-only V1–V4 adaptation.
 
 use std::{io::Write, path::Path};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::MinecraftServerError;
+use crate::local::loader::LoaderKind;
 
 mod v3;
+mod v4;
 
 /// Format emitted for newly persisted local server metadata.
-pub const SERVER_METADATA_VERSION: u32 = 4;
+pub const SERVER_METADATA_VERSION: u32 = 5;
 
 /// Current in-memory registration. Legacy documents normalize to this format on read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -25,19 +27,19 @@ impl<'de> Deserialize<'de> for MinecraftServerMetadata {
     }
 }
 
-/// Declared server identity, independent of installed loader implementations.
+/// Strongly typed server loader identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerLoader {
     Vanilla,
     Unrecognized,
-    Modded(ServerModLoader),
+    Known { kind: LoaderKind, version: String },
 }
 
 impl ServerLoader {
-    /// A concrete declaration may be retained even when this build cannot resolve it.
-    pub fn declaration(&self) -> Option<&ServerModLoader> {
+    /// Returns the built-in loader kind and its declared version when known.
+    pub fn known(&self) -> Option<(LoaderKind, &str)> {
         match self {
-            Self::Modded(loader) => Some(loader),
+            Self::Known { kind, version } => Some((*kind, version.as_str())),
             Self::Vanilla | Self::Unrecognized => None,
         }
     }
@@ -48,13 +50,13 @@ impl Serialize for ServerLoader {
         let (loader_type, version) = match self {
             Self::Vanilla => ("vanilla", None),
             Self::Unrecognized => ("unrecognized", None),
-            Self::Modded(loader) => {
-                if matches!(loader.loader_type.as_str(), "vanilla" | "unrecognized") {
+            Self::Known { kind, version } => {
+                if version.trim().is_empty() {
                     return Err(serde::ser::Error::custom(
-                        "reserved loader identities cannot carry a loader version",
+                        "loader version must be nonempty",
                     ));
                 }
-                (loader.loader_type.as_str(), Some(loader.version.as_str()))
+                (kind.as_str(), Some(version.as_str()))
             }
         };
         #[derive(Serialize)]
@@ -96,33 +98,26 @@ impl<'de> Deserialize<'de> for ServerLoader {
                     Self::Unrecognized
                 })
             }
-            _ => {
+            other => {
+                let kind: LoaderKind = other.parse().map_err(|_| {
+                    serde::de::Error::custom(format!("unsupported server loader type {other:?}"))
+                })?;
                 let version = document
                     .version
                     .filter(|version| !version.trim().is_empty())
                     .ok_or_else(|| serde::de::Error::custom("loader version must be nonempty"))?;
-                Ok(Self::Modded(ServerModLoader {
-                    loader_type: document.loader_type,
-                    version,
-                }))
+                Ok(Self::Known { kind, version })
             }
         }
     }
-}
-
-/// A concrete loader identity and version; no implementation is instantiated.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerModLoader {
-    #[serde(rename = "type", deserialize_with = "nonempty_string")]
-    pub loader_type: String,
-    #[serde(deserialize_with = "nonempty_string")]
-    pub version: String,
 }
 
 /// The source format remains separate from the normalized runtime model.
 pub(super) struct DecodedMetadata {
     pub(super) metadata: MinecraftServerMetadata,
     pub(super) source_version: u32,
+    /// Original unsupported loader name dropped during legacy V1–V4 normalization.
+    pub(super) dropped_unsupported_loader: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for DecodedMetadata {
@@ -135,21 +130,35 @@ impl<'de> Deserialize<'de> for DecodedMetadata {
             .ok_or_else(|| {
                 serde::de::Error::custom("server metadata version must be an unsigned integer")
             })?;
+        let mut dropped_unsupported_loader = None;
         let metadata = match source_version {
             1..=3 => {
                 let legacy: v3::MinecraftServerMetadataV3 =
                     serde_json::from_value(value).map_err(serde::de::Error::custom)?;
                 let loader = match legacy.loader {
                     None => ServerLoader::Unrecognized,
-                    Some(loader) => match loader.loader_type.as_str() {
-                        "vanilla" => ServerLoader::Vanilla,
-                        "unrecognized" => ServerLoader::Unrecognized,
-                        _ => ServerLoader::Modded(ServerModLoader {
-                            loader_type: loader.loader_type,
-                            version: loader.version,
-                        }),
-                    },
+                    Some(loader) => normalize_legacy_loader(
+                        &loader.loader_type,
+                        Some(loader.version),
+                        &mut dropped_unsupported_loader,
+                    )
+                    .map_err(serde::de::Error::custom)?,
                 };
+                MinecraftServerMetadata {
+                    version: SERVER_METADATA_VERSION,
+                    minecraft_version: legacy.minecraft_version,
+                    loader,
+                }
+            }
+            4 => {
+                let legacy: v4::MinecraftServerMetadataV4 =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                let loader = normalize_legacy_loader(
+                    &legacy.loader.loader_type,
+                    legacy.loader.version,
+                    &mut dropped_unsupported_loader,
+                )
+                .map_err(serde::de::Error::custom)?;
                 MinecraftServerMetadata {
                     version: SERVER_METADATA_VERSION,
                     minecraft_version: legacy.minecraft_version,
@@ -175,14 +184,48 @@ impl<'de> Deserialize<'de> for DecodedMetadata {
             }
             _ => {
                 return Err(serde::de::Error::custom(format!(
-                    "unsupported server metadata version {source_version}; expected 1, 2, 3 or {SERVER_METADATA_VERSION}"
+                    "unsupported server metadata version {source_version}; expected 1, 2, 3, 4 or {SERVER_METADATA_VERSION}"
                 )));
             }
         };
         Ok(Self {
             metadata,
             source_version,
+            dropped_unsupported_loader,
         })
+    }
+}
+
+fn normalize_legacy_loader(
+    loader_type: &str,
+    version: Option<String>,
+    dropped_unsupported: &mut Option<String>,
+) -> Result<ServerLoader, &'static str> {
+    match loader_type {
+        "vanilla" => {
+            if version.is_some() {
+                return Err("vanilla and unrecognized do not have a loader version");
+            }
+            Ok(ServerLoader::Vanilla)
+        }
+        "unrecognized" => {
+            if version.is_some() {
+                return Err("vanilla and unrecognized do not have a loader version");
+            }
+            Ok(ServerLoader::Unrecognized)
+        }
+        other => {
+            let version = version
+                .filter(|version| !version.trim().is_empty())
+                .ok_or("loader version must be nonempty")?;
+            match other.parse::<LoaderKind>() {
+                Ok(kind) => Ok(ServerLoader::Known { kind, version }),
+                Err(_) => {
+                    *dropped_unsupported = Some(other.to_owned());
+                    Ok(ServerLoader::Unrecognized)
+                }
+            }
+        }
     }
 }
 

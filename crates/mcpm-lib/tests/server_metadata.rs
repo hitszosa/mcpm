@@ -1,16 +1,19 @@
-//! Registration schema boundaries and explicit loader identity across legacy reads and V4 writes.
+//! Registration schema boundaries and closed V5 typed loader identity across legacy V1–V4 reads.
 
 use std::fs;
 
-use mcpm_lib::local::mc::server::{
-    MinecraftServer, MinecraftServerError, MinecraftServerMetadata, SERVER_METADATA_VERSION,
-    ServerLoader, ServerModLoader, inspect_metadata,
-    upgrade::{self, UpgradeDecision},
+use mcpm_lib::local::{
+    loader::LoaderKind,
+    mc::server::{
+        MinecraftServer, MinecraftServerError, MinecraftServerMetadata, SERVER_METADATA_VERSION,
+        ServerLoader, inspect_metadata,
+        upgrade::{self, UpgradeDecision},
+    },
 };
 use serde_json::json;
 
 #[test]
-fn legacy_versions_share_v3_shape_without_assuming_vanilla_or_rewriting() {
+fn legacy_v1_to_v3_documents_normalize_without_assuming_vanilla_or_rewriting() {
     for version in 1..=3 {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join(".mcpm")).unwrap();
@@ -46,48 +49,92 @@ fn legacy_versions_share_v3_shape_without_assuming_vanilla_or_rewriting() {
         let preview = upgrade::prepare(root.path()).unwrap();
         let updated =
             upgrade::apply(root.path(), &preview.revision, UpgradeDecision::Preserve).unwrap();
-        assert_eq!(updated.metadata_version(), 4);
+        assert_eq!(updated.metadata_version(), SERVER_METADATA_VERSION);
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
         assert_eq!(
             saved,
             json!({
-                "version":4,"minecraft_version":"1.12.2","loader":{"type":"unrecognized"}
+                "version": SERVER_METADATA_VERSION,
+                "minecraft_version": "1.12.2",
+                "loader": {"type": "unrecognized"}
             })
         );
     }
 }
 
 #[test]
-fn unsupported_loader_declaration_preserves_identity_without_creating_mods() {
-    let root = tempfile::tempdir().unwrap();
-    let metadata = MinecraftServerMetadata {
-        version: SERVER_METADATA_VERSION,
-        minecraft_version: "1.21.1".into(),
-        loader: ServerLoader::Modded(ServerModLoader {
-            loader_type: "external-loader".into(),
-            version: "2.1".into(),
-        }),
-    };
-    MinecraftServer::create(root.path(), metadata.clone()).unwrap();
-    let loaded = MinecraftServer::inspect(root.path()).unwrap();
-    assert_eq!(loaded.metadata(), &metadata);
-    assert!(loaded.resolved_loader().is_none());
-    assert!(loaded.mods().is_none());
-    assert!(!root.path().join("mods").exists());
+fn legacy_v4_known_loader_upgrades_losslessly_and_unsupported_loader_normalizes_to_unrecognized() {
+    // Known loader in V4 preserves identity and version through upgrade to V5.
+    let known_root = tempfile::tempdir().unwrap();
+    fs::create_dir(known_root.path().join(".mcpm")).unwrap();
+    fs::write(
+        known_root.path().join(".mcpm/server.json"),
+        serde_json::to_vec(&json!({
+            "version": 4,
+            "minecraft_version": "1.21.1",
+            "loader": {"type": "fabric", "version": "0.16.10"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let preview = upgrade::prepare(known_root.path()).unwrap();
+    assert_eq!(preview.from_version, 4);
+    assert_eq!(preview.to_version, SERVER_METADATA_VERSION);
+    let upgraded =
+        upgrade::apply(known_root.path(), &preview.revision, UpgradeDecision::Preserve).unwrap();
+    assert_eq!(
+        upgraded.metadata().loader,
+        ServerLoader::Known {
+            kind: LoaderKind::Fabric,
+            version: "0.16.10".into(),
+        }
+    );
+
+    // Unsupported external loader string in V4 normalizes to Unrecognized with explicit preview reason.
+    let unsupported_root = tempfile::tempdir().unwrap();
+    fs::create_dir(unsupported_root.path().join(".mcpm")).unwrap();
+    fs::write(
+        unsupported_root.path().join(".mcpm/server.json"),
+        serde_json::to_vec(&json!({
+            "version": 4,
+            "minecraft_version": "1.21.1",
+            "loader": {"type": "external-loader", "version": "2.1"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let preview = upgrade::prepare(unsupported_root.path()).unwrap();
+    assert!(
+        preview
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("external-loader")),
+        "expected upgrade preview to mention dropped unsupported loader: {preview:?}"
+    );
+    let upgraded = upgrade::apply(
+        unsupported_root.path(),
+        &preview.revision,
+        UpgradeDecision::Preserve,
+    )
+    .unwrap();
+    assert_eq!(upgraded.metadata().loader, ServerLoader::Unrecognized);
+    assert!(!unsupported_root.path().join("mods").exists());
 }
 
 #[test]
-fn malformed_or_unsupported_documents_do_not_alias_loader_states() {
+fn malformed_or_unsupported_v5_documents_are_rejected() {
     for value in [
         json!({"version":0,"minecraft_version":"1.21.1","loader":null}),
-        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}}),
+        json!({"version":6,"minecraft_version":"1.21.1","loader":{"type":"vanilla"}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":null}),
+        json!({"version":5,"minecraft_version":"1.21.1"}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"vanilla","version":"1"}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"unrecognized","version":"1"}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"forge"}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"forge","version":" "}}),
+        json!({"version":5,"minecraft_version":"1.21.1","loader":{"type":"external-loader","version":"2.1"}}),
         json!({"version":4,"minecraft_version":"1.21.1","loader":null}),
-        json!({"version":4,"minecraft_version":"1.21.1"}),
-        json!({"version":4,"minecraft_version":"1.21.1","loader":{"type":"vanilla","version":"1"}}),
-        json!({"version":4,"minecraft_version":"1.21.1","loader":{"type":"unrecognized","version":"1"}}),
-        json!({"version":4,"minecraft_version":"1.21.1","loader":{"type":"forge"}}),
-        json!({"version":4,"minecraft_version":"1.21.1","loader":{"type":"forge","version":" "}}),
         json!({"version":3,"minecraft_version":"1.21.1"}),
     ] {
         assert!(

@@ -427,7 +427,7 @@ fn resolve_target(
             let mods = server
                 .mods()
                 .with_context(|| format!("server {:?} has no mod directory", server.path()))?;
-            query.loaders = vec![loader.loader.id().as_str().to_owned()];
+            query.loaders = vec![loader.loader.instance().source_loader_id().to_owned()];
             if default_version && query.game_versions.is_empty() {
                 query
                     .game_versions
@@ -1033,8 +1033,9 @@ mod tests {
     use async_trait::async_trait;
     use mcpm_lib::{
         download::DownloadOptions,
-        local::mc::server::{
-            MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, ServerModLoader,
+        local::{
+            loader::LoaderKind,
+            mc::server::{MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader},
         },
         source::{
             FilePage, Project, ProjectInfo, ProjectRef, ResolvedProject, SearchPage, SearchQuery,
@@ -1139,10 +1140,10 @@ mod tests {
             MinecraftServerMetadata {
                 version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
-                loader: ServerLoader::Modded(ServerModLoader {
-                    loader_type: "fabric".into(),
+                loader: ServerLoader::Known {
+                    kind: LoaderKind::Fabric,
                     version: "0.16.10".into(),
-                }),
+                },
             },
         )
         .unwrap();

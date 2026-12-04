@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::super::utils::coordinate::{argument_coordinate, coordinate};
+use super::super::coordinate::{argument_coordinate, coordinate};
 use crate::local::{
+    loader::ServerLoaderIdentity,
     mc::server::{ServerLaunch, launch},
-    modloader::ServerLoaderIdentity,
 };
 use anyhow::{Context, Result, ensure};
 
