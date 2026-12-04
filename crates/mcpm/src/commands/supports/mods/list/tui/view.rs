@@ -4,7 +4,7 @@ use super::super::{
     columns::Column,
     rows::{Paint, Piece, Row},
 };
-use super::{Browser, DETAIL_FIELDS, DetailField, Focus, Summary, filter, identify};
+use super::{Browser, DetailField, Focus, Summary, filter, identify};
 use crate::theme::widgets::{self, style};
 use mcpm_rich::Role;
 use ratatui::{
@@ -316,11 +316,12 @@ fn draw_table(frame: &mut Frame, area: Rect, browser: &mut Browser, columns: &[C
                 );
                 let first = Line::from(spans);
                 if column == Column::Index && node.outer {
-                    let badges = identify::Platform::ALL
-                        .into_iter()
+                    let badges = browser
+                        .sources
+                        .iter()
                         .enumerate()
-                        .flat_map(|(position, platform)| {
-                            let state = &browser.identification[node.file][platform.index()];
+                        .flat_map(|(position, source)| {
+                            let state = &browser.identification[node.file][position];
                             let text = match state {
                                 identify::State::Matched { .. } => "✓".to_owned(),
                                 identify::State::Loading => spinner.clone(),
@@ -328,7 +329,7 @@ fn draw_table(frame: &mut Frame, area: Rect, browser: &mut Browser, columns: &[C
                             };
                             [
                                 Span::raw(if position == 0 { "" } else { " " }),
-                                Span::styled(text, widgets::source(platform.id())),
+                                Span::styled(text, widgets::source(&source.id)),
                             ]
                         })
                         .collect();
@@ -453,14 +454,13 @@ fn draw_details(frame: &mut Frame, area: Rect, browser: &mut Browser, summary: &
         return;
     };
     let query = &browser.parsed;
-    let items = DETAIL_FIELDS
-        .iter()
-        .enumerate()
-        .map(|(index, &field)| {
-            if let DetailField::Source(platform) = field {
+    let items = (0..browser.detail_field_count())
+        .map(|index| {
+            let field = browser.detail_field(index);
+            if let DetailField::Source(source_index) = field {
                 return source_item(
-                    platform,
-                    &browser.identification[node.file][platform.index()],
+                    &browser.sources[source_index],
+                    &browser.identification[node.file][source_index],
                     node.outer,
                     &browser.spinner(),
                     inner.width as usize,
@@ -471,7 +471,7 @@ fn draw_details(frame: &mut Frame, area: Rect, browser: &mut Browser, summary: &
                 unreachable!()
             };
             let mut spans = vec![Span::styled(
-                format!("{}: ", field.label()),
+                format!("{}: ", browser.detail_field_label(field)),
                 style(Role::Muted),
             )];
             let label_width = spans.iter().map(Span::width).sum::<usize>();
@@ -496,7 +496,7 @@ fn draw_details(frame: &mut Frame, area: Rect, browser: &mut Browser, summary: &
 }
 
 fn source_item(
-    platform: identify::Platform,
+    source: &identify::ConfiguredSource,
     state: &identify::State,
     outer: bool,
     spinner: &str,
@@ -546,15 +546,12 @@ fn source_item(
         }
     };
     let status_style = if actionable {
-        widgets::source(platform.id())
+        widgets::source(&source.id)
     } else {
         style(role)
     };
     let mut heading = vec![
-        Span::styled(
-            format!("{}: ", platform.name()),
-            widgets::source(platform.id()),
-        ),
+        Span::styled(format!("{}: ", source.name), widgets::source(&source.id)),
         Span::styled(status, status_style),
     ];
     if outer && let identify::State::Matched { file: found, .. } = state {

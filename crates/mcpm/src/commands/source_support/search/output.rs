@@ -7,15 +7,73 @@ use unicode_width::UnicodeWidthStr;
 
 use super::columns::Column;
 use crate::{
-    display::style::{OutputStyle, text},
+    display::style::{OutputStyle, text, tsv},
     terminal,
 };
+
+pub(super) fn write_headers(
+    output: &mut impl Write,
+    columns: &[Column],
+    enabled: bool,
+) -> io::Result<()> {
+    if enabled && !terminal::stdout_is_tty() {
+        writeln!(
+            output,
+            "{}",
+            columns
+                .iter()
+                .map(|column| column.name())
+                .collect::<Vec<_>>()
+                .join("\t")
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_source_heading(
+    output: &mut impl Write,
+    source_id: &str,
+    display_name: &str,
+    page: &SearchPage,
+    first: bool,
+) -> io::Result<()> {
+    if !terminal::stdout_is_tty() {
+        return Ok(());
+    }
+    let style = OutputStyle::new();
+    if !first {
+        writeln!(output)?;
+    }
+    let range = if page.projects.is_empty() {
+        "0".into()
+    } else {
+        format!(
+            "{}–{}",
+            page.offset + 1,
+            page.offset + page.projects.len() as u64
+        )
+    };
+    let total = page
+        .total
+        .map_or_else(|| "?".into(), |total| total.to_string());
+    writeln!(
+        output,
+        "{} {}",
+        style.source(source_id, &text(display_name)),
+        style.muted(format!("· {range} / {total}"))
+    )?;
+    if page.projects.is_empty() {
+        writeln!(output, "{}", style.muted("No matching projects."))?;
+    }
+    Ok(())
+}
 
 pub(super) fn write_page(
     output: &mut impl Write,
     page: &SearchPage,
     columns: &[Column],
 ) -> io::Result<()> {
+    let formatted = terminal::stdout_is_tty();
     let rows: Vec<Vec<String>> = page
         .projects
         .iter()
@@ -24,7 +82,7 @@ pub(super) fn write_page(
             columns
                 .iter()
                 .map(|column| {
-                    text(&match column {
+                    let raw = match column {
                         Column::Index => (page.offset + index as u64 + 1).to_string(),
                         Column::Source => project.reference.source.0.clone(),
                         Column::Name => project.name.clone(),
@@ -36,15 +94,19 @@ pub(super) fn write_page(
                             .as_ref()
                             .map(ToString::to_string)
                             .unwrap_or_default(),
-                    })
+                    };
+                    if formatted { text(&raw) } else { tsv(&raw) }
                 })
                 .collect()
         })
         .collect();
-    if !terminal::stdout_is_tty() {
+    if !formatted {
         for row in rows {
             writeln!(output, "{}", row.join("\t"))?;
         }
+        return Ok(());
+    }
+    if rows.is_empty() {
         return Ok(());
     }
     let style = OutputStyle::new();
@@ -64,7 +126,7 @@ pub(super) fn write_page(
         for row in &rows {
             for (column, value) in columns.iter().zip(row) {
                 for line in textwrap::wrap(value, available.max(1)) {
-                    writeln!(output, "{}", paint(&style, *column, &line))?;
+                    writeln!(output, "{}", paint(&style, *column, value, &line))?;
                 }
             }
             writeln!(output)?;
@@ -90,7 +152,7 @@ pub(super) fn write_page(
         for line in 0..lines {
             for (index, column) in columns.iter().enumerate() {
                 let value = cells[index].get(line).map(|s| s.as_ref()).unwrap_or("");
-                write!(output, "{}", paint(&style, *column, value))?;
+                write!(output, "{}", paint(&style, *column, &row[index], value))?;
                 if index + 1 < columns.len() {
                     write!(
                         output,
@@ -105,10 +167,11 @@ pub(super) fn write_page(
     Ok(())
 }
 
-fn paint(style: &OutputStyle, column: Column, value: &str) -> String {
+fn paint(style: &OutputStyle, column: Column, full_value: &str, fragment: &str) -> String {
     match column {
-        Column::Name => style.primary(value),
-        Column::Summary => style.muted(value),
-        _ => style.muted(value),
+        Column::Name => style.primary(fragment),
+        Column::Source => style.source(full_value, fragment),
+        Column::Summary => style.muted(fragment),
+        _ => style.muted(fragment),
     }
 }

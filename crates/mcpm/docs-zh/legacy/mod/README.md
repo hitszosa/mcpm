@@ -17,8 +17,10 @@ mcpm-tools mods [OPTIONS] <COMMAND>
 | [`digest`](../server/mods.md#摘要) | 计算文件大小、SHA-1 和可选 Murmur2；也提供服务器范围入口。 |
 | [`deps`](deps.md) | 显示直接依赖声明及其来源归档。 |
 | [`dep-graph`](dep-graph.md) | 构建目录依赖图、校验快照，或查看单个 Mod 的依赖树。 |
-| [`source search`](source-search.md) | 使用统一表达式搜索 CurseForge / Modrinth 项目。 |
-| [`source identify`](source-identify.md) | 按文件内容识别来源，支持有序并发和 SSH。 |
+| [`source search`](../../mods/source.md#mcpm-tools-mods-source-search) | 使用统一表达式在 CurseForge / Modrinth 搜索项目。 |
+| [`source files`](../../mods/source.md#mcpm-tools-mods-source-files) | 浏览远程项目发布文件，支持多来源解析与依赖列。 |
+| [`source download`](../../mods/source.md#mcpm-tools-mods-source-download) | 从已配置远程来源下载并校验 Mod 归档。 |
+| [`source identify`](../../mods/source.md#mcpm-tools-mods-source-identify) | 按文件内容识别来源，支持有序并发与 SSH。 |
 
 ## SSH 连接
 

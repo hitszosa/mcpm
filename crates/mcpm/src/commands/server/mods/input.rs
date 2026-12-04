@@ -12,7 +12,7 @@ use mcpm_backend::operations::mods::loading::selection::Selection;
 #[derive(Args, Debug)]
 pub(super) struct FileArgs {
     /// Registered server directory; defaults to the current directory.
-    #[arg(long = "server", value_name = "PATH", default_value = ".")]
+    #[arg(short = 's', long = "server", value_name = "PATH", default_value = ".")]
     path: PathBuf,
     #[command(flatten)]
     items: ItemArgs,

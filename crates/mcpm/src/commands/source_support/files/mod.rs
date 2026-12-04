@@ -1,15 +1,15 @@
-//! Batch remote file listing from project IDs, slugs, and line-based stdin.
+//! Batch remote file listing from `[<source>:]<project>` targets and line-based stdin.
 
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, Write};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use mcpm_backend::operations::mods::source::{
-    Configuration, files::Project, server::Context as ServerContext,
+    Configuration, Description, ProjectTarget, files::Project, server::Context as ServerContext,
 };
 use mcpm_lib::source::{FilePage, FileQuery, ProjectFile};
 
-use super::Channel;
+use super::{Channel, SourcesArgs};
 
 mod columns;
 mod output;
@@ -18,24 +18,23 @@ pub(in crate::commands) use tui::open_selected;
 
 #[derive(Args)]
 #[command(
-    after_help = format!("Modes: TUI (default in terminals), Console (--no-ui), Raw (--raw or redirected stdout); Remote supported through --ssh.\n\nSource requests, selected files and pagination use the selected execution host.\n\nExamples:\n  {tools} mods source files --source modrinth create ZzjhlDgM\n  {tools} mods source files --source curseforge 688231 create\n  {tools} mods source files --source 'curseforge@KEY' create-steam-n-rails\n  printf '%s\\n' create create-steam-n-rails | {tools} mods source files --source modrinth\n  {tools} mods source files --source modrinth create -N\n  {tools} mods source files --source modrinth sodium --selected yaoBL9D9\n  {tools} mods source files --source curseforge 688231 --columns id,filename,size\n  {tools} --raw mods source files --source curseforge 688231", tools = crate::program::roots().tools)
+    after_help = format!("Modes: TUI (default in terminals), Console (--no-ui), Raw (--raw or redirected stdout); Remote supported through --ssh.\n\nEach target accepts [<source>:]<project>, where <project> is a platform Project ID or exact slug. Without <source>:, configured sources are tried in order until one resolves the project; explicit <source>: locks that source.\nSource requests, selected files and pagination use the selected execution host.\n\nExamples:\n  {tools} mods source files sodium\n  {tools} mods source files 688231\n  {tools} mods source files modrinth:sodium curseforge:238222 -N\n  {tools} mods source files --source 'curseforge@KEY' create-steam-n-rails\n  printf '%s\\n' create create-steam-n-rails | {tools} mods source files\n  {tools} mods source files sodium --selected yaoBL9D9\n  {tools} mods source files 688231 -l fabric -g 1.21.1 --columns id,filename,dependencies\n  {tools} --raw mods source files -H 688231", tools = crate::program::roots().tools)
 )]
 pub(in crate::commands) struct FilesArgs {
-    /// modrinth, curseforge (Curse.tools), or curseforge@KEY (official API).
-    #[arg(long, value_name = "SOURCE")]
-    source: Configuration,
-    /// Project IDs or exact slugs. Redirected stdin is appended, one per line.
+    #[command(flatten)]
+    sources: SourcesArgs,
+    /// Project targets as [<source>:]<project>. Redirected stdin appends one per line.
     /// Multiple projects automatically use --no-ui list output.
-    #[arg(value_name = "PROJECT", num_args = 0..)]
-    projects: Vec<String>,
+    #[arg(value_name = "[SOURCE:]PROJECT", num_args = 0..)]
+    projects: Vec<ProjectTarget>,
     /// Pin this file above the list, regardless of filters or page (one project only).
     #[arg(long, value_name = "FILE_ID")]
     selected: Option<String>,
     /// Filter files by Minecraft version.
-    #[arg(long)]
+    #[arg(short = 'g', long)]
     game_version: Option<String>,
     /// Match any loader, e.g. forge,fabric; repeat or separate with commas.
-    #[arg(long, visible_alias = "loaders", value_delimiter = ',')]
+    #[arg(short = 'l', long, visible_alias = "loaders", value_delimiter = ',')]
     loader: Vec<String>,
     /// Filter by release channel before pagination.
     #[arg(long, value_enum)]
@@ -49,6 +48,9 @@ pub(in crate::commands) struct FilesArgs {
     /// Disable interactive browsing and print numbered file summaries.
     #[arg(short = 'N', long)]
     no_ui: bool,
+    /// Include one header row in Raw TSV output; ignored by Console and TUI.
+    #[arg(short = 'H', long)]
+    headers: bool,
     #[command(flatten)]
     columns: columns::ColumnArgs,
 }
@@ -56,77 +58,126 @@ pub(in crate::commands) struct FilesArgs {
 impl std::fmt::Debug for FilesArgs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FilesArgs")
-            .field("source", &self.source.label())
+            .field("sources", &self.sources)
             .finish_non_exhaustive()
     }
 }
 
-pub(in crate::commands) fn run(args: FilesArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
-    let runtime = crate::commands::execution::Runtime::new()?;
-    let (executor, _, _) = runtime.block_on(ssh.create_executor(None))?;
-    run_at(args, &executor, None)
+struct PreparedFiles {
+    sources: Vec<(Configuration, Description)>,
+    projects: Vec<ProjectTarget>,
+    selected: Option<String>,
+    query: FileQuery,
+    no_ui: bool,
+    headers: bool,
+    columns: columns::ColumnArgs,
 }
 
-pub(in crate::commands) fn run_at(
-    mut args: FilesArgs,
+impl FilesArgs {
+    /// Validates targets, stdin lines, and selected sources locally before opening any Executor.
+    fn prepare(mut self) -> Result<PreparedFiles> {
+        for line in crate::commands::stdin::lines()? {
+            let value = line.trim();
+            let target: ProjectTarget = value
+                .parse()
+                .with_context(|| format!("invalid project target from stdin {value:?}"))?;
+            self.projects.push(target);
+        }
+        ensure!(
+            !self.projects.is_empty(),
+            "provide project IDs or slugs as arguments or one per stdin line"
+        );
+        ensure!(
+            self.selected.is_none() || self.projects.len() == 1,
+            "--selected requires exactly one project"
+        );
+        let described = self.sources.selected_described()?;
+        for target in &self.projects {
+            target.validate()?;
+            SourcesArgs::ensure_selected_source(&described, target.source.as_deref(), &target.raw)?;
+        }
+        let sources_config = &crate::config::get().sources;
+        let limit = self.limit.unwrap_or(sources_config.query.page_limit);
+        let query = FileQuery {
+            version: None,
+            game_versions: self.game_version.into_iter().collect(),
+            loaders: self
+                .loader
+                .into_iter()
+                .map(|loader| loader.to_ascii_lowercase())
+                .collect(),
+            release_type: self.release_type.map(Into::into),
+            offset: self.offset,
+            limit,
+        };
+        Ok(PreparedFiles {
+            sources: described,
+            projects: self.projects,
+            selected: self.selected,
+            query,
+            no_ui: self.no_ui,
+            headers: self.headers,
+            columns: self.columns,
+        })
+    }
+}
+
+pub(in crate::commands) fn run(args: FilesArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+    let prepared = args.prepare()?;
+    let runtime = crate::commands::execution::Runtime::new()?;
+    let (executor, _, _) = runtime.block_on(ssh.create_executor(None))?;
+    run_prepared(prepared, &executor, None)
+}
+
+pub(in crate::commands) fn run_server(
+    args: FilesArgs,
+    server_path: std::path::PathBuf,
+    make_context: impl FnOnce(std::path::PathBuf) -> ServerContext,
+    ssh: crate::ssh::SshArgs,
+) -> Result<()> {
+    let prepared = args.prepare()?;
+    let runtime = crate::commands::execution::Runtime::new()?;
+    let (executor, path, _) = runtime.block_on(ssh.create_executor(Some(server_path)))?;
+    let context = make_context(path.expect("server source path"));
+    run_prepared(prepared, &executor, Some(context))
+}
+
+fn run_prepared(
+    prepared: PreparedFiles,
     executor: &mcpm_exec::service::Executor,
     server: Option<ServerContext>,
 ) -> Result<()> {
-    let stdin = io::stdin();
-    if !stdin.is_terminal() {
-        for line in stdin.lock().lines() {
-            let line = line.context("failed to read project identifier from stdin")?;
-            let value = line.trim();
-            if !value.is_empty() {
-                args.projects.push(value.to_owned());
-            }
-        }
-    }
-    ensure!(
-        !args.projects.is_empty(),
-        "provide project IDs or slugs as arguments or one per stdin line"
-    );
-    ensure!(
-        args.selected.is_none() || args.projects.len() == 1,
-        "--selected requires exactly one project"
-    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    let sources_config = &crate::config::get().sources;
-    let limit = args.limit.unwrap_or(sources_config.query.page_limit);
-    let source = args
-        .source
-        .with_default_curseforge_key(sources_config.curseforge_api_key());
     let mut failed = 0;
-    let interactive = !args.no_ui
-        && !args.columns.is_explicit()
-        && args.projects.len() == 1
+    let interactive = !prepared.no_ui
+        && !prepared.columns.is_explicit()
+        && prepared.projects.len() == 1
         && crate::terminal::stdout_is_tty()
         && crate::terminal::stderr_is_tty();
+    let configs: Vec<Configuration> = prepared
+        .sources
+        .iter()
+        .map(|(configuration, _)| configuration.clone())
+        .collect();
     let mut projects = Vec::new();
+    let mut winning_source = None;
     let mut selected_file = None;
     let mut output = io::stdout().lock();
-    let query = FileQuery {
-        version: None,
-        game_versions: args.game_version.into_iter().collect(),
-        loaders: args.loader,
-        release_type: args.release_type.map(Into::into),
-        offset: args.offset,
-        limit,
-    };
-    for value in args.projects {
+    let mut wrote_headers = false;
+    for target in prepared.projects {
         let progress = super::progress::Progress::new(format!(
             "Resolving project {}...",
-            crate::display::style::text(&value)
+            crate::display::style::text(&target.raw)
         ));
         let result = runtime.block_on(super::config::files(
-            &executor,
-            &source,
-            Project::Identifier(value.clone()),
-            &query,
-            args.selected.clone(),
+            executor,
+            &configs,
+            Project::Target(target.clone()),
+            &prepared.query,
+            prepared.selected.clone(),
             server.as_ref(),
         ));
         drop(progress);
@@ -134,21 +185,34 @@ pub(in crate::commands) fn run_at(
             Ok(result) => {
                 let (reference, page, selected) = (result.project, result.page, result.selected);
                 if interactive {
-                    projects.push((value, reference, page));
+                    winning_source = prepared
+                        .sources
+                        .iter()
+                        .find(|(_, desc)| desc.id == reference.source)
+                        .map(|(configuration, _)| configuration.clone());
+                    projects.push((target.raw, reference, page));
                     selected_file = selected;
                 } else {
+                    if !wrote_headers {
+                        output::write_headers(
+                            &mut output,
+                            &prepared.columns.selected(),
+                            prepared.headers,
+                        )?;
+                        wrote_headers = true;
+                    }
                     output::write_files(
                         &mut output,
                         &reference,
                         &page,
                         selected.as_ref(),
-                        &args.columns,
+                        &prepared.columns,
                     )?;
                 }
             }
             Err(error) => {
                 crate::diagnostics::error(
-                    &error.context(format!("failed to list files for project {value:?}")),
+                    &error.context(format!("failed to list files for project {:?}", target.raw)),
                 );
                 failed += 1;
             }
@@ -157,11 +221,13 @@ pub(in crate::commands) fn run_at(
     output.flush()?;
     drop(output);
     if interactive && !projects.is_empty() {
+        let source = winning_source
+            .context("resolved project source did not match any selected source configuration")?;
         tui::run(
             executor,
             &source,
             &runtime,
-            query,
+            prepared.query,
             projects,
             selected_file,
             server.as_ref(),

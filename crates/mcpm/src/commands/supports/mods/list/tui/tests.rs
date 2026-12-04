@@ -14,6 +14,17 @@ use mcpm_lib::local::{
 use ratatui::{Terminal, backend::TestBackend};
 use std::{path::Path, sync::Arc};
 
+fn default_sources() -> Vec<identify::ConfiguredSource> {
+    ["modrinth", "curseforge"]
+        .into_iter()
+        .map(|id| {
+            let config = Configuration::from(id);
+            let desc = config.describe().unwrap();
+            identify::ConfiguredSource::from_described(config, desc)
+        })
+        .collect()
+}
+
 fn fixture(expanded: bool) -> Browser {
     #[derive(Parser, Debug)]
     struct Paths {
@@ -47,6 +58,7 @@ fn fixture(expanded: bool) -> Browser {
             },
         ),
         Filter::default(),
+        default_sources(),
     )
 }
 fn summary() -> Summary<'static> {
@@ -377,7 +389,10 @@ fn two_line_items_map_both_rendered_rows_to_the_same_selection() {
         let second_lines: Vec<u16> = (area.y..area.bottom())
             .filter(|&y| row_text(y).contains(&file_prefix))
             .collect();
-        assert!(second_lines.len() >= 2, "expected at least two rendered items");
+        assert!(
+            second_lines.len() >= 2,
+            "expected at least two rendered items"
+        );
         let second_line_0 = second_lines[0];
         let second_line_1 = second_lines[1];
         assert_eq!(second_line_1, second_line_0 + 2);
@@ -444,23 +459,20 @@ fn identification_counts_unique_files_and_preserves_partial_cache_facts() {
         hashes: vec![],
         role: MatchedFileRole::Primary,
     };
-    let source = |platform: identify::Platform, resolution| SourceResult {
-        source: SourceId(platform.id().into()),
-        cache_id: Some(SourceId(platform.id().into())),
+    let source = |id: &str, resolution| SourceResult {
+        source: SourceId(id.into()),
+        cache_id: Some(SourceId(id.into())),
         resolution,
     };
     let failure = || SourceResolution::Failed(Arc::new(anyhow::anyhow!("unavailable").into()));
     let partial = Arc::new(QueryResult {
         sources: vec![
-            source(
-                identify::Platform::Modrinth,
-                SourceResolution::Cached(matched("modrinth")),
-            ),
-            source(identify::Platform::CurseForge, failure()),
+            source("modrinth", SourceResolution::Cached(matched("modrinth"))),
+            source("curseforge", failure()),
         ],
     });
     let mut browser = fixture(true);
-    browser.identification = vec![[identify::State::Queued, identify::State::Queued]; 3];
+    browser.identification = vec![vec![identify::State::Queued; 2]; 3];
     browser.identification_owners = vec![0, 1, 2];
     browser.identification_total = 3;
     browser.apply_identification(identify::Update::Item {
@@ -504,10 +516,10 @@ fn identification_counts_unique_files_and_preserves_partial_cache_facts() {
         result: Ok(Arc::new(QueryResult {
             sources: vec![
                 source(
-                    identify::Platform::Modrinth,
+                    "modrinth",
                     SourceResolution::Queried(Some(matched("modrinth"))),
                 ),
-                source(identify::Platform::CurseForge, failure()),
+                source("curseforge", failure()),
             ],
         })),
     });
@@ -561,4 +573,103 @@ fn preparation_and_stopped_lifecycle_do_not_become_query_failures() {
     assert_eq!(summary.total, 0);
     assert!(!summary.has_failures());
     assert_eq!(browser.identification_progress(), None);
+}
+
+#[test]
+fn dynamic_sources_control_detail_fields_and_preserve_selected_source_index() {
+    use mcpm_backend::operations::mods::identification::{SourceResolution, SourceResult};
+    use mcpm_lib::source::{
+        FileId, FileMatch, FileRef, MatchedFileRole, ProjectId, ProjectRef, SourceId,
+    };
+
+    let build_sources = |specs: &[&str]| -> Vec<identify::ConfiguredSource> {
+        specs
+            .iter()
+            .map(|spec| {
+                let config = Configuration::from(*spec);
+                let desc = config.describe().unwrap();
+                identify::ConfiguredSource::from_described(config, desc)
+            })
+            .collect()
+    };
+
+    let single = Browser::new(
+        fixture(false).nodes,
+        Filter::default(),
+        build_sources(&["modrinth"]),
+    );
+    assert_eq!(single.detail_field_count(), BASE_DETAIL_COLUMNS.len() + 1);
+    assert!(matches!(
+        single.detail_field(BASE_DETAIL_COLUMNS.len()),
+        DetailField::Source(0)
+    ));
+    assert_eq!(single.detail_field_at(4), Some(4));
+    assert_eq!(single.detail_field_at(5), Some(4));
+    assert_eq!(single.detail_field_at(6), None);
+
+    let mut reversed = Browser::new(
+        fixture(false).nodes,
+        Filter::default(),
+        build_sources(&["curseforge@CUSTOM-KEY", "modrinth"]),
+    );
+    assert_eq!(reversed.detail_field_count(), BASE_DETAIL_COLUMNS.len() + 2);
+    assert_eq!(reversed.detail_field_at(4), Some(4));
+    assert_eq!(reversed.detail_field_at(6), Some(5));
+    let cf_match = FileMatch {
+        reference: FileRef {
+            project: ProjectRef {
+                source: SourceId("curseforge".into()),
+                id: ProjectId("394468".into()),
+            },
+            id: FileId("cf-file-9".into()),
+        },
+        filename: "sodium-cf.jar".into(),
+        size: 1,
+        hashes: vec![],
+        role: MatchedFileRole::Primary,
+    };
+    let mr_match = FileMatch {
+        reference: FileRef {
+            project: ProjectRef {
+                source: SourceId("modrinth".into()),
+                id: ProjectId("AANobbMI".into()),
+            },
+            id: FileId("mr-file-7".into()),
+        },
+        filename: "sodium-mr.jar".into(),
+        size: 1,
+        hashes: vec![],
+        role: MatchedFileRole::Primary,
+    };
+    reversed.apply_identification(identify::Update::Item {
+        files: vec![0],
+        result: Ok(Arc::new(QueryResult {
+            sources: vec![
+                SourceResult {
+                    source: SourceId("curseforge".into()),
+                    cache_id: Some(SourceId("curseforge".into())),
+                    resolution: SourceResolution::Queried(Some(cf_match)),
+                },
+                SourceResult {
+                    source: SourceId("modrinth".into()),
+                    cache_id: Some(SourceId("modrinth".into())),
+                    resolution: SourceResolution::Queried(Some(mr_match)),
+                },
+            ],
+        })),
+    });
+
+    reversed.field = BASE_DETAIL_COLUMNS.len();
+    assert!(reversed.selected_source_file().is_none());
+    reversed.focus = Focus::Details;
+    let (idx0, ref0) = reversed.selected_source_file().unwrap();
+    assert_eq!(idx0, 0);
+    assert_eq!(reversed.sources[idx0].id, "curseforge");
+    assert_eq!(ref0.id.0, "cf-file-9");
+
+    reversed.field = BASE_DETAIL_COLUMNS.len() + 1;
+    let (idx1, ref1) = reversed.selected_source_file().unwrap();
+    assert_eq!(idx1, 1);
+    assert_eq!(reversed.sources[idx1].id, "modrinth");
+    assert_eq!(ref1.id.0, "mr-file-7");
 }

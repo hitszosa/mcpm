@@ -71,6 +71,12 @@ impl Theme {
             .map_or_else(|| self.console(Role::Secondary), Color::console)
     }
 
+    pub(crate) fn source(&self, id: &str) -> Style {
+        self.config
+            .source_color(false, id)
+            .map_or_else(|| self.console(Role::Secondary), Color::console)
+    }
+
     pub(crate) fn tui_loader(&self, id: &str, enabled: bool) -> ContentStyle {
         let mut style = self.tui(Role::Secondary, enabled);
         if enabled && let Some(color) = self.config.loader_color(true, id) {

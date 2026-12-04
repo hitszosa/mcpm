@@ -18,6 +18,7 @@ mcpm 用于管理 Minecraft 服务端、客户端、Mod 与缓存。
 | 文档 | 内容 |
 | --- | --- |
 | [Server 命令族](server/README.md) | 服务端创建、登记、配置修改、日常运维、自动化控制与 Stash。 |
+| [远程 Mod 来源](mods/source.md) | Modrinth / CurseForge 多来源项目搜索、文件浏览、下载与内容识别。 |
 | [Legacy 命令参考](legacy/README.md) | 尚未迁入新文档体系的 `client`、`mods`、`cache`、`customize` 等参考文档。 |
 | [递归命令帮助：`debug all-help`](debug/all-help.md) | 导出当前可执行文件的完整命令树帮助。 |
 | [mcpmd](../../mcpmd/docs-zh/README.md) | 远端服务（`serve`）与本机 SSH 复用连接（`link`）。 |

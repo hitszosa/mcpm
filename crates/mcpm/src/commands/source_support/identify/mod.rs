@@ -9,13 +9,11 @@ use std::{
 
 use anyhow::{Result, ensure};
 use clap::Args;
-use mcpm_backend::operations::mods::source::{
-    Configuration,
-    identify::{Event, Identify, Input, Target},
-};
+use mcpm_backend::operations::mods::source::identify::{Event, Identify, Input, Target};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use super::SourcesArgs;
 use crate::commands::execution::Runtime;
 
 mod columns;
@@ -25,7 +23,7 @@ pub(in crate::commands) use model::Location;
 
 #[derive(Args, Debug)]
 #[command(
-    after_help = format!("Modes: Console (field groups) and Raw (TSV; --raw or redirected stdout); Remote supported through --ssh.\n\nPaths are literal file paths on the selected execution host; file reads, cache reuse and source requests run there. Redirected stdin is appended, one path per line.\n--columns, --column and -C select fields; --headers adds a Raw header. Optional Raw columns query_status, cache_coverage and origin describe Host query results.\nThe default cache is read-only: hits skip source requests, misses never write. --no-cache disables lookup; --cache-dir selects an initialized cache on the file host.\nUnmatched files are reported as unmatched; preparation or source failures exit unsuccessfully while preserving available matches.\n\nExamples:\n  {tools} mods source identify --source modrinth ./mods/create.jar\n  {tools} mods source identify --source curseforge ./mods/a.jar ./mods/b.jar\n  {tools} mods source identify --source 'curseforge@KEY' ./mods/create.jar\n  printf '%s\\n' ./mods/a.jar ./mods/b.jar | {tools} mods source identify --source modrinth\n  {tools} --raw mods source identify --source modrinth ./mods/create.jar --columns path,project,id,status,query_status,cache_coverage,origin", tools = crate::program::roots().tools)
+    after_help = format!("Modes: Console (field groups) and Raw (TSV; --raw or redirected stdout); Remote supported through --ssh.\n\nPaths are literal file paths on the selected execution host; file reads, cache reuse and source requests run there. Redirected stdin is appended, one path per line.\nWithout --source/--sources, configured default sources are queried concurrently and printed in source order. --columns, --column and -C select fields; -H/--headers adds a Raw header. Optional Raw columns query_status, cache_coverage and origin describe Host query results.\nThe default cache is read-only: hits skip source requests, misses never write. -f/--force bypasses cached identification hits and queries selected sources directly; --no-cache disables cache lookup; --cache-dir selects an initialized cache on the file host.\nUnmatched files are reported as unmatched; preparation or source failures exit unsuccessfully while preserving available matches.\n\nExamples:\n  {tools} mods source identify ./mods/create.jar\n  {tools} mods source identify --sources modrinth,curseforge ./mods/a.jar ./mods/b.jar\n  {tools} mods source identify --source 'curseforge@KEY' -f ./mods/create.jar\n  printf '%s\\n' ./mods/a.jar ./mods/b.jar | {tools} mods source identify\n  {tools} --raw mods source identify -H ./mods/create.jar --columns path,source,project,id,status,query_status,cache_coverage,origin", tools = crate::program::roots().tools)
 )]
 pub(in crate::commands) struct IdentifyArgs {
     /// Files to identify (remote paths with --ssh) by their contents, not their names.
@@ -46,16 +44,18 @@ pub(in crate::commands) struct IdentifyArgs {
 /// Source and presentation options, independent of local path selection.
 #[derive(Args)]
 pub(in crate::commands) struct IdentifyOptions {
-    /// modrinth, curseforge (Curse.tools), or curseforge@KEY (official API).
-    #[arg(long, value_name = "SOURCE")]
-    source: Configuration,
+    #[command(flatten)]
+    sources: SourcesArgs,
+    /// Bypass read-only identification cache hits and query selected sources directly.
+    #[arg(short = 'f', long)]
+    force: bool,
     /// Maximum simultaneous file lookups; results retain input order.
     #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     columns: columns::ColumnArgs,
     /// Include one header row in Raw TSV output; ignored by Console.
-    #[arg(long)]
+    #[arg(short = 'H', long)]
     headers: bool,
     #[command(flatten)]
     pub cache: QueryArgs,
@@ -65,12 +65,18 @@ impl IdentifyOptions {
     pub(in crate::commands) fn parallelism(&self) -> Option<usize> {
         self.parallelism.map(NonZeroUsize::get)
     }
+
+    pub(in crate::commands) fn validate_sources(&self) -> Result<()> {
+        self.sources.selected()?;
+        Ok(())
+    }
 }
 
 impl std::fmt::Debug for IdentifyOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IdentifyOptions")
-            .field("source", &self.source.label())
+            .field("sources", &self.sources)
+            .field("force", &self.force)
             .field("parallelism", &self.parallelism)
             .field("columns", &self.columns)
             .finish()
@@ -84,6 +90,7 @@ pub(in crate::commands) fn run(args: IdentifyArgs, ssh: crate::ssh::SshArgs) -> 
         !paths.is_empty(),
         "provide file paths as arguments or one per stdin line"
     );
+    args.options.validate_sources()?;
     let cache = if args.options.cache.no_cache {
         None
     } else {
@@ -131,6 +138,7 @@ fn present(options: IdentifyOptions, paths: Vec<PathBuf>, location: Location<'_>
 }
 
 fn present_target(options: IdentifyOptions, target: Target, location: Location<'_>) -> Result<()> {
+    let sources = options.sources.selected()?;
     let runtime = Runtime::new()?;
     let progress =
         crate::progress::Progress::new("Preparing file identification...", "Identifying files");
@@ -138,14 +146,12 @@ fn present_target(options: IdentifyOptions, target: Target, location: Location<'
     let mut output = io::stdout().lock();
     output::headers(&mut output, &columns, options.headers)?;
     let parallelism = options.parallelism();
-    let source = options
-        .source
-        .with_default_curseforge_key(crate::config::get().sources.curseforge_api_key());
+    let force = options.force;
     runtime.block_on(async {
         let mut stream = location.executor.call::<Identify>(Input {
             target,
-            sources: vec![source],
-            force: false,
+            sources,
+            force,
             parallelism,
         }).await?;
         let mut paths = Vec::new();

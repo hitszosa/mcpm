@@ -98,7 +98,7 @@ struct RawSelectionArgs {
     #[arg(long, value_name = "NAME", action = clap::ArgAction::Append)]
     name: Vec<String>,
     /// Inspect every mod file in the selected directory.
-    #[arg(long, conflicts_with_all = ["queries", "file", "modid", "name"])]
+    #[arg(short = 'a', long, conflicts_with_all = ["queries", "file", "modid", "name"])]
     all: bool,
 }
 
