@@ -124,10 +124,8 @@ fn store(
     emit: impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
     checkpoint()?;
+    anyhow::ensure!(!selection.is_empty(), "provide mod selections or --all");
     let emit = RefCell::new(emit);
-    if selection.is_empty() {
-        return (emit.borrow_mut())(Event::Done(Summary::default()));
-    }
     // Validate before any input scanning or storage. Default-root initialization is
     // owned by the library; explicit roots are never silently adopted.
     let cache = environment.require_mods_cache()?;

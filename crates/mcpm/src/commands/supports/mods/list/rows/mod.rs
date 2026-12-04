@@ -4,7 +4,7 @@ use mcpm_rich::Role;
 use std::collections::HashSet;
 use std::ops::Range;
 
-use mcpm_lib::local::mcmod::ModEntry;
+use mcpm_lib::local::mcmod::{ModEntry, ModStatus};
 use mcpm_lib::local::modloader::ModLoaderKind;
 use unicode_width::UnicodeWidthStr;
 
@@ -35,7 +35,8 @@ impl Piece {
 
 #[derive(Debug)]
 pub(super) struct Row {
-    pub(super) cells: [Vec<Piece>; 5],
+    pub(super) cells: [Vec<Piece>; Column::COUNT],
+    raw: [String; Column::COUNT],
     index_labels: index::Value,
     name_indent: usize,
 }
@@ -57,21 +58,47 @@ impl Row {
         (text, values)
     }
 
+    /// Pure, unstyled cell text for Raw TSV output; never includes visual decoration or tree indentation.
+    pub(super) fn raw_cell(&self, column: Column) -> &str {
+        &self.raw[column.position()]
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn new(
         index: index::Value,
+        raw_index: String,
         name: &str,
         modid: &str,
+        version: &str,
         filename: Vec<Piece>,
+        raw_filename: String,
+        status: ModStatus,
         loaders: Vec<Piece>,
+        raw_loaders: String,
         name_indent: usize,
     ) -> Self {
+        let (status_label, status_paint) = match status {
+            ModStatus::Enabled => ("enabled", Paint::Role(Role::Normal)),
+            ModStatus::Disabled => ("disabled", Paint::Role(Role::Warning)),
+        };
         Self {
             cells: [
                 Vec::new(),
                 vec![Piece::new(name, Paint::Role(Role::Primary))],
                 vec![Piece::new(modid, Paint::Role(Role::Important))],
+                vec![Piece::new(version, Paint::Role(Role::Secondary))],
                 filename,
+                vec![Piece::new(status_label, status_paint)],
                 loaders,
+            ],
+            raw: [
+                raw_index,
+                name.to_owned(),
+                modid.to_owned(),
+                version.to_owned(),
+                raw_filename,
+                status_label.to_owned(),
+                raw_loaders,
             ],
             index_labels: index,
             name_indent,
@@ -122,6 +149,7 @@ pub(super) fn for_file(file: &ListedFile, number: usize, options: &RowOptions<'_
 
 fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options: &RowOptions<'_>) {
     let file = &listed.scanned.file;
+    let status = file.entry.status();
     let file_index = number.to_string();
     let multiple_loaders = file.metadata.len() + listed.scanned.failures.len() > 1;
     let mut indices = index::Formatter::new(options.index_type);
@@ -145,10 +173,15 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
         }
         rows.push(Row::new(
             indices.file(number),
+            file_index.clone(),
             file.entry.name(),
             "",
+            "",
             filename(&[], &file.entry, options.paths),
+            raw_filename(&[], &file.entry, options.paths),
+            status,
             loaders,
+            String::new(),
             0,
         ));
     }
@@ -157,10 +190,15 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
             let info = record.info;
             rows.push(Row::new(
                 indices.record(record, number, multiple_loaders),
+                record.index.clone(),
                 &info.name,
                 &info.modid,
+                &info.version,
                 filename(&record.source, &file.entry, options.paths),
+                raw_filename(&record.source, &file.entry, options.paths),
+                status,
                 vec![loader_piece(record.loader)],
+                record.loader.as_str().to_owned(),
                 if matches!(options.index_type, IndexType::Tree) {
                     record.source.len() * 2
                 } else {
@@ -171,9 +209,13 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
         for failure in &listed.scanned.failures {
             rows.push(Row::new(
                 indices.failure(number, failure.loader.as_str()),
+                format!("{number}-{}", failure.loader.as_str()),
                 file.entry.name(),
                 "",
+                "",
                 filename(&[], &file.entry, options.paths),
+                raw_filename(&[], &file.entry, options.paths),
+                status,
                 vec![
                     loader_piece(failure.loader),
                     Piece::new(" [failed]", warning()),
@@ -182,6 +224,7 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
                         Paint::Role(Role::Normal),
                     ),
                 ],
+                String::new(),
                 0,
             ));
         }
@@ -189,6 +232,7 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
         let loader = record.loader;
         let info = record.info;
         let mut loaders = vec![loader_piece(loader)];
+        let mut raw_loaders = vec![loader.as_str()];
         if records.len() > 1 {
             loaders.push(Piece::new(
                 format!(" (+{} mods)", records.len() - 1),
@@ -201,6 +245,7 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
             if displayed.insert(loader) {
                 loaders.push(space());
                 loaders.push(loader_piece(loader));
+                raw_loaders.push(loader.as_str());
             }
         }
         if !listed.scanned.failures.is_empty() {
@@ -215,10 +260,15 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
         }
         rows.push(Row::new(
             indices.record(record, number, multiple_loaders),
+            record.index.clone(),
             &info.name,
             &info.modid,
+            &info.version,
             filename(&record.source, &file.entry, options.paths),
+            raw_filename(&record.source, &file.entry, options.paths),
+            status,
             loaders,
+            raw_loaders.join(","),
             if matches!(options.index_type, IndexType::Tree) {
                 record.source.len() * 2
             } else {
@@ -226,6 +276,12 @@ fn append_rows(rows: &mut Vec<Row>, listed: &ListedFile, number: usize, options:
             },
         ));
     }
+}
+
+fn raw_filename(source: &[String], entry: &ModEntry, paths: &PathArgs) -> String {
+    paths
+        .parts_with_filename(entry.path(), source, entry.filename())
+        .join("!")
 }
 
 fn filename(source: &[String], entry: &ModEntry, paths: &PathArgs) -> Vec<Piece> {

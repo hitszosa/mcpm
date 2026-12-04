@@ -7,18 +7,34 @@ use clap::Args;
 use mcpm_backend::operations::mods::backup::{Checksum, ChecksumEvent, ChecksumInput};
 
 use super::{DisplayArgs, input};
-use crate::display::backup::Presentation;
+use crate::{display::backup::Presentation, help::Help};
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Modes",
+        &rich!(
+            "- [Console](important) (default in a terminal): prints directory, status, checksum, file count, and total content size; [--details](important) adds per-file fields.\n- [Raw](important) ([--raw](important) or redirected stdout): 2-column TSV ([directory](important), [checksum](important)), one row per directory. Failed directories emit an empty checksum column so multi-directory output stays aligned. [-H/--headers](important) prints the header row."
+        ),
+    )
+    .section(
+        "Input & Behavior",
+        &rich!(
+            "- Supply directories as positional arguments, one per nonblank stdin line, or both (at least one is required). Paths are literal and deduplicated in first-seen order.\n- Recursively hashes every regular file using backup checksum rules (empty directories are omitted; symbolic links and special files are rejected). Writes no backup or cache.\n- Directories run sequentially and continue after failures; [-p/--parallelism](important) bounds concurrent files within each directory (default: 10). Any failure exits non-zero with diagnostics on stderr."
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (--raw or redirected stdout). Supply directories as arguments, one per nonblank stdin line, or both. Paths are literal: spaces are preserved and stdin quotes are not interpreted. Identical paths are processed once, in first-seen order. At least one directory is required.\n\nRecursively hashes all regular files, including disabled mods and other extensions, using the backup checksum rules. Relative paths are normalized to /; empty directories are omitted. Symbolic links, special files and invalid paths are rejected. No backup or cache is created or modified. Directories are processed sequentially, continuing after failures; --parallelism limits concurrent files within each directory (default 10). File changes detected during reading or file-set changes detected at completion fail the calculation; this is not an atomic directory snapshot. Any failure returns a nonzero exit code.\n\nRaw emits only one checksum per successful directory, one per line, with no paths, statuses or sizes. Failed directories produce no stdout line; diagnostics go to stderr. --headers adds a single checksum header. Console also shows directory, status, file count and content size (without a manifest); --details adds per-file fields in Console only."
-)]
+#[command(after_help = after_help())]
 pub(super) struct ChecksumArgs {
     /// Directories; redirected stdin appends one directory per nonblank line.
     #[arg(value_name = "DIRECTORY", num_args = 0..)]
     directories: Vec<PathBuf>,
     /// Maximum concurrent files within each directory; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,

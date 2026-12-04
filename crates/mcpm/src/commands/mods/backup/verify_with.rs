@@ -35,7 +35,7 @@ pub(super) struct VerifyWithArgs {
     #[arg(long, value_name = "TYPE")]
     input: Option<InputType>,
     /// Maximum concurrent files in the directory; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,

@@ -53,13 +53,29 @@ pub(super) fn summary(
             writeln!(fields, "Size: {}", size(total, &style))?;
         }
     } else {
-        if headers {
-            writeln!(out, "checksum")?;
-        }
-        if let Some(computed) = computed {
-            writeln!(out, "{}", computed.manifest().checksum())?;
-        }
+        write_raw_summary(out, directory, computed, headers)?;
     }
+    Ok(())
+}
+
+fn write_raw_summary(
+    out: &mut impl Write,
+    directory: &Path,
+    computed: Option<&DirectoryChecksum>,
+    headers: bool,
+) -> Result<()> {
+    if headers {
+        writeln!(out, "directory\tchecksum")?;
+    }
+    let checksum = computed
+        .map(|computed| computed.manifest().checksum().to_string())
+        .unwrap_or_default();
+    writeln!(
+        out,
+        "{}\t{}",
+        tsv(&directory.to_string_lossy()),
+        tsv(&checksum)
+    )?;
     Ok(())
 }
 

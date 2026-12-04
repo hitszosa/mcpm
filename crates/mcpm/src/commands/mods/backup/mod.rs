@@ -78,6 +78,6 @@ struct DisplayArgs {
     #[arg(long)]
     details: bool,
     /// Include the header in Raw TSV output; ignored by Console.
-    #[arg(long)]
+    #[arg(short = 'H', long)]
     headers: bool,
 }

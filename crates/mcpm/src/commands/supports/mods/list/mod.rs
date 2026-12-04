@@ -29,7 +29,7 @@ pub(in crate::commands) struct ListDisplayArgs {
     #[arg(short = 'F', long, value_name = "FILTER", help_heading = "Filter", long_help = filter::HELP)]
     filter: Option<Filter>,
     /// Print a Console list instead of opening the TUI.
-    #[arg(long, help_heading = "Mode options")]
+    #[arg(short = 'N', long, help_heading = "Mode options")]
     no_ui: bool,
     /// TUI only: maximum simultaneous source lookups; ignored by Console and Raw.
     #[arg(
@@ -53,6 +53,9 @@ pub(in crate::commands) struct ListDisplayArgs {
         help_heading = "Style options"
     )]
     index_type: rows::IndexType,
+    /// Include the column header row in Raw TSV output; ignored by TUI and Console.
+    #[arg(short = 'H', long, help_heading = "Style options")]
+    headers: bool,
     /// Override Console layout width; ignored by TUI, --raw or redirected output.
     #[arg(long, value_name = "WIDTH", value_parser = clap::value_parser!(u16).range(1..), help_heading = "Console-only options")]
     width: Option<u16>,
@@ -295,7 +298,7 @@ fn present_with_sources(
             "Built and filtered mod list rows"
         );
         let mut stdout = io::stdout().lock();
-        output::write_list(&mut stdout, &rows, &columns, color, width)
+        output::write_list(&mut stdout, &rows, &columns, color, width, args.headers)
             .context("failed to write mod list")?;
         super::ignored_output::write_loader_filtered(&mut stdout, ignored, &ignored_filenames)
             .context("failed to write ignored mod files summary")?;

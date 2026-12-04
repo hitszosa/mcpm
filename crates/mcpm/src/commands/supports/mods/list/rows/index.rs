@@ -84,7 +84,7 @@ pub(in crate::commands::supports::mods::list) fn align(rows: &mut [Row]) {
                 pieces
             }
         };
-        row.cells[0] = value;
+        row.cells[super::Column::Index.position()] = value;
     }
 }
 

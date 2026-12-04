@@ -18,7 +18,7 @@ pub(super) struct VerifyArgs {
     #[arg(value_name = "BACKUP", num_args = 0..)]
     backups: Vec<PathBuf>,
     /// Maximum concurrent files within each backup; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,

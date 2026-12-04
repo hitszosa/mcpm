@@ -6,7 +6,7 @@ use textwrap::{Options, WordSeparator, WordSplitter, WrapAlgorithm};
 use unicode_width::UnicodeWidthStr;
 
 use super::{Column, Piece, Row};
-use crate::display::console::ConsoleWriter;
+use crate::display::{console::ConsoleWriter, style::tsv};
 
 pub(super) fn write(
     output: &mut impl Write,
@@ -14,19 +14,10 @@ pub(super) fn write(
     columns: &[Column],
     color: bool,
     width: Option<usize>,
+    headers: bool,
 ) -> io::Result<()> {
     let Some(width) = width else {
-        for row in rows {
-            for (index, column) in columns.iter().enumerate() {
-                if index > 0 {
-                    write!(output, "\t")?;
-                }
-                write!(output, "{}", " ".repeat(row.indentation(*column)))?;
-                write_pieces(output, &row.cells[column.position()], false)?;
-            }
-            writeln!(output)?;
-        }
-        return Ok(());
+        return write_raw(output, rows, columns, headers);
     };
     if let Some(widths) = allocate(rows, columns, width) {
         for row in rows {
@@ -40,21 +31,48 @@ pub(super) fn write(
     Ok(())
 }
 
-fn allocate(rows: &[Row], columns: &[Column], width: usize) -> Option<[usize; 5]> {
-    let mut desired = [0; 5];
+/// Emits pure, unstyled, TSV-escaped rows without tree indentation or display decorations.
+fn write_raw(
+    output: &mut impl Write,
+    rows: &[Row],
+    columns: &[Column],
+    headers: bool,
+) -> io::Result<()> {
+    if headers {
+        for (index, column) in columns.iter().enumerate() {
+            if index > 0 {
+                write!(output, "\t")?;
+            }
+            write!(output, "{}", column.raw_header())?;
+        }
+        writeln!(output)?;
+    }
+    for row in rows {
+        for (index, &column) in columns.iter().enumerate() {
+            if index > 0 {
+                write!(output, "\t")?;
+            }
+            write!(output, "{}", tsv(row.raw_cell(column)))?;
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
+fn allocate(rows: &[Row], columns: &[Column], width: usize) -> Option<[usize; Column::COUNT]> {
+    let mut desired = [0; Column::COUNT];
     for row in rows {
         for &column in columns {
             let position = column.position();
             desired[position] = desired[position].max(row.width(column));
         }
     }
-    let minimum = [desired[0], 8, 10, 12, 14];
-    let maximum = [desired[0], 40, 32, 48, 40];
-    let mut widths = [0; 5];
+    let mut widths = [0; Column::COUNT];
     for &column in columns {
         let position = column.position();
-        desired[position] = desired[position].min(maximum[position]);
-        widths[position] = desired[position].min(minimum[position]);
+        let (minimum, maximum) = width_bounds(column, desired[Column::Index.position()]);
+        desired[position] = desired[position].min(maximum);
+        widths[position] = desired[position].min(minimum);
     }
     let available = width.checked_sub(columns.len().saturating_sub(1) * 2)?;
     let mut used = widths.iter().sum::<usize>();
@@ -69,7 +87,9 @@ fn allocate(rows: &[Row], columns: &[Column], width: usize) -> Option<[usize; 5]
             Column::Name,
             Column::Filename,
             Column::Modid,
+            Column::Version,
             Column::Loaders,
+            Column::Status,
         ] {
             let position = column.position();
             if used < available && columns.contains(&column) && widths[position] < desired[position]
@@ -86,11 +106,23 @@ fn allocate(rows: &[Row], columns: &[Column], width: usize) -> Option<[usize; 5]
     Some(widths)
 }
 
+fn width_bounds(column: Column, index_width: usize) -> (usize, usize) {
+    match column {
+        Column::Index => (index_width, index_width),
+        Column::Name => (8, 40),
+        Column::Modid => (10, 32),
+        Column::Version => (6, 24),
+        Column::Filename => (12, 48),
+        Column::Status => (8, 8),
+        Column::Loaders => (14, 40),
+    }
+}
+
 fn write_table_row(
     output: &mut impl Write,
     row: &Row,
     columns: &[Column],
-    widths: &[usize; 5],
+    widths: &[usize; Column::COUNT],
     color: bool,
 ) -> io::Result<()> {
     let cells: Vec<_> = columns
@@ -154,7 +186,9 @@ fn write_stacked_cell(
         Column::Index => "",
         Column::Name => "name: ",
         Column::Modid => "modid: ",
+        Column::Version => "version: ",
         Column::Filename => "filename: ",
+        Column::Status => "status: ",
         Column::Loaders => "loaders: ",
     };
     let minimum_content = if column == Column::Loaders { 14 } else { 2 };
@@ -248,4 +282,143 @@ fn write_pieces(output: &mut impl Write, pieces: &[Piece], color: bool) -> io::R
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::PathBuf, sync::Arc};
+
+    use clap::Parser;
+    use mcpm_backend::operations::mods::loading::{
+        scan::{FailedIdentification, ScannedFile},
+        selection::SelectedFile,
+    };
+    use mcpm_exec::error::ErrorReport;
+    use mcpm_lib::local::{
+        mcmod::{ModEntry, ModFile, ModInfo, ModMeta, NestedModMeta},
+        modloader::ModLoaderKind,
+    };
+
+    use super::*;
+    use crate::commands::supports::mods::{
+        list::rows::{self, IndexType, RowOptions},
+        source_path::PathArgs,
+    };
+
+    #[derive(Parser)]
+    struct PathCli {
+        #[command(flatten)]
+        paths: PathArgs,
+    }
+
+    fn path_args(style: &str) -> PathArgs {
+        PathCli::parse_from(["test", "--path-style", style]).paths
+    }
+
+    fn mod_info(name: &str, modid: &str, version: &str) -> ModInfo {
+        ModInfo {
+            name: name.into(),
+            modid: modid.into(),
+            version: version.into(),
+            dependencies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn raw_tsv_strips_tree_indentation_and_decorations_and_escapes_fields() {
+        let disabled = SelectedFile {
+            scanned: Arc::new(ScannedFile {
+                file: ModFile {
+                    entry: ModEntry::new(PathBuf::from("mods/pack\\alpha.jar.disabled")).unwrap(),
+                    metadata: vec![
+                        ModMeta {
+                            loader: ModLoaderKind::Fabric,
+                            mods: vec![mod_info("Alpha\tMod", "alpha_id", "1.2.3\nbeta")],
+                            nested: vec![NestedModMeta {
+                                path: "META-INF/jars/child.jar".into(),
+                                meta: ModMeta {
+                                    loader: ModLoaderKind::Fabric,
+                                    mods: vec![mod_info("Nested Child", "nested_id", "0.9.0")],
+                                    nested: Vec::new(),
+                                },
+                            }],
+                        },
+                        ModMeta {
+                            loader: ModLoaderKind::Forge,
+                            mods: vec![mod_info("Alpha Forge", "alpha_id", "1.2.3")],
+                            nested: Vec::new(),
+                        },
+                    ],
+                },
+                failures: vec![FailedIdentification {
+                    loader: ModLoaderKind::NeoForge,
+                    error: ErrorReport::capture(&anyhow::anyhow!("corrupt toml")),
+                }],
+            }),
+            records: None,
+        };
+        let unrecognized = SelectedFile {
+            scanned: Arc::new(ScannedFile {
+                file: ModFile {
+                    entry: ModEntry::new(PathBuf::from("mods/plain.jar")).unwrap(),
+                    metadata: Vec::new(),
+                },
+                failures: Vec::new(),
+            }),
+            records: None,
+        };
+        let files = [disabled, unrecognized];
+        let paths = path_args("full");
+
+        // Compact + Tree: must NOT emit "[Fabric] (+2 mods)", "[unrecognized]", or indentation.
+        let compact_rows = rows::collect(
+            &files,
+            &RowOptions {
+                expanded: false,
+                paths: &paths,
+                index_type: IndexType::Tree,
+            },
+        );
+        let mut out = Vec::new();
+        write(&mut out, &compact_rows, &Column::ALL, false, None, true).unwrap();
+        let compact = String::from_utf8(out).unwrap();
+        assert_eq!(
+            compact,
+            concat!(
+                "index\tname\tmodid\tversion\tfilename\tstatus\tloaders\n",
+                "1-fabric\tAlpha\\tMod\talpha_id\t1.2.3\\nbeta\tmods/pack\\\\alpha.jar.disabled\tdisabled\tfabric,forge\n",
+                "2\tplain\t\t\tmods/plain.jar\tenabled\t\n",
+            )
+        );
+
+        // Expanded + Tree: nested rows keep outer archive's disabled status and zero leading spaces.
+        let expanded_rows = rows::collect(
+            &files[..1],
+            &RowOptions {
+                expanded: true,
+                paths: &paths,
+                index_type: IndexType::Tree,
+            },
+        );
+        let mut out = Vec::new();
+        write(&mut out, &expanded_rows, &Column::ALL, false, None, false).unwrap();
+        let expanded = String::from_utf8(out).unwrap();
+        let lines: Vec<Vec<&str>> = expanded.lines().map(|l| l.split('\t').collect()).collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            lines[1],
+            vec![
+                "1-fabric+1",
+                "Nested Child",
+                "nested_id",
+                "0.9.0",
+                "mods/pack\\\\alpha.jar.disabled!META-INF/jars/child.jar",
+                "disabled",
+                "fabric",
+            ]
+        );
+        assert_eq!(lines[3][0], "1-neoforge");
+        assert_eq!(lines[3][5], "disabled");
+        assert_eq!(lines[3][6], "");
+    }
 }

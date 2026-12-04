@@ -5,17 +5,42 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Args;
 
-use crate::commands::supports::mods::{inspect, loaders::LoaderArgs};
+use crate::{
+    commands::supports::mods::{inspect, loaders::LoaderArgs},
+    help::Help,
+};
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Modes",
+        &rich!(
+            "- [Console](important) (default in a terminal): formatted mod metadata, nested entries, and dependencies.\n- [Raw](important) ([--raw](important) or redirected stdout): NDJSON, one compact JSON object per selected file."
+        ),
+    )
+    .section(
+        "Selection",
+        &rich!(
+            "Positional inputs match filename, exact modid, then exact display name in [-d/--directory](important). Redirected stdin appends one query per nonblank line; [--input](important) controls stdin interpretation. Use [-a/--all](important) to inspect every archive. Passing no targets exits with an error."
+        ),
+    )
+    .section(
+        "Remote & Caching",
+        &rich!(
+            "Reads from the default mod cache when available; pass [--no-cache](important) to parse archives directly or [--cache-dir](important) to select an initialized cache. With [--ssh](important), directory lookups, file reads, and cache access execute on the target host."
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
-#[command(
-    after_help = format!("Modes: Console (default in a terminal), Raw (--raw or redirected stdout). Remote: supported through {tools} remote (command ID: mod.info) and --ssh.\n\nAdditional inputs are read from redirected stdin, one per line; --input sets their interpretation (default: filename, modid, then name matching).", tools = crate::program::roots().tools)
-)]
+#[command(after_help = after_help())]
 pub(super) struct InfoArgs {
     #[command(flatten)]
     items: crate::commands::supports::mods::selection::ItemArgs,
     /// Directory searched by modid/name and --all; relative filenames use this directory.
-    #[arg(long, value_name = "PATH", default_value = ".")]
+    #[arg(short = 'd', long, value_name = "PATH", default_value = ".")]
     directory: PathBuf,
     #[command(flatten)]
     loaders: LoaderArgs,
