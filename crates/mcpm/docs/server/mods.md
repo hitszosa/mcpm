@@ -88,7 +88,7 @@ mcpm mods dep-graph view [OPTIONS] [LOADER:MODID]...
 
 | Option | Description |
 | --- | --- |
-| `-i`, `--from-file <FILE>` | Inspect a locally saved graph JSON (alias: `--input`); pass `-` to read from stdin. Conflicts with `-s`, `--no-cache`, `--include-disabled`, `--external`, and `--parallelism`. |
+| `-i`, `--from-file <FILE>` | Inspect a locally saved graph JSON (alias: `--input`); pass `-` to read from stdin. Conflicts with `--ssh`, `-s`, `--no-cache`, `--include-disabled`, `--external`, and `--parallelism`. |
 | `-s`, `--server <PATH>` | Registered server directory or Remote workspace for live mode. Defaults to `.`. |
 | `--no-cache` | Bypass the mod cache in live mode. |
 | `--include-disabled` | Include `.jar.disabled` files in live mode. |

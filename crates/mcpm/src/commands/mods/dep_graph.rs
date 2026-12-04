@@ -96,7 +96,7 @@ fn build_help() -> StyledStr {
 
 fn view_help() -> StyledStr {
     view::after_help(rich!(
-        "In live mode, scans the target directory (default `.`) and supports `--loader`/`--loaders`, cache options, and `--ssh`. Offline mode (`-i` or piped graph JSON) runs locally and cannot be combined with live options such as `-d`, `-l`, or `--no-cache`."
+        "In live mode, scans the target directory (default `.`) and supports `--loader`/`--loaders`, cache options, and `--ssh`. Offline mode (`-i` or piped graph JSON) runs locally and cannot be combined with `--ssh` or live options such as `-d`, `-l`, or `--no-cache`."
     ))
 }
 
@@ -141,6 +141,6 @@ pub(super) fn run(args: DepGraphArgs, ssh: SshArgs) -> Result<()> {
             )
             .await
         }),
-        DepGraphCommand::Stats(args) => Runtime::new()?.block_on(stats::run(args)),
+        DepGraphCommand::Stats(args) => Runtime::new()?.block_on(stats::run(args, ssh)),
     }
 }

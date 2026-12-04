@@ -136,16 +136,3 @@ pub(in crate::commands) async fn build_graph(
 #[derive(Debug, Error)]
 #[error("refusing to write dependency graph JSON directly to an interactive terminal")]
 struct InteractiveStdoutBlocked;
-
-#[cfg(test)]
-mod tests {
-    use super::validate_export_target;
-
-    #[test]
-    fn tty_guard_blocks_only_interactive_stdout_without_output_file() {
-        assert!(validate_export_target(false, true).is_err());
-        assert!(validate_export_target(true, true).is_ok());
-        assert!(validate_export_target(false, false).is_ok());
-        assert!(validate_export_target(true, false).is_ok());
-    }
-}

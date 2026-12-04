@@ -71,7 +71,7 @@ mcpm-tools mods dep-graph view [OPTIONS] [LOADER:MODID]...
 
 | 选项 | 说明 |
 | --- | --- |
-| `-i`, `--from-file <FILE>` | 离线读取本地保存的图 JSON（别名 `--input`）；传入 `-` 时从 stdin 读取。与下列实时选项互斥。 |
+| `-i`, `--from-file <FILE>` | 离线读取本地保存的图 JSON（别名 `--input`）；传入 `-` 时从 stdin 读取。与 `--ssh` 及下列实时选项互斥。 |
 | `-d`, `--directory <DIR>` | 实时模式下扫描的 Mod 目录，默认 `.`。 |
 | `-l`, `--loader <LOADER>` / `-L`, `--loaders <LOADERS>` | 实时模式下限制识别的 Loader。 |
 | `--no-cache` / `--cache-dir <PATH>` | 实时模式下的只读缓存控制。 |
@@ -113,7 +113,7 @@ mcpm-tools mods dep-graph build ./mods | mcpm-tools mods dep-graph view --proble
 
 ### 实时模式与离线模式切换
 
-- 显式传入 `-i` / `--from-file`（或别名 `--input`）时，强制走本地离线模式；传入 `-` 时从 stdin 读取。此时不能同时指定 `-d`、`-l`、`-L`、`--no-cache`、`--cache-dir`、`--include-disabled`、`--external` 或 `--parallelism`。
+- 显式传入 `-i` / `--from-file`（或别名 `--input`）时，强制走本地离线模式；传入 `-` 时从 stdin 读取。此时不能同时指定 `--ssh`、`-d`、`-l`、`-L`、`--no-cache`、`--cache-dir`、`--include-disabled`、`--external` 或 `--parallelism`。
 - 未传入 `-i`，且未显式传入任何实时选项与 `--ssh`，同时 stdin 非终端且包含非空数据时，自动从 stdin 读取图 JSON 并走离线模式，以兼容管道写法。
 - 其他情况均走实时模式，在目标主机直接构图并仅返回筛选后的依赖树。
 
@@ -163,6 +163,6 @@ mcpm-tools mods dep-graph build ./mods | mcpm-tools mods dep-graph stats --raw -
 nodes	primary	nested	external	edges	empty_nodes	identification_failures
 ```
 
-该命令仅在本机运行，不读取 Mod 目录。若省略文件且 stdin 为交互终端或为空，命令返回错误。
+该命令仅在本机运行，不接受 `--ssh`，也不读取 Mod 目录。若省略文件且 stdin 为交互终端或为空，命令返回错误。
 
 全局输出、颜色与日志开关见[通用选项](../README.md#通用选项)。

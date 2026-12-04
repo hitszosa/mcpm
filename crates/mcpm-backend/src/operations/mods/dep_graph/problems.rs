@@ -3,10 +3,11 @@
 
 use super::matching;
 use mcpm_lib::local::mcmod::{
-    VersionConstraint,
+    VersionConstraint, VersionOperator,
     dependency::{DependencyKind, DependencyMatch, graph::DependencyGraph},
 };
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 /// Pure structured category of a detected dependency graph problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -21,7 +22,7 @@ pub enum ProblemKind {
 }
 
 /// Candidate availability and evaluation summary for a problem record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CandidateState {
     Missing,
@@ -113,15 +114,12 @@ pub(crate) fn collect_problems(graph: &DependencyGraph) -> Vec<ProblemRecord> {
                 right.relation_kind.map(relation_order),
             ))
             .then_with(|| {
-                serde_json::to_string(&left.version_requirement)
-                    .ok()
-                    .cmp(&serde_json::to_string(&right.version_requirement).ok())
+                cmp_opt_version_constraint(
+                    left.version_requirement.as_ref(),
+                    right.version_requirement.as_ref(),
+                )
             })
-            .then_with(|| {
-                serde_json::to_string(&left.candidate_state)
-                    .ok()
-                    .cmp(&serde_json::to_string(&right.candidate_state).ok())
-            })
+            .then_with(|| left.candidate_state.cmp(&right.candidate_state))
     });
     records
 }
@@ -163,7 +161,7 @@ fn classify_edge_problem(
     }
 }
 
-fn relation_order(kind: DependencyKind) -> usize {
+pub(super) fn relation_order(kind: DependencyKind) -> usize {
     match kind {
         DependencyKind::Required => 0,
         DependencyKind::Optional => 1,
@@ -172,6 +170,71 @@ fn relation_order(kind: DependencyKind) -> usize {
         DependencyKind::Breaks => 4,
         DependencyKind::Conflicts => 5,
     }
+}
+
+fn cmp_opt_version_constraint(
+    left: Option<&VersionConstraint>,
+    right: Option<&VersionConstraint>,
+) -> Ordering {
+    match (left, right) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(left), Some(right)) => cmp_version_constraint(left, right),
+    }
+}
+
+fn cmp_version_constraint(left: &VersionConstraint, right: &VersionConstraint) -> Ordering {
+    use VersionConstraint::*;
+    let rank = |constraint: &VersionConstraint| -> u8 {
+        match constraint {
+            Any => 0,
+            Compare { .. } => 1,
+            Wildcard(_) => 2,
+            Caret(_) => 3,
+            Tilde(_) => 4,
+            Recommended(_) => 5,
+            All(_) => 6,
+            AnyOf(_) => 7,
+        }
+    };
+    let op_rank = |op: VersionOperator| -> u8 {
+        match op {
+            VersionOperator::Equal => 0,
+            VersionOperator::NotEqual => 1,
+            VersionOperator::Greater => 2,
+            VersionOperator::GreaterOrEqual => 3,
+            VersionOperator::Less => 4,
+            VersionOperator::LessOrEqual => 5,
+        }
+    };
+    rank(left).cmp(&rank(right)).then_with(|| match (left, right) {
+        (Any, Any) => Ordering::Equal,
+        (
+            Compare {
+                operator: lo,
+                version: lv,
+            },
+            Compare {
+                operator: ro,
+                version: rv,
+            },
+        ) => op_rank(*lo).cmp(&op_rank(*ro)).then_with(|| lv.cmp(rv)),
+        (Wildcard(l), Wildcard(r))
+        | (Caret(l), Caret(r))
+        | (Tilde(l), Tilde(r))
+        | (Recommended(l), Recommended(r)) => l.cmp(r),
+        (All(l), All(r)) | (AnyOf(l), AnyOf(r)) => {
+            for (li, ri) in l.iter().zip(r.iter()) {
+                let ord = cmp_version_constraint(li, ri);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            l.len().cmp(&r.len())
+        }
+        _ => unreachable!("same rank guarantees matching variants"),
+    })
 }
 
 #[cfg(test)]

@@ -88,7 +88,7 @@ mcpm mods dep-graph view [OPTIONS] [LOADER:MODID]...
 
 | 选项 | 说明 |
 | --- | --- |
-| `-i`, `--from-file <FILE>` | 离线读取本地保存的图 JSON（别名 `--input`）；传入 `-` 时从 stdin 读取。与 `-s`、`--no-cache`、`--include-disabled`、`--external`、`--parallelism` 互斥。 |
+| `-i`, `--from-file <FILE>` | 离线读取本地保存的图 JSON（别名 `--input`）；传入 `-` 时从 stdin 读取。与 `--ssh`、`-s`、`--no-cache`、`--include-disabled`、`--external`、`--parallelism` 互斥。 |
 | `-s`, `--server <PATH>` | 实时模式下指定的已登记服务端目录或 Remote 工作区，默认 `.`。 |
 | `--no-cache` | 实时模式下禁用本次缓存查询。 |
 | `--include-disabled` | 实时模式下包含 `.jar.disabled` 文件。 |

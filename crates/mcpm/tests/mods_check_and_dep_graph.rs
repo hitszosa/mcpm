@@ -366,4 +366,48 @@ fn dep_graph_build_live_view_offline_view_and_stats_stdin_tsv() {
         String::from_utf8(live_tools_view.stdout).unwrap(),
         piped_text
     );
+
+    // 4. Local-only offline commands reject `--ssh` cleanly without silently running locally.
+    let view_offline_ssh = run_bin(
+        env!("CARGO_BIN_EXE_mcpm"),
+        &home,
+        root.path(),
+        &[
+            "--ssh",
+            "ssh user@example",
+            "mods",
+            "dep-graph",
+            "view",
+            "-i",
+            "graph.json",
+        ],
+        None,
+    );
+    assert!(!view_offline_ssh.status.success());
+    assert!(
+        String::from_utf8_lossy(&view_offline_ssh.stderr).contains("--from-file"),
+        "expected --from-file/--ssh rejection, got: {}",
+        String::from_utf8_lossy(&view_offline_ssh.stderr)
+    );
+
+    let stats_ssh = run_bin(
+        env!("CARGO_BIN_EXE_mcpm-tools"),
+        &home,
+        root.path(),
+        &[
+            "--ssh",
+            "ssh user@example",
+            "mods",
+            "dep-graph",
+            "stats",
+            "graph.json",
+        ],
+        None,
+    );
+    assert!(!stats_ssh.status.success());
+    assert!(
+        String::from_utf8_lossy(&stats_ssh.stderr).contains("dep-graph stats"),
+        "expected stats --ssh rejection, got: {}",
+        String::from_utf8_lossy(&stats_ssh.stderr)
+    );
 }

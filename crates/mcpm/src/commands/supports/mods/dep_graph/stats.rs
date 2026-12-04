@@ -14,7 +14,7 @@ use mcpm_exec::service::{Executor, Target};
 use mcpm_rich::rich;
 use thiserror::Error;
 
-use crate::{display::dep_graph::stats as display_stats, help::Help};
+use crate::{display::dep_graph::stats as display_stats, help::Help, ssh::SshArgs};
 
 #[derive(Args, Debug)]
 #[command(after_help = after_help())]
@@ -39,13 +39,16 @@ fn after_help() -> StyledStr {
     help.section(
         "Input",
         &rich!(
-            "Reads a locally saved dependency graph JSON file. When `FILE` is omitted or `-`, reads JSON from redirected stdin. Runs locally."
+            "Reads a locally saved dependency graph JSON file. When `FILE` is omitted or `-`, reads JSON from redirected stdin. Runs locally and does not accept `--ssh`."
         ),
     );
     help.finish()
 }
 
-pub(in crate::commands) async fn run(args: StatsArgs) -> Result<()> {
+pub(in crate::commands) async fn run(args: StatsArgs, ssh: SshArgs) -> Result<()> {
+    if ssh.is_requested() {
+        return Err(StatsWithSsh.into());
+    }
     let stdin = io::stdin();
     let is_terminal = stdin.is_terminal();
     let graph = read_graph_input(args.file, stdin.lock(), is_terminal)?;
@@ -82,6 +85,10 @@ pub(crate) fn read_graph_input(
     }
     Ok(GraphInput::Bytes(bytes))
 }
+
+#[derive(Debug, Error)]
+#[error("dep-graph stats runs locally and does not accept --ssh")]
+struct StatsWithSsh;
 
 #[derive(Debug, Error)]
 #[error("no graph input: specify FILE or pipe graph JSON on stdin")]

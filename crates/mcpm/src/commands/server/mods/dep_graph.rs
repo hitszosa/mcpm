@@ -77,7 +77,7 @@ fn build_help() -> StyledStr {
 
 fn view_help() -> StyledStr {
     view::after_help(rich!(
-        "In live mode, uses the registered server's loader and runtime components automatically, supporting `--ssh` and Remote workspaces. Offline mode (`-i` or piped graph JSON) runs locally and cannot be combined with live options such as `-s` or `--no-cache`."
+        "In live mode, uses the registered server's loader and runtime components automatically, supporting `--ssh` and Remote workspaces. Offline mode (`-i` or piped graph JSON) runs locally and cannot be combined with `--ssh` or live options such as `-s` or `--no-cache`."
     ))
 }
 

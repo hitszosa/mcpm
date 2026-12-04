@@ -113,7 +113,8 @@ where
     let is_terminal = stdin.is_terminal();
     let source = resolve_view_source(
         from_file,
-        has_explicit_live_args || ssh_requested,
+        has_explicit_live_args,
+        ssh_requested,
         stdin.lock(),
         is_terminal,
     )?;
@@ -177,10 +178,14 @@ pub(crate) enum ViewSource {
 pub(crate) fn resolve_view_source(
     from_file: Option<PathBuf>,
     has_explicit_live_args: bool,
+    ssh_requested: bool,
     mut stdin: impl Read,
     stdin_is_terminal: bool,
 ) -> Result<ViewSource> {
     if let Some(path) = from_file {
+        if ssh_requested {
+            return Err(OfflineWithSsh.into());
+        }
         if path.as_os_str() == "-" {
             if stdin_is_terminal {
                 return Err(MissingInput.into());
@@ -196,7 +201,7 @@ pub(crate) fn resolve_view_source(
         }
         return Ok(ViewSource::Offline(GraphInput::File(path)));
     }
-    if !has_explicit_live_args && !stdin_is_terminal {
+    if !has_explicit_live_args && !ssh_requested && !stdin_is_terminal {
         let mut bytes = Vec::new();
         stdin
             .read_to_end(&mut bytes)
@@ -207,6 +212,10 @@ pub(crate) fn resolve_view_source(
     }
     Ok(ViewSource::Live)
 }
+
+#[derive(Debug, Error)]
+#[error("--from-file runs locally and cannot be combined with --ssh")]
+struct OfflineWithSsh;
 
 #[derive(Debug, Error)]
 #[error("no graph input: specify -i FILE or pipe graph JSON on stdin")]
@@ -223,35 +232,53 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn resolves_offline_pipe_live_default_and_explicit_live_override() {
+    fn resolves_offline_pipe_live_default_ssh_rejection_and_explicit_live_override() {
         assert!(matches!(
-            resolve_view_source(Some(PathBuf::from("g.json")), false, &b""[..], true).unwrap(),
+            resolve_view_source(Some(PathBuf::from("g.json")), false, false, &b""[..], true)
+                .unwrap(),
             ViewSource::Offline(GraphInput::File(path)) if path == PathBuf::from("g.json")
         ));
         assert!(matches!(
-            resolve_view_source(Some(PathBuf::from("-")), false, &b"{}"[..], false).unwrap(),
+            resolve_view_source(Some(PathBuf::from("-")), false, false, &b"{}"[..], false)
+                .unwrap(),
             ViewSource::Offline(GraphInput::Bytes(bytes)) if bytes == b"{}"
         ));
-        assert!(resolve_view_source(Some(PathBuf::from("-")), false, &b""[..], true).is_err());
-        assert!(resolve_view_source(Some(PathBuf::from("-")), false, &b" \n"[..], false).is_err());
-        // Piped non-empty stdin without explicit live flags uses offline mode.
+        assert!(
+            resolve_view_source(Some(PathBuf::from("g.json")), false, true, &b""[..], true)
+                .is_err()
+        );
+        assert!(
+            resolve_view_source(Some(PathBuf::from("-")), false, true, &b"{}"[..], false).is_err()
+        );
+        assert!(
+            resolve_view_source(Some(PathBuf::from("-")), false, false, &b""[..], true).is_err()
+        );
+        assert!(
+            resolve_view_source(Some(PathBuf::from("-")), false, false, &b" \n"[..], false)
+                .is_err()
+        );
+        // Piped non-empty stdin without explicit live flags or --ssh uses offline mode.
         assert!(matches!(
-            resolve_view_source(None, false, &b"{}"[..], false).unwrap(),
+            resolve_view_source(None, false, false, &b"{}"[..], false).unwrap(),
             ViewSource::Offline(GraphInput::Bytes(bytes)) if bytes == b"{}"
         ));
         // Empty redirected stdin (e.g. /dev/null in scripts) falls through to live mode.
         assert!(matches!(
-            resolve_view_source(None, false, &b""[..], false).unwrap(),
+            resolve_view_source(None, false, false, &b""[..], false).unwrap(),
             ViewSource::Live
         ));
         // Terminal stdin uses live mode.
         assert!(matches!(
-            resolve_view_source(None, false, &b""[..], true).unwrap(),
+            resolve_view_source(None, false, false, &b""[..], true).unwrap(),
             ViewSource::Live
         ));
-        // Explicit live flags ignore redirected stdin and stay in live mode.
+        // Explicit live flags or --ssh stay in live mode even when stdin is redirected.
         assert!(matches!(
-            resolve_view_source(None, true, &b"{}"[..], false).unwrap(),
+            resolve_view_source(None, true, false, &b"{}"[..], false).unwrap(),
+            ViewSource::Live
+        ));
+        assert!(matches!(
+            resolve_view_source(None, false, true, &b"{}"[..], false).unwrap(),
             ViewSource::Live
         ));
     }

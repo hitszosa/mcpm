@@ -71,7 +71,7 @@ mcpm-tools mods dep-graph view [OPTIONS] [LOADER:MODID]...
 
 | Option | Description |
 | --- | --- |
-| `-i`, `--from-file <FILE>` | Inspect a locally saved graph JSON (alias: `--input`); pass `-` to read from stdin. Conflicts with all live-build options below. |
+| `-i`, `--from-file <FILE>` | Inspect a locally saved graph JSON (alias: `--input`); pass `-` to read from stdin. Conflicts with `--ssh` and all live-build options below. |
 | `-d`, `--directory <DIR>` | Mod directory to scan in live mode. Defaults to `.`. |
 | `-l`, `--loader <LOADER>` / `-L`, `--loaders <LOADERS>` | Restrict loaders in live mode. |
 | `--no-cache` / `--cache-dir <PATH>` | Read-only cache controls in live mode. |
@@ -113,7 +113,7 @@ mcpm-tools mods dep-graph build ./mods | mcpm-tools mods dep-graph view --proble
 
 ### Live and offline mode selection
 
-- Passing `-i` / `--from-file` (or `--input`) selects local offline mode; `-` reads from stdin. It cannot be combined with `-d`, `-l`, `-L`, `--no-cache`, `--cache-dir`, `--include-disabled`, `--external`, or `--parallelism`.
+- Passing `-i` / `--from-file` (or `--input`) selects local offline mode; `-` reads from stdin. It cannot be combined with `--ssh`, `-d`, `-l`, `-L`, `--no-cache`, `--cache-dir`, `--include-disabled`, `--external`, or `--parallelism`.
 - When `-i` is omitted, no live options or `--ssh` are specified, and stdin is non-terminal with non-empty data, the command reads graph JSON from stdin in offline mode to preserve `build | view` pipelines.
 - Otherwise, the command runs in live mode, building the graph on the target host and returning only the filtered tree.
 
@@ -163,6 +163,6 @@ mcpm-tools mods dep-graph build ./mods | mcpm-tools mods dep-graph stats --raw -
 nodes	primary	nested	external	edges	empty_nodes	identification_failures
 ```
 
-Runs locally without reading any mod directory. Returns an error if `FILE` is omitted and stdin is a terminal or empty.
+Runs locally without reading any mod directory, and rejects `--ssh`. Returns an error if `FILE` is omitted and stdin is a terminal or empty.
 
 See [common options](../README.md#common-options) for global output, color, and logging flags.

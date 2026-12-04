@@ -1,10 +1,10 @@
 //! Iterative dependency tree expansion, folding shared nodes and cycles before display.
 
 use super::super::*;
-use super::super::matching;
+use super::super::{matching, problems::relation_order};
 use super::{filter::visibility::Visibility, sort_key};
 use mcpm_lib::local::mcmod::dependency::{
-    Dependency, DependencyKind,
+    Dependency,
     graph::{DependencyGraph, candidate::DependencyCandidate, identifier::DependencyIdentifier},
 };
 use std::collections::{HashMap, HashSet};
@@ -302,14 +302,4 @@ fn reverse_edges<'a>(
             depth: depth + 1,
         })
         .collect()
-}
-fn relation_order(kind: DependencyKind) -> usize {
-    match kind {
-        DependencyKind::Required => 0,
-        DependencyKind::Optional => 1,
-        DependencyKind::Recommended => 2,
-        DependencyKind::Suggested => 3,
-        DependencyKind::Breaks => 4,
-        DependencyKind::Conflicts => 5,
-    }
 }
