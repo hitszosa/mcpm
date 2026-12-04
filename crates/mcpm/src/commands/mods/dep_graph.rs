@@ -17,7 +17,7 @@ use std::path::PathBuf;
 pub(super) type DepGraphArgs = dep_graph::DepGraphArgs<BuildArgs>;
 #[derive(Args, Debug)]
 pub(super) struct BuildArgs {
-    /// Host directory containing .jar and .jar.disabled files (not scanned recursively).
+    /// Host directory containing mod files (enabled .jar files are scanned; not recursive).
     #[arg(value_name = "DIR")]
     directory: PathBuf,
     #[command(flatten)]

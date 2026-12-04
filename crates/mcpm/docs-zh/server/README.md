@@ -50,7 +50,7 @@ Server 命令族覆盖 Minecraft 服务端的创建、登记、加载器安装�
 | 命令 | 用途 | 文档 |
 | --- | --- | --- |
 | `stash` | 保存、校验、查看与切换 `mods/` 完整快照（`create` / `switch` / `status` / `list` / `info` / `rename` / `delete` / `verify`）。 | [Stash](stash.md) |
-| `mods` | 结合服务端身份检查、缓存、依赖分析与远程检索 Mod（文档尚在旧目录）。 | [服务端 Mod](../legacy/server/mods.md)、[Mod 来源](../legacy/server/source.md) |
+| `mods` | 结合服务端身份检查、缓存、依赖分析，以及在远程平台搜索、下载与识别 Mod。 | [服务端 Mod 来源](mods-source.md)、[服务端 Mod（旧文档）](../legacy/server/mods.md) |
 
 ### 杂项（Other）
 
@@ -86,8 +86,8 @@ mcpm stop -s ./server -t 60s --kill-on-timeout
 | 目标传入方式 | 适用命令 |
 | --- | --- |
 | 位置参数 `<PATH>` | `new`、`init`、`info` |
-| `-s` / `--server <PATH>` | `add-loader`、`launch`、`attach`、`status`、`logs`、`exec`、`stop`、`kill`、`wait` |
-| `--server <PATH>` | `stash`（`mods` 各子命令见对应文档） |
+| `-s` / `--server <PATH>` | `add-loader`、`launch`、`attach`、`status`、`logs`、`exec`、`stop`、`kill`、`wait`、`mods` |
+| `--server <PATH>` | `stash` |
 
 ## 共用输出约定
 

@@ -1,7 +1,9 @@
 //! Operation-local lazy providers; all verified hits are collected before any miss is requested.
 
 use super::{PreparedIdentification, QueryResult, SourceResolution, SourceResult};
-use crate::operations::mods::source::{Configuration, Description, build_source_with_config};
+use crate::operations::mods::source::{
+    Configuration, Description, build_source_with_config, join_ordered,
+};
 use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::PortableError;
 use mcpm_lib::source::{Source, SourceId, SourcesHttpConfig, SummaryRequirements};
@@ -103,40 +105,28 @@ impl Sources {
                 }
             })
             .collect();
-        for (source, result) in self.sources.iter().zip(&mut results) {
-            if matches!(result.resolution, SourceResolution::Cached(_)) {
-                continue;
-            }
-            let outcome = match &source.description {
-                Err(error) => Err(error.clone()),
-                Ok(description) => {
-                    let client = source
-                        .client
-                        .get_or_init(|| async {
-                            build_source_with_config(&source.configuration, &self.http_config)
-                                .map_err(|error| Arc::new(PortableError::from(error)))
-                        })
-                        .await;
-                    match client {
-                        Err(error) => Err(error.clone()),
-                        Ok(client) => client
-                            .identify_summary(&prepared.summary)
-                            .await
-                            .with_context(|| {
-                                format!("source identification failed for {}", description.id.0)
-                            })
-                            .map_err(|error| Arc::new(PortableError::from(error))),
-                    }
+        let requests = self
+            .sources
+            .iter()
+            .zip(&mut results)
+            .filter(|(_, result)| !matches!(result.resolution, SourceResolution::Cached(_)))
+            .map(|(source, result)| async {
+                let outcome = source.identify(prepared, &self.http_config).await;
+                let failed = outcome.is_err();
+                result.resolution = match outcome {
+                    Ok(file) => SourceResolution::Queried(file),
+                    Err(error) => SourceResolution::Failed(error),
+                };
+                failed
+            });
+        if stop_on_error {
+            for request in requests {
+                if request.await {
+                    break;
                 }
-            };
-            let failed = outcome.is_err();
-            result.resolution = match outcome {
-                Ok(file) => SourceResolution::Queried(file),
-                Err(error) => SourceResolution::Failed(error),
-            };
-            if failed && stop_on_error {
-                break;
             }
+        } else {
+            join_ordered(requests).await;
         }
         QueryResult { sources: results }
     }
@@ -146,4 +136,101 @@ struct PlannedSource {
     configuration: Configuration,
     description: Result<Description, Arc<PortableError>>,
     client: OnceCell<Client>,
+}
+
+impl PlannedSource {
+    async fn identify(
+        &self,
+        prepared: &PreparedIdentification,
+        http_config: &SourcesHttpConfig,
+    ) -> Result<Option<mcpm_lib::source::FileMatch>, Arc<PortableError>> {
+        let description = self.description.as_ref().map_err(Arc::clone)?;
+        let client = self
+            .client
+            .get_or_init(|| async {
+                build_source_with_config(&self.configuration, http_config)
+                    .map_err(|error| Arc::new(PortableError::from(error)))
+            })
+            .await
+            .as_ref()
+            .map_err(Arc::clone)?;
+        client
+            .identify_summary(&prepared.summary)
+            .await
+            .with_context(|| format!("source identification failed for {}", description.id.0))
+            .map_err(|error| Arc::new(PortableError::from(error)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operations::mods::source::test_source::{Calls, Rendezvous, TestSource};
+    use mcpm_lib::source::FileSummary;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn identifies_misses_concurrently_in_selection_order_and_skips_cached_providers() {
+        let calls = Calls::default();
+        let mut prepared = PreparedIdentification {
+            summary: FileSummary {
+                size: 1,
+                sha1: "ab".repeat(20),
+                sha256: None,
+                murmur2: Some(1),
+            },
+            cached: Default::default(),
+        };
+        for cached in [false, true] {
+            let sources = Sources::new(vec!["modrinth".into(), "curseforge@".into()]).unwrap();
+            let rendezvous = (!cached).then(Rendezvous::pair);
+            for source in &sources.sources {
+                let id = source.description.as_ref().unwrap().id.clone();
+                source
+                    .client
+                    .set(Ok(Box::new(TestSource {
+                        id,
+                        calls: calls.clone(),
+                        fail_on: None,
+                        rendezvous: rendezvous.clone(),
+                    })))
+                    .unwrap_or_else(|_| panic!("client already initialized"));
+            }
+            let result =
+                tokio::time::timeout(Duration::from_secs(3), sources.identify(&prepared, false))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                result
+                    .sources
+                    .iter()
+                    .map(|s| s.source.0.as_str())
+                    .collect::<Vec<_>>(),
+                ["modrinth", "curseforge"]
+            );
+            let observed = std::mem::take(&mut *calls.lock().unwrap());
+            assert!(
+                matches!(result.sources[0].resolution, SourceResolution::Queried(Some(ref file)) if file.reference.project.source.0 == "modrinth")
+            );
+            if cached {
+                assert_eq!(observed, [("modrinth".into(), "identify")]);
+                assert!(matches!(
+                    result.sources[1].resolution,
+                    SourceResolution::Cached(_)
+                ));
+            } else {
+                assert_eq!(
+                    observed,
+                    [
+                        ("curseforge".into(), "identify"),
+                        ("modrinth".into(), "identify")
+                    ]
+                );
+                let SourceResolution::Queried(Some(file)) = &result.sources[1].resolution else {
+                    panic!("expected provider match")
+                };
+                prepared.cached.insert("curseforge".into(), file.clone());
+            }
+        }
+    }
 }

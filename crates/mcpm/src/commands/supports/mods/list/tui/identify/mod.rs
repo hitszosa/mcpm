@@ -1,11 +1,11 @@
-//! Adapts the Host identification stream to per-source list presentation and file-level facts.
+//! Adapts the Host identification stream to dynamic per-source list presentation and file-level facts.
 
 use crate::commands::source_support::identify::Location;
 use anyhow::Result;
 use mcpm_backend::operations::mods::{
     identification::{QueryResult, SourceResolution},
     source::{
-        Configuration,
+        Configuration, Description,
         identify::{Event, Identify, Input, Target},
     },
 };
@@ -19,32 +19,20 @@ use std::{
 };
 use tracing::Instrument;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Platform {
-    Modrinth,
-    CurseForge,
+#[derive(Clone, Debug)]
+pub(super) struct ConfiguredSource {
+    pub configuration: Configuration,
+    pub id: String,
+    pub name: String,
 }
-impl Platform {
-    pub(super) const ALL: [Self; 2] = [Self::Modrinth, Self::CurseForge];
 
-    pub(super) fn index(self) -> usize {
-        match self {
-            Self::Modrinth => 0,
-            Self::CurseForge => 1,
-        }
-    }
-
-    pub(super) fn id(self) -> &'static str {
-        match self {
-            Self::Modrinth => "modrinth",
-            Self::CurseForge => "curseforge",
-        }
-    }
-
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Modrinth => "Modrinth",
-            Self::CurseForge => "CurseForge",
+impl ConfiguredSource {
+    pub(super) fn from_described(configuration: Configuration, description: Description) -> Self {
+        let name = description.display_name().to_owned();
+        Self {
+            configuration,
+            id: description.id.0,
+            name,
         }
     }
 }
@@ -149,27 +137,22 @@ pub(super) enum Update {
 /// The TUI consumes the same Host operation as the source identify command.
 pub(super) fn start(
     paths: Vec<PathBuf>,
+    sources: Vec<Configuration>,
     parallelism: Option<usize>,
     location: Location<'_>,
 ) -> Result<Receiver<Update>> {
     let (sender, receiver) = channel();
     let count = paths.len();
-    if count == 0 {
+    if count == 0 || sources.is_empty() {
         return Ok(receiver);
     }
     let executor = location.executor.clone();
-    let curseforge_key = crate::config::get().sources.curseforge_api_key();
     let input = Input {
         target: Target::Paths {
             paths,
             cache: location.cache.cloned(),
         },
-        sources: Platform::ALL
-            .into_iter()
-            .map(|platform| {
-                Configuration::from(platform.id()).with_default_curseforge_key(curseforge_key)
-            })
-            .collect(),
+        sources,
         force: false,
         parallelism,
     };

@@ -273,7 +273,7 @@ Protocol version 5 requires both endpoints to be upgraded together. Clients vali
 - [`server.mods.info/deps`](server/mods.md): server-owned scope with the shared inspection event stream.
 - [`server.mods.list`](server/mods.md#list): server-owned selections, streamed progress and records, local TUI/Console/Raw.
 - [`server.mods.cache`](server/mods.md#cache): server-scoped explicit archive imports and metadata refresh, executed on the file host.
-- [`server.mods.source.search/files/identify`](server/source.md#ssh): remote compatibility or file summaries, local provider requests and credentials.
+- [`server.mods.source.search/files/identify`](../server/mods-source.md#remote-execution-ssh-and-remote-workspace): remote compatibility or file summaries, local provider requests and credentials.
 
 Malformed requests and server metadata loading failures use terminal `handler_failed`. Selection and scan errors may be business events while valid results continue. Cancellation or execution/transport failure does not emit a business completion event. Errors are always displayed independently of remote-log visibility and produce a nonzero exit status.
 

@@ -17,8 +17,10 @@ mcpm-tools mods [OPTIONS] <COMMAND>
 | [`digest`](../server/mods.md#digests) | Compute file size, SHA-1 and optional Murmur2; also available with server-scoped selection. |
 | [`deps`](deps.md) | Show direct dependency declarations and their archive sources. |
 | [`dep-graph`](dep-graph.md) | Build graphs, validate snapshots, or display a mod dependency tree. |
-| [`source search`](source-search.md) | Search CurseForge / Modrinth projects with shared expressions. |
-| [`source identify`](source-identify.md) | Identify file contents with ordered concurrency and SSH support. |
+| [`source search`](../../mods/source.md#mcpm-tools-mods-source-search) | Search CurseForge / Modrinth projects with shared expressions. |
+| [`source files`](../../mods/source.md#mcpm-tools-mods-source-files) | Browse remote project files with multi-source resolution and dependencies. |
+| [`source download`](../../mods/source.md#mcpm-tools-mods-source-download) | Download verified mod archives from configured remote sources. |
+| [`source identify`](../../mods/source.md#mcpm-tools-mods-source-identify) | Identify file contents with ordered concurrency and SSH support. |
 
 ## SSH connections
 

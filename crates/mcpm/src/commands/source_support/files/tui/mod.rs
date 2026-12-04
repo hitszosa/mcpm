@@ -23,6 +23,13 @@ mod input;
 mod tests;
 mod view;
 
+struct RequestContext<'a> {
+    executor: &'a Executor,
+    source: &'a Configuration,
+    runtime: &'a Runtime,
+    server: Option<&'a ServerContext>,
+}
+
 pub(in crate::commands::source_support) fn run(
     executor: &Executor,
     source: &Configuration,
@@ -33,13 +40,15 @@ pub(in crate::commands::source_support) fn run(
     server: Option<&ServerContext>,
 ) -> Result<()> {
     browse(
-        executor,
-        source,
-        runtime,
+        RequestContext {
+            executor,
+            source,
+            runtime,
+            server,
+        },
         query,
         projects,
         selected_file,
-        server,
         Screen::new()?,
     )
 }
@@ -61,7 +70,7 @@ pub(in crate::commands) fn open_selected(
         runtime,
         config::files(
             executor,
-            source,
+            std::slice::from_ref(source),
             Project::Known(reference.project.clone()),
             &query,
             Some(reference.id.0.clone()),
@@ -77,9 +86,12 @@ pub(in crate::commands) fn open_selected(
     )?;
     if let Some(result) = result {
         browse(
-            executor,
-            source,
-            runtime,
+            RequestContext {
+                executor,
+                source,
+                runtime,
+                server: None,
+            },
             query,
             vec![(
                 reference.project.id.0.clone(),
@@ -87,7 +99,6 @@ pub(in crate::commands) fn open_selected(
                 result.page,
             )],
             result.selected,
-            None,
             screen,
         )?;
     }
@@ -206,13 +217,10 @@ impl Browser {
 }
 
 fn browse(
-    executor: &Executor,
-    source: &Configuration,
-    runtime: &Runtime,
+    ctx: RequestContext<'_>,
     mut query: FileQuery,
     mut projects: Vec<(String, ProjectRef, FilePage)>,
     selected_file: Option<ProjectFile>,
-    server: Option<&ServerContext>,
     mut screen: Screen,
 ) -> Result<()> {
     let mut current = 0;
@@ -284,8 +292,8 @@ fn browse(
         pending.offset = offset;
         let backwards = offset < page.offset;
         match request::wait(
-            runtime,
-            config::file_page(executor, source, reference, &pending, server),
+            ctx.runtime,
+            config::file_page(ctx.executor, ctx.source, reference, &pending, ctx.server),
             "Fetching files...",
             |loading| {
                 browser.status = Some((loading.to_owned(), Role::Muted).into());

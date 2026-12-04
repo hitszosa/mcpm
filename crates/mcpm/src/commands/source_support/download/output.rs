@@ -57,7 +57,7 @@ impl<W: Write> Presentation<W> {
             writeln!(
                 fields,
                 "Source: {} {} {}",
-                style.secondary(text(&record.source.0)),
+                style.source(&record.source.0, &text(&record.source.0)),
                 text(&record.reference.project.id.0),
                 style.muted(format!("@file:{}", text(&record.reference.id.0)))
             )?;

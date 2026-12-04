@@ -50,7 +50,7 @@ Commands follow the five sections shown by `mcpm --help`:
 | Command | Purpose | Documentation |
 | --- | --- | --- |
 | `stash` | Save, verify, inspect, and switch complete `mods/` snapshots (`create` / `switch` / `status` / `list` / `info` / `rename` / `delete` / `verify`). | [Stash](stash.md) |
-| `mods` | Inspect, cache, verify dependencies, and search remote sources using server metadata (legacy docs). | [Server mods](../legacy/server/mods.md), [Server sources](../legacy/server/source.md) |
+| `mods` | Inspect, cache, verify dependencies, and query/download/identify mods from remote sources using server metadata. | [Server mod sources](mods-source.md), [Server mods (legacy)](../legacy/server/mods.md) |
 
 ### Other
 
@@ -86,8 +86,8 @@ When the target path is omitted, every server command defaults to the current di
 | How to specify the target | Commands |
 | --- | --- |
 | Positional `<PATH>` | `new`, `init`, `info` |
-| `-s` / `--server <PATH>` | `add-loader`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait` |
-| `--server <PATH>` | `stash` (see individual pages for `mods` subcommands) |
+| `-s` / `--server <PATH>` | `add-loader`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`, `mods` |
+| `--server <PATH>` | `stash` |
 
 ## Shared output conventions
 

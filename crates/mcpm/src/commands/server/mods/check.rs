@@ -27,6 +27,8 @@ pub(super) fn run(args: CheckArgs, ssh: SshArgs) -> Result<()> {
             BuildInput {
                 scope,
                 external: Vec::new(),
+                include_disabled: false,
+                parallelism: None,
             },
         )
         .await?;

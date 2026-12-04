@@ -1,74 +1,117 @@
 //! Builds dependency graphs from directories, retaining skipped identification failures.
 
 use anyhow::{Context, Result};
+use mcpm_exec::error::ErrorReport;
 
 use crate::local::{
-    mcmod::{self, IdentificationErrorAction, ModDirectory},
+    mcmod::{self, IdentificationErrorAction, ModDirectory, ModEntry, ModMeta},
     modloader::ModLoaderKind,
+    runtime::RuntimeEnvironment,
 };
 
 use super::DependencyGraph;
 
-// Preserve the original public path for graph diagnostics.
 pub use super::diagnostic::IdentificationFailure;
 
-/// Builds a declaration graph from a directory and its declared nested archives.
-/// Files not recognized by the supplied loaders are ignored. Identification
-/// failures use Skip: successful records survive and later loaders/files are tried.
-/// Skipped failures are retained on the graph to expose incomplete identification.
-/// The callback receives each original error chain before it is recorded and skipped.
-/// No external candidates are inferred from unresolved references.
+/// Configuration for directory dependency graph construction.
+#[derive(Debug, Clone, Copy)]
+pub struct BuildOptions<'a> {
+    /// Whether disabled mod files (`.jar.disabled`) participate in graph construction.
+    pub include_disabled: bool,
+    /// Shared runtime resources used for read-only mod cache lookups.
+    pub environment: &'a RuntimeEnvironment,
+    /// Maximum number of outer mod files inspected concurrently (`0` is treated as `1`).
+    pub parallelism: usize,
+}
+
+impl<'a> BuildOptions<'a> {
+    /// Inspects enabled files serially with the supplied runtime resources.
+    pub fn new(environment: &'a RuntimeEnvironment) -> Self {
+        Self {
+            include_disabled: false,
+            environment,
+            parallelism: 1,
+        }
+    }
+
+    pub fn with_include_disabled(mut self, include_disabled: bool) -> Self {
+        self.include_disabled = include_disabled;
+        self
+    }
+
+    pub fn with_parallelism(mut self, parallelism: usize) -> Self {
+        self.parallelism = parallelism;
+        self
+    }
+}
+
+/// Builds a declaration graph from outer files and their declared nested archives.
+/// Skipped loader errors are reported to the caller and retained in the graph.
 pub fn build(
     directory: &ModDirectory,
     loaders: &[ModLoaderKind],
-    on_error: impl FnMut(&anyhow::Error),
+    options: &BuildOptions<'_>,
+    on_error: impl FnMut(anyhow::Error),
 ) -> Result<DependencyGraph> {
-    build_with_progress(directory, loaders, on_error, |_, _| Ok(()), || Ok(()))
+    build_with_progress(
+        directory,
+        loaders,
+        options,
+        on_error,
+        |_, _| Ok(()),
+        || Ok(()),
+    )
 }
 
-/// Builds a graph with file-level progress. Reports `(0, total)` after enumeration,
-/// then `(completed, total)` after each file, including unrecognized files.
-/// Callbacks carry no terminal or presentation policy. A failed checkpoint or
-/// progress callback stops construction before another file is opened. Checkpoints
-/// run before directory enumeration and before each file; an in-flight file is
-/// not interrupted.
+/// Reports initial progress and each completed outer file on the calling thread.
+/// Checkpoint and progress errors stop the build after in-flight inspections finish.
 pub fn build_with_progress(
     directory: &ModDirectory,
     loaders: &[ModLoaderKind],
-    mut on_error: impl FnMut(&anyhow::Error),
+    options: &BuildOptions<'_>,
+    mut on_error: impl FnMut(anyhow::Error),
     mut on_progress: impl FnMut(usize, usize) -> Result<()>,
-    mut checkpoint: impl FnMut() -> Result<()>,
+    checkpoint: impl Fn() -> Result<()>,
 ) -> Result<DependencyGraph> {
-    let mut graph = DependencyGraph::new();
     checkpoint()?;
-    let entries = directory.entries()?;
+    options.environment.mods_cache()?;
+    let mut entries = directory.entries()?;
+    entries.retain(|entry| options.include_disabled || entry.is_enabled());
     let total = entries.len();
+    tracing::debug!(
+        total,
+        include_disabled = options.include_disabled,
+        parallelism = options.parallelism.max(1),
+        "Building dependency graph"
+    );
     on_progress(0, total)?;
-    for (index, entry) in entries.into_iter().enumerate() {
-        checkpoint()?;
-        let path = entry.path().to_owned();
-        let mut file = mcmod::open(
-            entry,
-            loaders,
-            &crate::local::runtime::RuntimeEnvironment::new().with_mods_cache(None),
-            |entry, loader, _, error| {
-                on_error(error);
-                graph.identification_failures.push(IdentificationFailure {
-                    path: entry.path().to_owned(),
-                    loader: loader.as_str().to_owned(),
-                    error: mcpm_exec::error::ErrorReport::capture(error),
-                });
-                IdentificationErrorAction::Skip
-            },
-        )
-        .with_context(|| format!("failed to build dependency graph from {path:?}"))?
-        .file;
-        file.metadata
-            .sort_by(|left, right| left.loader.as_str().cmp(right.loader.as_str()));
-        for metadata in &file.metadata {
+
+    let mut results = Vec::with_capacity(total);
+    results.resize_with(total, || None);
+    let mut completed = 0;
+    crate::blocking::run(
+        total,
+        options.parallelism,
+        |index| inspect_entry(&entries[index], loaders, options),
+        checkpoint,
+        |index, inspected| {
+            let inspected = inspected?;
+            for failure in &inspected.failures {
+                on_error(failure.error.clone().into_error());
+            }
+            results[index] = Some(inspected);
+            completed += 1;
+            on_progress(completed, total)
+        },
+    )?;
+
+    let mut graph = DependencyGraph::new();
+    for result in results {
+        let inspected = result.expect("successful run delivers every inspection");
+        for metadata in &inspected.metadata {
             graph.add_modfile(metadata);
         }
-        on_progress(index + 1, total)?;
+        graph.identification_failures.extend(inspected.failures);
     }
     graph.identification_failures.sort_by(|left, right| {
         left.path
@@ -77,3 +120,42 @@ pub fn build_with_progress(
     });
     Ok(graph)
 }
+
+// region: inspect_entry
+
+fn inspect_entry(
+    entry: &ModEntry,
+    loaders: &[ModLoaderKind],
+    options: &BuildOptions<'_>,
+) -> Result<InspectedEntry> {
+    let mut failures = Vec::new();
+    let mut file = mcmod::open(
+        entry.clone(),
+        loaders,
+        options.environment,
+        |entry, loader, _, error| {
+            failures.push(IdentificationFailure {
+                path: entry.path().to_owned(),
+                loader: loader.as_str().to_owned(),
+                error: ErrorReport::capture(error),
+            });
+            IdentificationErrorAction::Skip
+        },
+    )
+    .with_context(|| format!("failed to build dependency graph from {:?}", entry.path()))?
+    .file;
+    file.metadata
+        .sort_by(|left, right| left.loader.as_str().cmp(right.loader.as_str()));
+    failures.sort_by(|left, right| left.loader.cmp(&right.loader));
+    Ok(InspectedEntry {
+        metadata: file.metadata,
+        failures,
+    })
+}
+
+struct InspectedEntry {
+    metadata: Vec<ModMeta>,
+    failures: Vec<IdentificationFailure>,
+}
+
+// endregion

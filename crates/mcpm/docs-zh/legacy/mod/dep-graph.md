@@ -6,7 +6,7 @@
 mcpm-tools mods dep-graph build [OPTIONS] <DIR>
 ```
 
-扫描指定目录中的 `.jar` 和 `.jar.disabled` 文件，并递归识别各 Loader 声明的内嵌 JAR。不会递归扫描文件系统子目录。未被所选 Loader 识别的有效归档被跳过。所有 Loader 识别失败（包括归档读取或元数据解析失败）统一使用 Skip：继续尝试其他 Loader 和后续文件，保留成功记录并导出图。目录扫描和输出错误仍会导致命令失败。
+默认扫描指定目录中启用状态的 `.jar` 文件（默认跳过 `.jar.disabled`），并递归识别各 Loader 声明的内嵌 JAR。不会递归扫描文件系统子目录。未被所选 Loader 识别的有效归档被跳过。所有 Loader 识别失败（包括归档读取或元数据解析失败）统一使用 Skip：继续尝试其他 Loader 和后续文件，保留成功记录并导出图。目录扫描和输出错误仍会导致命令失败。
 
 ```sh
 mcpm-tools mods dep-graph build mods/
@@ -38,7 +38,7 @@ Mod 候选包含 `modinfo`（名称、Mod ID 和版本）及 `outgoing`。每条
 
 写入格式版本 2，错误包含 `message`、有序 `causes` 及可选递归 `branches`。读取兼容版本 1；旧错误字符串作为一个完整消息保留，不拆分推测原因层级。
 
-反向索引和运行时 Loader 实例不写入文件。输出表示声明关系，不判断版本是否满足、不选择实际加载候选，也不将依赖环认定为加载顺序错误。已禁用文件仍会产生候选，当前 JSON 不记录文件启用状态或来源路径。读取和校验图文件使用下述 `test` 子命令。
+反向索引和运行时 Loader 实例不写入文件。输出表示声明关系，不判断版本是否满足、不选择实际加载候选，也不将依赖环认定为加载顺序错误。已禁用的 `.jar.disabled` 文件默认跳过，当前 JSON 不记录文件启用状态或来源路径。读取和校验图文件使用下述 `test` 子命令。
 
 ## 校验并恢复快照
 
@@ -115,7 +115,7 @@ mcpm-tools mods dep-graph view -i graph.json --duplicate-primary --rule required
 - `--type`／`--types` 和 `--rule` 只约束依赖边，不改变节点的重复判定；隐藏的边不会成为上下文路径。显式 `--ignore`／`--ignores` 也会关闭相应节点的重复问题选择。
 - `--reverse` 沿反向路径保留问题上下文；重复根仍展示 Primary 证据叶节点，这些叶节点不展开正向依赖。
 - 候选总数取自完整节点，可能包含被问题筛选隐藏的 Nested/External；重复标记单独给出 Primary 数量。
-- 不改变“任一 candidate 满足则依赖匹配”的规则，不选择实际加载候选。重复由现有图数据派生，不改变快照格式；图中来自 `.jar.disabled` 的 Primary 也参与计数，因为现有快照不保存启用状态。
+- 不改变“任一 candidate 满足则依赖匹配”的规则，不选择实际加载候选。重复由现有图数据派生，不改变快照格式；构图默认跳过 `.jar.disabled`，若快照显式包含了已禁用文件，其 Primary 同样参与计数（现有快照不保存启用状态）。
 - 服务器的 `mcpm mods dep-graph view` 使用相同参数和判定；`mcpm mods check` 自动采用相同的 `--problem` 范围。
 
 ### 被依赖树

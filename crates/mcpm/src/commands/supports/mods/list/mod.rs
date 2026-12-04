@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use thiserror::Error;
 
-use crate::commands::source_support::identify::Location;
+use crate::commands::source_support::{SourcesArgs, identify::Location};
 use crate::{progress, terminal};
 
 use super::source_path::PathArgs;
@@ -39,6 +39,8 @@ pub(in crate::commands) struct ListDisplayArgs {
         help_heading = "Loading options"
     )]
     identify_parallelism: Option<std::num::NonZeroUsize>,
+    #[command(flatten, next_help_heading = "Loading options")]
+    sources: SourcesArgs,
     /// Expand all branches in TUI; print every mod declaration in Console and Raw. Console also lists ignored filenames.
     #[arg(short = 'E', long, help_heading = "Style options")]
     expanded: bool,
@@ -64,7 +66,12 @@ pub(in crate::commands) struct ListDisplayArgs {
 #[derive(Args, Debug)]
 pub(in crate::commands) struct ListLoadingArgs {
     /// Maximum simultaneous outer-JAR inspections, locally or on the SSH host.
-    #[arg(short = 'p', long, value_name = "COUNT", help_heading = "Loading options")]
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "COUNT",
+        help_heading = "Loading options"
+    )]
     parallelism: Option<std::num::NonZeroUsize>,
 }
 impl ListLoadingArgs {
@@ -88,6 +95,12 @@ pub(in crate::commands) fn run(
     args: ListDisplayArgs,
     ssh: crate::ssh::SshArgs,
 ) -> Result<()> {
+    let interactive = terminal::stdout_is_tty() && terminal::stderr_is_tty() && !args.no_ui;
+    let selected_sources = if interactive {
+        Some(args.sources.selected_described()?)
+    } else {
+        None
+    };
     let runtime = crate::commands::execution::Runtime::new()?;
     let (executor, files, counts, source_loaders, hidden, cache) = runtime.block_on(async {
         let executor = super::target::executor(&mut input.scope, ssh).await?;
@@ -131,24 +144,31 @@ pub(in crate::commands) fn run(
             completion.context("missing Mod list completion")?;
         Ok::<_, anyhow::Error>((executor, files, counts, source_loaders, hidden, cache))
     })?;
-    present(
+    present_with_sources(
         files,
         hidden,
         args,
         counts,
         source_loaders,
+        selected_sources,
         Location::new(&executor, cache.as_ref()),
     )
 }
 
 /// Shared filtering, layout and summary for path-based and query-based listing.
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
-pub(in crate::commands) fn present(
+fn present_with_sources(
     files: Vec<ListedFile>,
     hide_unrecognized: bool,
     args: ListDisplayArgs,
     counts: Counts,
     source_loaders: Vec<String>,
+    selected_sources: Option<
+        Vec<(
+            mcpm_backend::operations::mods::source::Configuration,
+            mcpm_backend::operations::mods::source::Description,
+        )>,
+    >,
     location: Location<'_>,
 ) -> Result<()> {
     let Counts {
@@ -213,12 +233,21 @@ pub(in crate::commands) fn present(
     tracing::debug!(?columns, ?width, color, expanded = args.expanded, index_type = ?args.index_type, "Selected mod list layout");
     let presented = std::time::Instant::now();
     if interactive {
-        tracing::info!(files = files.len(), "Opening mod list TUI");
+        let sources = match selected_sources {
+            Some(sources) => sources,
+            None => args.sources.selected_described()?,
+        };
+        tracing::info!(
+            files = files.len(),
+            sources = sources.len(),
+            "Opening mod list TUI"
+        );
         tui::run(
             &files,
             &columns,
             options,
             &source_loaders,
+            sources,
             args.identify_parallelism.map(std::num::NonZeroUsize::get),
             args.filter.unwrap_or_default(),
             tui::Summary {

@@ -18,6 +18,7 @@ mcpm manages Minecraft servers, clients, mods, and caches.
 | Document | Scope |
 | --- | --- |
 | [Server commands](server/README.md) | Server creation, registration, configuration updates, operations, automation, and stash snapshots. |
+| [Remote mod sources](mods/source.md) | Multi-source Modrinth and CurseForge project search, file browsing, downloads, and content-based identification. |
 | [Legacy command reference](legacy/README.md) | Reference docs not yet migrated to the new layout (`client`, `mods`, `cache`, `customize`, and others). |
 | [Recursive command help: `debug all-help`](debug/all-help.md) | Export long help for every command in the active binary. |
 | [mcpmd](../../mcpmd/docs/README.md) | Remote worker (`serve`) and local SSH connection multiplexer (`link`). |

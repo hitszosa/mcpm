@@ -24,6 +24,18 @@ impl Column {
         Self::Url,
     ];
 
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Source => "source",
+            Self::Name => "name",
+            Self::Slug => "slug",
+            Self::Id => "id",
+            Self::Summary => "summary",
+            Self::Url => "url",
+        }
+    }
+
     fn letter(self) -> char {
         match self {
             Self::Index => 'I',
@@ -52,12 +64,12 @@ impl ColumnArgs {
         !self.compact.is_empty() || !self.columns.is_empty()
     }
 
-    pub(super) fn selected(&self) -> Vec<Column> {
+    pub(super) fn selected(&self, include_source_by_default: bool) -> Vec<Column> {
         Column::ALL
             .into_iter()
             .filter(|column| {
                 if !self.is_explicit() {
-                    *column != Column::Source
+                    include_source_by_default || *column != Column::Source
                 } else {
                     self.columns.contains(column)
                         || self.compact.iter().any(|s| s.contains(column.letter()))

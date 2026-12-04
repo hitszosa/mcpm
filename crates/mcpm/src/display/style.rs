@@ -108,6 +108,11 @@ impl OutputStyle {
         self.paint(name, style)
     }
 
+    pub(crate) fn source(&self, id: &str, name: &str) -> String {
+        let style = theme::get().source(id);
+        self.paint(name, style)
+    }
+
     pub(crate) fn paint(&self, value: impl Display, style: Style) -> String {
         if self.color {
             style.style(value).to_string()

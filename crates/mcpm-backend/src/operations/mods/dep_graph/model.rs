@@ -38,6 +38,11 @@ pub struct ExternalInput {
 pub struct BuildInput {
     pub scope: ScopeInput,
     pub external: Vec<ExternalInput>,
+    #[serde(default)]
+    pub include_disabled: bool,
+    /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
+    #[serde(default)]
+    pub parallelism: Option<usize>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum BuildEvent {

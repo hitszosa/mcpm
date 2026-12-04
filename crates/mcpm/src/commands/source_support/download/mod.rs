@@ -48,7 +48,7 @@ pub(in crate::commands) struct CommonArgs {
     #[arg(short = 'f', long)]
     force: bool,
     /// Print TSV column names before the first result in Raw mode; ignored in Console.
-    #[arg(long)]
+    #[arg(short = 'H', long)]
     headers: bool,
 }
 
@@ -106,7 +106,14 @@ impl CommonArgs {
             (None, None) => {}
             (Some(_), Some(_)) => unreachable!("clap conflicts --mod-version with --file-id"),
         }
-        let sources = self.sources.selected()?;
+        let sources = self.sources.selected_described()?;
+        for item in &self.projects {
+            SourcesArgs::ensure_selected_source(&sources, item.source.as_deref(), &item.raw)?;
+        }
+        let sources = sources
+            .into_iter()
+            .map(|(configuration, _)| configuration)
+            .collect();
         Ok(PreparedCommon {
             items: self.projects,
             sources,
@@ -132,10 +139,10 @@ pub(in crate::commands) struct DownloadArgs {
     #[arg(short = 'O', long, value_name = "DIR", conflicts_with = "output")]
     output_dir: Option<PathBuf>,
     /// Filter files by Minecraft version when no explicit file ID is specified.
-    #[arg(long)]
+    #[arg(short = 'g', long)]
     game_version: Option<String>,
     /// Match any loader, e.g. forge,fabric; repeat or separate with commas.
-    #[arg(long, visible_alias = "loaders", value_delimiter = ',')]
+    #[arg(short = 'l', long, visible_alias = "loaders", value_delimiter = ',')]
     loader: Vec<String>,
 }
 
@@ -243,7 +250,10 @@ pub(in crate::commands) fn run_server_install(
     ssh.validate()?;
     let common = common.prepare()?;
     if let Some(name) = &filename {
-        ensure!(common.items.len() == 1, "--name requires exactly one target");
+        ensure!(
+            common.items.len() == 1,
+            "--name requires exactly one target"
+        );
         validate_safe_filename(name)?;
     }
     let query = FileQuery {
