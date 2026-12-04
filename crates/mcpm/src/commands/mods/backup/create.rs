@@ -3,21 +3,57 @@
 use std::{io, num::NonZeroUsize, path::PathBuf};
 
 use anyhow::{Context, Result};
-use clap::Args;
+use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::mods::backup::{
     Create, CreateInput, CreateStorage, PublicationEvent,
 };
+use mcpm_rich::rich;
 
 use super::DisplayArgs;
 use crate::{
     commands::cache_support::FileStrategy,
     display::backup::{self as display, Presentation},
+    help::Help,
 };
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - `SOURCE` must exist; `BACKUP` must be absent or empty with an existing parent. Source, backup, and cache directories must not overlap.
+            - Recursively includes every regular file, including disabled mods and non-JAR files. Empty directories are omitted; symbolic links, special files, and invalid paths are rejected.
+            - Imports source content into the cache without computing `meta` or `ident`. Source files and required cache entries must pass full BLAKE3 verification; independent source files remain writable.
+            - Full backups export read-only `data/` files using `--mode` (default: `hard-link`; `prefer-hard-link` falls back to `copy` only when hard links are unsupported). `-p`/`--parallelism` limits concurrent files per stage (default: `10`).
+            - Failed backups are discarded while completed cache imports remain; corrupt cache contents are never repaired automatically.
+            "
+        ),
+    )
+    .section(
+        "Cache-Only Mode",
+        &rich!(
+            "
+            - `--cache-only` writes only `manifest.mcbackup` without `data/` and conflicts with an explicit `--mode`.
+            - [Manifest-only backups depend on the referenced cache contents](warning): cache cleanup, loss, or corruption can make restoration impossible, and copying the manifest does not copy content or prevent cache removal. Empty manifests have no cache dependency.
+            - Cache-dependency notices are written to stderr, including in Raw mode and with logging disabled.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): per-stage progress and backup summary; `--details` adds per-file fields.
+            - [Raw](primary) (`--raw` or redirected stdout): single-row 9-column TSV (`operation`, `destination`, `files`, `size`, `actual_size`, `shared_size`, `checksum`, `copied`, `hard_linked`); `-H`/`--headers` prints column names.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (one TSV summary on success).\n\n- SOURCE must exist. BACKUP must be absent or empty with an existing parent. Source, backup and cache must not overlap.\n- Recursively includes every regular file, including disabled mods and non-JAR files. Empty directories are omitted; symbolic links, special files and invalid paths are rejected.\n- Copies source content into the cache without computing meta or ident. Source files and the required cache contents must pass full verification. Independent source files remain writable.\n- Full backups export protected data files. --mode controls cache-to-backup transfer (default: hard-link); prefer-hard-link falls back only when hard links are unsupported.\n- --cache-only publishes only manifest.mcbackup, without data/. It conflicts with an explicit --mode.\n- Manifest-only backups depend on the referenced cache contents. Cache cleanup, loss or corruption may make restoration impossible. Copying the manifest does not copy the contents or prevent cache removal. Empty manifests have no content dependency.\n- Risk and cache-dependency notices go to stderr, including in Raw and with logging disabled. No extra confirmation is required.\n- Failed backups are discarded; completed cache imports remain. Corrupt cache contents are not automatically repaired."
-)]
+#[command(after_help = after_help())]
 pub(super) struct CreateArgs {
     /// Existing directory whose files will be backed up recursively.
     source: PathBuf,

@@ -1,127 +1,80 @@
 //! Host-routed streaming launch with independent shim startup and optional attachment.
 
-use crate::{commands::CommandOutcome, ssh::SshArgs};
+use crate::{
+    commands::CommandOutcome,
+    help::{self, Help},
+    ssh::SshArgs,
+};
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, ValueEnum};
 use mcpm_backend::operations::server::shim;
 use mcpm_lib::local::mc::server::authlib_injector::JarPolicy;
 use mcpm_lib::local::mc::server::config::{ConfigurationOverrides, ConfigurationShortcut};
+use mcpm_rich::rich;
 use std::path::PathBuf;
 
-/// Builds the `launch` after-help text.
+/// Builds launch modes, process lifecycle, built-in commands, hints, and input rules.
 fn after_help() -> clap::builder::StyledStr {
-    use super::after_help::{Help, bold};
-
+    let modifier = crate::display::server::attach::modifier_name();
     let mut help = Help::new();
-    help.heading("Modes");
-    help.blank();
-    help.line(&format!("  {} (terminal default)", bold("Inline TUI")));
-    help.line("    Logs scroll above the command area;");
-    help.line(&format!(
-        "    {}+Up/Down adjusts its height.",
-        crate::display::server::attach::modifier_name()
-    ));
-    help.line("    Timestamps and log bodies through WARN are muted;");
-    help.line("    level markers are colored.");
-    help.blank();
-    help.line(&format!("  {} ({})", bold("Console"), bold("--no-ui")));
-    help.line("    Use ordinary console output without the inline interface.");
-    help.blank();
-    help.line(&format!(
-        "  {} ({} or redirected stdout)",
-        bold("Raw"),
-        bold("--raw")
-    ));
-    help.line("    Disable TUI interaction, formatting, colors, progress, and hints.");
-
-    help.blank();
-    help.heading("Process");
-    help.blank();
-    help.line("  Java runs as an independent process, locally or on the selected");
-    help.line("  SSH/Remote host.");
-    help.line(&format!(
-        "  {}: return as soon as Java starts and print its run id;",
-        bold("-D / --detach")
-    ));
-    help.line(&format!(
-        "  combine with {} to wait until done (default) or rcon before returning.",
-        bold("-w / --wait [done|rcon]")
-    ));
-    help.line("  Java keeps running.");
-    help.line(&format!(
-        "  {}: choose how commands reach this Java instance:",
-        bold("--communication")
-    ));
-    help.line("  auto, RCON, or stdin.");
-    help.line("  No automatic kill timeout is applied.");
-
-    help.blank();
-    help.heading("Commands");
-    help.blank();
-    help.line("  Every attached client can send commands and receive live results.");
-    help.line("  Your own replies appear as usual; replies from another client are labeled");
-    help.line("  \"Executed by another Listener\".");
-    help.blank();
-    help.line(&format!(
-        "  {} / EOF / Ctrl+D: detach without stopping Java.",
-        bold("@detach")
-    ));
-    help.line(&format!(
-        "  {}: send stop without escalation.",
-        bold("@stop")
-    ));
-    help.line(&format!("  {}: force-kill Java.", bold("@kill")));
-    help.line(&format!(
-        "  {}: switch the speed row between compact 100ms averages (default)",
-        bold("@speed")
-    ));
-    help.line("          and full 100ms/1000ms lifetime peaks and averages.");
-    help.line(&format!(
-        "  {}: toggle frontend debug variables (e.g. display_content_range).",
-        bold("@debug <var_name> <true|false>")
-    ));
-    help.line(&format!(
-        "  {}: send a built-in command literally.",
-        bold("@@<command>")
-    ));
-    help.blank();
-    help.line("  Ctrl+C sends stop; another Ctrl+C while stopping kills Java.");
-    help.line(&format!(
-        "  In {} / {} mode, {} prints a snapshot instead of updating a row.",
-        bold("Console"),
-        bold("Raw"),
-        bold("@speed")
-    ));
-    help.line("  Local runs without traffic reporting show speed as unavailable.");
-
-    help.blank();
-    help.heading("Help and hints");
-    help.blank();
-    help.line("  When an attachment connects over RCON, it requests help once;");
-    help.line("  the result stays local to that attachment.");
-    help.line("  Hints appear for nonblank input, wrap long syntax, and show five candidates.");
-    help.line("  Recognized gamerule syntax enables rule-name completion and reports");
-    help.line("  invalid type or value without blocking submission.");
-    help.line("  Built-in hints remain available even if help fails.");
-
-    help.blank();
-    help.heading("Command input");
-    help.blank();
-    help.line("  With empty input:");
-    help.line("    Up/Down recalls commands submitted in this attachment.");
-    help.line("    Arrows continue through recalled entries until editing.");
-    help.line("    Down past the newest entry clears input.");
-    help.blank();
-    help.line("  Otherwise:");
-    help.line("    Up/Down browses hints; Tab fills.");
-    help.line("    Enter sends the current input, including input with syntax warnings.");
-    help.line("    Server commands and @stop are only recommended when Server is Done;");
-    help.line("    otherwise press Enter twice within 3s without other input to force send.");
-    help.blank();
-    help.line("  Leading spaces trigger a warning in the Command Input title:");
-    help.line("  Minecraft may not recognize the command.");
-    help.line("  Commands are never trimmed.");
-
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height. Timestamps and log bodies through `WARN` are muted; level markers are colored.
+            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
+            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
+            "
+        ),
+    );
+    help.section(
+        "Process",
+        &rich!(
+            "
+            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with no automatic kill timeout.
+            - `-D`/`--detach`: return once Java starts and print its run ID; combine with `-w`/`--wait [done|rcon]` to wait until `done` (default) or `rcon` before returning. Java keeps running.
+            - `-c`/`--communication`: choose how commands reach this server run (`auto`, `rcon`, or `stdin`).
+            - Pressing `Ctrl+C` during startup preparation cancels before Java launches.
+            "
+        ),
+    );
+    help.section(
+        "Built-in Commands",
+        &rich!(
+            "
+            - Every attached client can send commands and receive live results; replies from another client are labeled `Executed by another Listener`.
+            - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
+            - `@stop`: send `stop` without escalating to force-kill.
+            - `@kill`: force-kill Java (or cancel a pending auto-restart).
+            - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
+            - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
+            - `@@<command>`: send a built-in command name literally to the server.
+            - `Ctrl+C`: sends `stop` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
+            "
+        ),
+    );
+    help.section(
+        "Hints",
+        &rich!(
+            "
+            - When connected over RCON in TUI mode, requests server `help` once for this attachment.
+            - Hints appear for nonblank input, wrap long syntax, and show up to `5` candidates by default (`frontend/server.toml`).
+            - Recognized `gamerule` syntax enables rule-name completion and flags invalid types or values without blocking submission.
+            - Built-in hints remain available even if server help fails.
+            "
+        ),
+    );
+    help.section(
+        "Command Input",
+        &rich!(
+            "
+            - Empty input: `Up`/`Down` recalls commands submitted in this attachment until edited; `Down` past the newest entry clears input.
+            - Non-empty input: `Up`/`Down` browses hints; `Tab` fills; `Enter` sends the current input even with syntax warnings.
+            - Server commands and `@stop` are recommended only when the server is `Done`; otherwise press `Enter` twice within `3s` (configurable in `frontend/server.toml`) without other input to force send.
+            - Commands are never trimmed; leading spaces display a warning in the Command Input title because Minecraft may not recognize them.
+            "
+        ),
+    );
     help.finish()
 }
 
@@ -257,7 +210,7 @@ fn register_shortcuts(
 /// The registered server directory that launch preparation targets.
 #[derive(Debug, Args)]
 struct TargetArgs {
-    /// Registered server directory on the selected Host.
+    /// Registered server directory on the selected host.
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
 }
@@ -266,11 +219,23 @@ struct TargetArgs {
 #[derive(Debug, Args)]
 #[command(next_help_heading = "Override options")]
 struct OverrideArgs {
-    /// Override a conf field for this launch. Lists: = or + appends; := clears and sets.
-    #[arg(short = 'O', long = "override", value_name = "KEY=VALUE")]
+    #[arg(
+        short = 'O',
+        long = "override",
+        value_name = "KEY=VALUE",
+        help = help::inline(&rich!(
+            "Override a `conf.toml` field for this launch (lists: `=` or `+` appends; `:=` clears and sets)"
+        ))
+    )]
     overrides: Vec<String>,
-    /// Override maximum heap, optionally also initial heap (INITIAL:MAXIMUM).
-    #[arg(short = 'm', long, value_name = "[INITIAL:]MAXIMUM")]
+    #[arg(
+        short = 'm',
+        long,
+        value_name = "[INITIAL:]MAXIMUM",
+        help = help::inline(&rich!(
+            "Override maximum heap, optionally also initial heap (`INITIAL:MAXIMUM`)"
+        ))
+    )]
     memory: Option<String>,
 }
 
@@ -298,24 +263,35 @@ impl OverrideArgs {
 
 /// Managed authentication endpoint and JAR lifecycle.
 #[derive(Debug, Args)]
-#[command(next_help_heading = "Authentication")]
+#[command(next_help_heading = "Execution options")]
 struct AuthArgs {
-    /// Managed authentication JAR: auto repairs if needed, local forbids downloads, refresh reinstalls latest.
-    #[arg(long, value_enum, value_name = "POLICY")]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "POLICY",
+        help = help::inline(&rich!(
+            "Managed authentication JAR policy: `auto` repairs if needed, `local` forbids downloads, `refresh` reinstalls latest"
+        ))
+    )]
     auth_jar_policy: Option<AuthJarPolicy>,
 }
 
 /// Launch transport and whether the command attaches after Java starts.
 #[derive(Debug, Args)]
-#[command(next_help_heading = "Launch Panel options")]
+#[command(next_help_heading = "Execution options")]
 struct ExecutionArgs {
-    /// Command transport for this immutable Java instance (defaults to Host backend/server.toml).
-    #[arg(short = 'c', long, value_enum)]
+    #[arg(
+        short = 'c',
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Command transport for this server run (defaults to `backend/server.toml` on the target host)"
+        ))
+    )]
     communication: Option<Communication>,
-    /// Return once the shim owns Java, without attaching.
+    /// Return once the managed Java process starts, without attaching.
     #[arg(short = 'D', long)]
     detach: bool,
-    /// Wait after detached launch until the server reaches the target state (default: done).
     #[arg(
         short = 'w',
         long,
@@ -323,7 +299,10 @@ struct ExecutionArgs {
         value_enum,
         value_name = "STATE",
         num_args = 0..=1,
-        default_missing_value = "done"
+        default_missing_value = "done",
+        help = help::inline(&rich!(
+            "Wait after detached launch until the server reaches the target state (default: `done`)"
+        ))
     )]
     wait: Option<LaunchWaitTarget>,
 }
@@ -350,8 +329,14 @@ struct AttachmentArgs {
     /// Disable the inline interface and use Console/Raw output.
     #[arg(long)]
     no_ui: bool,
-    /// Initial inline input height, adjustable while attached.
-    #[arg(long, value_parser = clap::value_parser!(u16).range(3..), help = format!("Initial inline input height; {}+Up/Down adjusts it while attached", crate::display::server::attach::modifier_name()))]
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(u16).range(3..),
+        help = help::inline(&rich!(
+            "Initial inline input height (min `3`, default from `frontend/server.toml`: `4`); `{}+Up/Down` adjusts while attached",
+            crate::display::server::attach::modifier_name()
+        ))
+    )]
     input_height: Option<u16>,
 }
 

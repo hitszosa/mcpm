@@ -14,21 +14,24 @@ use super::input::FileArgs;
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [Console](important) (default in a terminal): formatted mod metadata, nested entries, and dependencies.\n- [Raw](important) ([--raw](important) or redirected stdout): NDJSON, one compact JSON object per selected file."
-        ),
-    )
-    .section(
         "Selection",
         &rich!(
-            "Positional inputs match filename, exact modid, then exact display name in the server's mods directory (mods/ prefixes are accepted). Redirected stdin appends one query per nonblank line; [--input](important) controls stdin interpretation. Use [-a/--all](important) to inspect every archive. Passing no targets exits with an error."
+            "Positional inputs match filename, exact modid, then exact display name in the server's `mods/` directory (`mods/` prefixes are accepted). Redirected stdin appends one query per nonblank line (`--input` controls interpretation). Use `-a`/`--all` to inspect every archive; passing no targets exits with an error."
         ),
     )
     .section(
         "Remote & Caching",
         &rich!(
-            "Uses the server's declared loader and reads from the configured mod cache by default; pass [--no-cache](important) to parse archives directly. With [--ssh](important) or a registered Remote workspace, server paths, selections, and cache reads execute on the target host."
+            "Uses the server's declared loader and reads from the configured mod cache by default; pass `--no-cache` to parse archives directly. With `--ssh` or a registered Remote workspace, server lookup, selections, and cache reads run on the target host."
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): formatted mod metadata, nested entries, and dependencies.
+            - [Raw](primary) (`--raw` or redirected stdout): NDJSON, one compact JSON object per selected file.
+            "
         ),
     );
     help.finish()

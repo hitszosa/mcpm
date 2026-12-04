@@ -13,15 +13,22 @@ use mcpm_rich::rich;
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
+        "Input & Behavior",
         &rich!(
-            "- [Console](important) (default in a terminal): prints directory, status, checksum, file count, and total content size; [--details](important) adds per-file fields.\n- [Raw](important) ([--raw](important) or redirected stdout): 2-column TSV ([directory](important), [checksum](important)), one row per directory. Failed directories emit an empty checksum column so multi-directory output stays aligned. [-H/--headers](important) prints the header row."
+            "
+            - Supply directories as positional arguments, one per nonblank stdin line, or both (at least one is required). Stdin paths are literal and deduplicated in first-seen order.
+            - Recursively hashes every regular file using backup checksum rules (empty directories are omitted; symbolic links and special files are rejected) without writing a backup or opening a cache.
+            - Directories run sequentially and continue after failures; `-p`/`--parallelism` limits concurrent files within each directory (default: `10`). Any failure exits non-zero with diagnostics on stderr.
+            "
         ),
     )
     .section(
-        "Input & Behavior",
+        "Modes",
         &rich!(
-            "- Supply directories as positional arguments, one per nonblank stdin line, or both (at least one is required). Paths are literal and deduplicated in first-seen order.\n- Recursively hashes every regular file using backup checksum rules (empty directories are omitted; symbolic links and special files are rejected). Writes no backup or cache.\n- Directories run sequentially and continue after failures; [-p/--parallelism](important) bounds concurrent files within each directory (default: 10). Any failure exits non-zero with diagnostics on stderr."
+            "
+            - [Console](primary) (terminal default): prints directory, status, checksum, file count, and total content size; `--details` adds per-file fields.
+            - [Raw](primary) (`--raw` or redirected stdout): 2-column TSV (`directory`, `checksum`), one row per directory; failed directories emit a blank checksum column. `-H`/`--headers` prints column names.
+            "
         ),
     );
     help.finish()

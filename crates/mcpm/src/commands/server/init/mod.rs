@@ -37,6 +37,7 @@ mod selector;
 
 /// Builds initialization modes, examples, RCON behavior, and target resolution notes.
 fn after_help() -> clap::builder::StyledStr {
+    let server = &crate::program::roots().server;
     let mut help = Help::new();
     help.section(
         "Initialization Modes",
@@ -52,15 +53,15 @@ fn after_help() -> clap::builder::StyledStr {
         "Examples",
         &rich!(
             "
-            `mcpm init ./server --start-script run.sh`
+            `{server} init ./server --start-script run.sh`
 
-            `mcpm init -FIg ./server`
+            `{server} init -FIg ./server`
 
-            `mcpm init ./server --minecraft-version 1.21.1 --loader vanilla`
+            `{server} init ./server --minecraft-version 1.21.1 --loader vanilla`
 
-            `mcpm init . -v 1.21.1 -l vanilla --entry jar@server.jar --conf jvm.heap.maximum=4G`
+            `{server} init . -v 1.21.1 -l vanilla --entry jar@server.jar --conf jvm.heap.maximum=4G`
 
-            `mcpm --ssh 'ssh user@host' init ./workspace --remote /srv/minecraft`
+            `{server} --ssh 'ssh user@host' init ./workspace --remote /srv/minecraft`
             "
         ),
     );

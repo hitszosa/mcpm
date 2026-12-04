@@ -14,21 +14,24 @@ use mcpm_rich::rich;
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [Console](important) (default in a terminal): grouped dependency declarations per mod.\n- [Raw](important) ([--raw](important) or redirected stdout): 9-column TSV ([path](important), [source](important), [loader](important), [modid](important), [version](important), [dep_kind](important), [dep_modid](important), [version_req](important), [side](important)). [-H/--headers](important) prints the header row."
-        ),
-    )
-    .section(
         "Selection",
         &rich!(
-            "Positional inputs match filename, exact modid, then exact display name in [-d/--directory](important). Redirected stdin appends one query per nonblank line; [--input](important) controls stdin interpretation. Use [-a/--all](important) to inspect every archive. Passing no targets exits with an error."
+            "Positional inputs match filename, exact modid, then exact display name in `-d`/`--directory`. Redirected stdin appends one query per nonblank line (`--input` controls interpretation). Use `-a`/`--all` to inspect every archive; passing no targets exits with an error."
         ),
     )
     .section(
         "Remote & Caching",
         &rich!(
-            "Reads from the default mod cache when available; pass [--no-cache](important) to parse archives directly or [--cache-dir](important) to select an initialized cache. With [--ssh](important), directory lookups, file reads, and cache access execute on the target host."
+            "Reads from the default mod cache when available; pass `--no-cache` to parse archives directly or `--cache-dir` to select an initialized cache. With `--ssh`, directory lookups, file reads, and cache access run on the target host."
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): grouped dependency declarations per mod.
+            - [Raw](primary) (`--raw` or redirected stdout): 9-column TSV (`path`, `source`, `loader`, `modid`, `version`, `dep_kind`, `dep_modid`, `version_req`, `side`); `-H`/`--headers` prints column names.
+            "
         ),
     );
     help.finish()

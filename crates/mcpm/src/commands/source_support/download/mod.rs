@@ -42,25 +42,35 @@ pub(in crate::commands) struct CommonArgs {
         num_args = 0..
     )]
     projects: Vec<DownloadSpec>,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
     /// Exact author-declared mod version to match (single target only; conflicts with --file-id).
-    #[arg(long, value_name = "VERSION", conflicts_with = "file_id")]
+    #[arg(
+        long,
+        value_name = "VERSION",
+        conflicts_with = "file_id",
+        help_heading = "Query options"
+    )]
     mod_version: Option<String>,
     /// Exact platform file ID to download (single target only; conflicts with --mod-version).
-    #[arg(long, value_name = "FILE_ID", conflicts_with = "mod_version")]
+    #[arg(
+        long,
+        value_name = "FILE_ID",
+        conflicts_with = "mod_version",
+        help_heading = "Query options"
+    )]
     file_id: Option<String>,
     /// Filter files by release channel when no explicit file ID is specified.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, help_heading = "Query options")]
     release_type: Option<Channel>,
     /// Replace existing destination files after verifying the downloaded bytes.
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, help_heading = "Output options")]
     force: bool,
     /// Resolve targets and validate destination collisions without creating directories or writing files.
-    #[arg(short = 'n', long)]
+    #[arg(short = 'n', long, help_heading = "Output options")]
     dry_run: bool,
     /// Print TSV column names before the first result in Raw mode; ignored in Console.
-    #[arg(short = 'H', long)]
+    #[arg(short = 'H', long, help_heading = "Output options")]
     headers: bool,
 }
 
@@ -142,31 +152,42 @@ fn download_after_help() -> StyledStr {
     let tools = &crate::program::roots().tools;
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [Console](important) (default in a terminal): download progress, formatted file details, interactive selection when an exact mod version matches multiple files, and a summary.\n\
-             - [Raw](important) ([--raw](important) or redirected stdout): 9-column TSV (`input`, `source`, `project_id`, `project_name`, `version`, `file_id`, `filename`, `size`, `path`). Pass [-H/--headers](important) for column names. Ambiguous exact-version matches fail with a candidate list."
-        ),
-    )
-    .section(
         "Targets",
         &rich!(
-            "Each target accepts `[<source>:]<project>[@<version> | @file:<file_id>]`, where `<project>` is a platform Project ID or exact slug. Redirected stdin appends one target per line. By default the newest compatible file is selected; pass `@<version>` (or [--mod-version](important)) for exact version matching, or `@file:<file_id>` (or [--file-id](important)) to pin a specific publication."
+            "
+            - Each target accepts `[<source>:]<project>[@<version> | @file:<file_id>]`, where `<project>` is a platform project ID or exact slug; redirected stdin appends one target per line.
+            - By default, selects the newest compatible file; pass `@<version>` (or `--mod-version`) for exact version matching, or `@file:<file_id>` (or `--file-id`) to pin a specific publication.
+            "
         ),
     )
     .section(
         "Behavior",
         &rich!(
-            "Use [-o/--output](important) to save a single target to an explicit file path, or [-O/--output-dir](important) to download into a directory (defaults to `.`). Without [--source](important) or [--sources](important), configured default sources are tried in order. Files are verified against upstream size and SHA-1/SHA-512 checksums before saving. Pass [-n/--dry-run](important) to resolve targets and check local filename collisions without creating directories or transferring bytes. Supports remote execution via [--ssh](important)."
+            "
+            - Use `-o`/`--output` for a single explicit file path, or `-O`/`--output-dir` for a directory (defaults to `.`).
+            - Without `--source`/`--sources`, configured default sources are tried in order; downloaded bytes are verified against upstream size and SHA-1/SHA-512 checksums before saving.
+            - Pass `-n`/`--dry-run` to resolve targets and check filename collisions without creating directories or downloading bytes; supports remote execution via `--ssh`.
+            "
         ),
     )
     .section(
         "Examples",
         &rich!(
-            "- `{tools} mods source download sodium --game-version 1.21.1 --loader fabric -O ./downloads`\n\
-             - `{tools} mods source download sodium@mc1.21.1-0.6.0-fabric --game-version 1.21.1 --loader fabric -o ./sodium.jar`\n\
-             - `{tools} mods source download curseforge:238222@file:5846710 -O ./downloads -n`\n\
-             - `printf '%s\\n' sodium lithium | {tools} mods source download --game-version 1.21.1 --loader fabric -O ./downloads`"
+            "
+            - `{tools} mods source download sodium -g 1.21.1 -l fabric -O ./downloads`
+            - `{tools} mods source download sodium@mc1.21.1-0.6.0-fabric -g 1.21.1 -l fabric -o ./sodium.jar`
+            - `{tools} mods source download curseforge:238222@file:5846710 -O ./downloads -n`
+            - `printf '%s\\n' sodium lithium | {tools} mods source download -g 1.21.1 -l fabric -O ./downloads`
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): download progress, file details, interactive disambiguation when an exact version matches multiple files, and a summary.
+            - [Raw](primary) (`--raw` or redirected stdout): 9-column TSV (`input`, `source`, `project_id`, `project_name`, `version`, `file_id`, `filename`, `size`, `path`); `-H`/`--headers` prints column names. Ambiguous exact-version matches fail with a candidate list.
+            "
         ),
     );
     help.finish()
@@ -179,16 +200,34 @@ pub(in crate::commands) struct DownloadArgs {
     #[command(flatten)]
     common: CommonArgs,
     /// Destination file path on the execution host (requires exactly one target).
-    #[arg(short = 'o', long, value_name = "FILE", conflicts_with = "output_dir")]
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "FILE",
+        conflicts_with = "output_dir",
+        help_heading = "Output options"
+    )]
     output: Option<PathBuf>,
     /// Destination directory on the execution host; defaults to . when neither -o nor -O is set.
-    #[arg(short = 'O', long, value_name = "DIR", conflicts_with = "output")]
+    #[arg(
+        short = 'O',
+        long,
+        value_name = "DIR",
+        conflicts_with = "output",
+        help_heading = "Output options"
+    )]
     output_dir: Option<PathBuf>,
     /// Filter files by Minecraft version when no explicit file ID is specified.
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, help_heading = "Query options")]
     game_version: Option<String>,
     /// Match any loader, e.g. forge,fabric; repeat or separate with commas.
-    #[arg(short = 'l', long, visible_alias = "loaders", value_delimiter = ',')]
+    #[arg(
+        short = 'l',
+        long,
+        visible_alias = "loaders",
+        value_delimiter = ',',
+        help_heading = "Query options"
+    )]
     loader: Vec<String>,
 }
 

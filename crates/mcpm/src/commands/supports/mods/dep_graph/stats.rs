@@ -30,16 +30,18 @@ pub(in crate::commands) struct StatsArgs {
 fn after_help() -> StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [Console](important): multi-line summary of nodes, candidates, edges, empty nodes, and identification failures.\n\
-             - [Raw](important) (`--raw` or redirected stdout): single-row 7-column TSV (`nodes`, `primary`, `nested`, `external`, `edges`, `empty_nodes`, `identification_failures`); `--headers` adds column names."
-        ),
-    );
-    help.section(
         "Input",
         &rich!(
             "Reads a locally saved dependency graph JSON file. When `FILE` is omitted or `-`, reads JSON from redirected stdin. Runs locally and does not accept `--ssh`."
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): multi-line summary of nodes, candidates, edges, empty nodes, and identification failures.
+            - [Raw](primary) (`--raw` or redirected stdout): single-row 7-column TSV (`nodes`, `primary`, `nested`, `external`, `edges`, `empty_nodes`, `identification_failures`); `-H`/`--headers` prints column names.
+            "
         ),
     );
     help.finish()

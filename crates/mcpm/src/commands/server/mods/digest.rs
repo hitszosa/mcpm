@@ -18,21 +18,29 @@ use mcpm_rich::rich;
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [Console](important) (default in a terminal): prints file size and requested digests per mod.\n- [Raw](important) ([--raw](important) or redirected stdout): 4-column TSV ([file](important), [size](important), [sha1](important), [murmur2](important)); unrequested or unavailable fields are blank. [-H/--headers](important) adds the column header row."
-        ),
-    )
-    .section(
         "Selection",
         &rich!(
-            "Supply targets as positional inputs, [--file](important) / [--modid](important) / [--name](important), or one per nonblank stdin line ([--input](important) controls stdin interpretation). Use [-a/--all](important) for every archive in the server's mods directory. Passing no targets exits with an error. Paths are relative to the server's mods directory (mods/ prefixes are accepted)."
+            "Supply targets as positional inputs, `--file`/`--modid`/`--name`, or one per nonblank stdin line (`--input` controls interpretation). Use `-a`/`--all` for every archive in the server's `mods/` directory (`mods/` prefixes are accepted); passing no targets exits with an error."
         ),
     )
     .section(
         "Behavior",
         &rich!(
-            "- Size and SHA-1 are always computed; [--murmur2](important) adds the CurseForge-compatible fingerprint.\n- Each unique outer archive is printed once in selection order (path order for [-a/--all](important)). [-p/--parallelism](important) bounds concurrent indexing and reads (default: 10).\n- Continues after individual errors and exits non-zero if any selection or file fails.\n- With [--ssh](important) or a registered Remote workspace, file reads run on the target host."
+            "
+            - Size and `SHA-1` are always computed; `--murmur2` adds the CurseForge-compatible fingerprint.
+            - Each unique outer archive is printed once in selection order (path order for `-a`/`--all`). `-p`/`--parallelism` limits concurrent indexing and reads (default: `10`).
+            - Continues after individual errors and exits non-zero if any selection or file fails.
+            - With `--ssh` or a registered Remote workspace, file reads run on the target host.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): prints file size and requested digests per mod.
+            - [Raw](primary) (`--raw` or redirected stdout): 4-column TSV (`file`, `size`, `sha1`, `murmur2`); unrequested or unavailable fields are blank. `-H`/`--headers` prints column names.
+            "
         ),
     );
     help.finish()

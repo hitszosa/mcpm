@@ -23,21 +23,29 @@ use mcpm_rich::rich;
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [Console](important) (default in a terminal): shows per-stage progress and a summary; [--details](important) adds per-file records.\n- [Raw](important) ([--raw](important) or redirected stdout): writes one JSON object per selected file."
-        ),
-    )
-    .section(
         "Selection",
         &rich!(
-            "Positional inputs match a filename, then exact modid, then exact display name. Redirected stdin appends one item per nonblank line; [--input](important) controls stdin interpretation. Use [-a/--all](important) to select every outer JAR in [-d/--directory](important). Passing no targets exits with an error."
+            "Positional inputs match filename, exact modid, then exact display name in `-d`/`--directory`. Redirected stdin appends one item per nonblank line (`--input` controls interpretation). Use `-a`/`--all` to select every outer JAR; passing no targets exits with an error."
         ),
     )
     .section(
         "Caching Behavior",
         &rich!(
-            "- Stores the full outer JAR even when a nested mod matches, deduplicated by BLAKE3. The default mode copies; hard-link modes share write protection with the source.\n- [--metas](important) / [--meta](important) select [meta](important) and [ident](important) (default both); [--no-metas](important) imports content only. [--sources](important) / [--source](important) select providers (default both). Explicit selections replace defaults.\n- [-f/--force](important) refreshes requested results even when cached entries exist. Completed writes are retained when later files fail, and any failure exits non-zero.\n- With [--ssh](important), mod paths, cache directories, and provider requests run on the target host."
+            "
+            - Stores the full outer JAR even when a nested mod matches, deduplicated by BLAKE3. `--mode` defaults to `copy`; hard-link modes share write protection with the source.
+            - `--metas`/`--meta` select `meta` and `ident` (default: both); `--no-metas` imports content only. `--sources`/`--source` select providers (default: both); explicit selections replace defaults.
+            - `-f`/`--force` refreshes requested results even when cached entries exist. Completed writes are retained when later files fail, and any failure exits non-zero.
+            - With `--ssh`, mod paths, cache directories, and provider requests run on the target host.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): per-stage progress and a summary; `--details` adds per-file records.
+            - [Raw](primary) (`--raw` or redirected stdout): NDJSON, one JSON object per selected file.
+            "
         ),
     );
     help.finish()

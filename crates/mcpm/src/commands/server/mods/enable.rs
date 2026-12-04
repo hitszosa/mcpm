@@ -34,7 +34,7 @@ fn help() -> StyledStr {
     lifecycle::after_help_set_enabled(
         true,
         rich!(
-            "Operates on the registered server's `mods/` directory using its declared loader and Minecraft version. Supports remote servers via [--ssh](important) or a registered Remote workspace."
+            "Operates on the registered server's `mods/` directory using its declared loader and Minecraft version. Supports `--ssh` and registered Remote workspaces."
         ),
         rich!(
             "- `{server} mods enable sodium`\n\

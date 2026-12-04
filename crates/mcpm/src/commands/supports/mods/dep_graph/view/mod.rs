@@ -36,12 +36,12 @@ pub(in crate::commands) struct ViewQueryArgs {
     #[arg(value_name = "LOADER:MODID", num_args = 0..)]
     targets: Vec<ModSelector>,
     /// Show mods declaring relations to the target, following incoming edges.
-    #[arg(short = 'R', long)]
+    #[arg(short = 'R', long, help_heading = "Filter options")]
     reverse: bool,
     /// Hide roots with no displayed children, except selected duplicate top-level mods.
-    #[arg(short = 'S', long, visible_alias = "iir")]
+    #[arg(short = 'S', long, visible_alias = "iir", help_heading = "Filter options")]
     ignore_isolated_root: bool,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Filter options")]
     filter: filter::FilterArgs,
 }
 
@@ -65,13 +65,13 @@ impl ViewQueryArgs {
 #[derive(Args, Default, Debug)]
 pub(in crate::commands) struct LiveViewBuildArgs {
     /// Include disabled .jar.disabled mod files when building a live view.
-    #[arg(long)]
+    #[arg(long, help_heading = "Live build options")]
     include_disabled: bool,
     /// Add an external component as loader:modid[:version]; repeat to add more.
-    #[arg(long, value_name = "LOADER:MODID[:VERSION]")]
+    #[arg(long, value_name = "LOADER:MODID[:VERSION]", help_heading = "Live build options")]
     external: Vec<ExternalSelector>,
     /// Maximum number of mod files identified concurrently during a live view.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(long, value_name = "COUNT", help_heading = "Live build options")]
     parallelism: Option<NonZeroUsize>,
 }
 
@@ -83,18 +83,19 @@ impl LiveViewBuildArgs {
 
 pub(in crate::commands) fn after_help(scope_note: Rich) -> StyledStr {
     let mut help = Help::new();
-    help.section(
-        "Modes",
-        &rich!(
-            "- [Live mode](important) (default): builds and filters the dependency tree directly from the target without exporting JSON.\n\
-             - [Offline mode](important): reads a saved dependency graph JSON when `-i`/`--from-file` (alias `--input`) is passed, or when no live options are given and non-empty JSON is piped on stdin."
-        ),
-    );
     let mut behavior = scope_note;
     behavior.extend(rich!(
         "By default, shows `required`, `breaks`, and `conflicts` relations while ignoring `minecraft`. Pass `-p`/`--problem` to inspect dependency problems and duplicate top-level mods; pass `--parallelism` (long option only) to tune live identification concurrency."
     ));
-    help.section("Behavior", &behavior);
+    help.section("Behavior", &behavior).section(
+        "Modes",
+        &rich!(
+            "
+            - [Live mode](primary) (default): builds and filters the dependency tree directly from the target without exporting JSON.
+            - [Offline mode](primary): reads a saved dependency graph JSON when `-i`/`--from-file` (alias `--input`) is passed, or when no live options are given and non-empty JSON is piped on stdin.
+            "
+        ),
+    );
     help.finish()
 }
 

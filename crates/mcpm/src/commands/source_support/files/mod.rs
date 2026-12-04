@@ -18,6 +18,15 @@ mod output;
 pub(super) mod tui;
 pub(in crate::commands) use tui::open_selected;
 
+pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
+    rich!(
+        "
+        - `Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End` navigate files or detail fields; `Left`/`Right` or `p`/`n` change pages.
+        - `Tab` switches between Files and Details; `Enter` toggles full details; `c` copies the selected detail field; `q`/`Esc` quits.
+        "
+    )
+}
+
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
     let mut help = Help::new();
@@ -31,15 +40,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
         ),
     );
-    help.section(
-        "TUI Controls",
-        &rich!(
-            "
-            - `Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End` navigate files or detail fields; `Left`/`Right` or `p`/`n` change pages.
-            - `Tab` switches between Files and Details; `Enter` toggles full details; `c` copies the selected detail field; `q`/`Esc` quits.
-            "
-        ),
-    );
+    help.section("TUI Controls", &tui_controls_help());
     help.section(
         "Examples",
         &rich!(

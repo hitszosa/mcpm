@@ -18,23 +18,16 @@ use mcpm_rich::rich;
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [TUI](important) (default in a terminal): browse, filter, and inspect mods; identifies outer JARs on configured sources (override with [--source](important)/[--sources](important); default parallelism: 10).\n- [Console](important) ([-N/--no-ui](important)): prints a formatted list; ignores [--source](important)/[--sources](important).\n- [Raw](important) ([--raw](important) or redirected stdout): pure TSV output without tree indentation or loader brackets; [-H/--headers](important) prints the header row."
-        ),
-    )
-    .section(
         "Columns & Remote",
         &rich!(
-            "Default columns are [index](important), [name](important), [modid](important), [version](important), [filename](important), and [loaders](important); select [status](important) or custom subsets with [-C](important), [--columns](important), or [--column](important). With [--ssh](important), paths, cache reads, and source lookups run on the target host."
+            "
+            - Default columns are `index`, `name`, `modid`, `version`, `filename`, and `loaders`; add `status` or select subsets with `-C`, `--columns`, or `--column`.
+            - With `--ssh`, paths, cache reads, and source lookups run on the target host while the TUI stays local.
+            "
         ),
     )
-    .section(
-        "TUI Keys",
-        &rich!(
-            "Up/Down, PageUp/PageDown, Home/End navigate; F opens Filter (@name, @modid, @version, @file, @status, @loaders; Esc/Q closes); Left/Right or Space expands/collapses one level; e expands all; Tab switches cards; c copies the selected Details field; Enter opens files for a matched source Details field or toggles full details; i shows skipped files; q/Esc quits."
-        ),
-    );
+    .section("TUI Controls", &list::tui_controls_help())
+    .section("Modes", &list::modes_help());
     help.finish()
 }
 
@@ -42,10 +35,10 @@ fn after_help() -> clap::builder::StyledStr {
 #[command(
     defer(|command| crate::help::grouped(command, &[
         "Global options",
-        "Mode options", "Loading options",
+        "Mode options",
+        "Loading options",
         "Filter",
         "Style options",
-        "Console-only options",
     ])),
     after_help = after_help()
 )]
@@ -57,7 +50,7 @@ pub(super) struct ListArgs {
     display: ListDisplayArgs,
     #[command(flatten)]
     loading: ListLoadingArgs,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Loading options")]
     cache: crate::commands::supports::mods::reuse::CacheArgs,
     #[command(flatten, next_help_heading = "Filter")]
     loaders: LoaderArgs,

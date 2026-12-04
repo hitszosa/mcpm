@@ -58,15 +58,15 @@ struct ViewArgs {
         conflicts_with_all = ["server", "no_cache", "include_disabled", "external", "parallelism"]
     )]
     from_file: Option<PathBuf>,
-    /// Registered server directory; defaults to the current directory in live mode.
-    #[arg(short = 's', long = "server", value_name = "PATH")]
-    server: Option<PathBuf>,
     #[command(flatten)]
+    query: ViewQueryArgs,
+    /// Registered server directory; defaults to the current directory in live mode.
+    #[arg(short = 's', long = "server", value_name = "PATH", help_heading = "Live build options")]
+    server: Option<PathBuf>,
+    #[command(flatten, next_help_heading = "Live build options")]
     cache: QueryArgs,
     #[command(flatten)]
     build: LiveViewBuildArgs,
-    #[command(flatten)]
-    query: ViewQueryArgs,
 }
 
 fn build_help() -> StyledStr {

@@ -42,19 +42,20 @@ pub(in crate::commands) struct CheckOptions {
 /// Shared CLI help body for `mods check` and `server mods check`.
 pub(in crate::commands) fn after_help(scope_note: Rich) -> StyledStr {
     let mut help = Help::new();
-    help.section(
-        "Modes",
-        &rich!(
-            "- [Console](important): colored problem tree when issues exist, or a pass/incomplete status line.\n\
-             - [Raw](important) (`--raw` or redirected stdout): 7-column TSV (`issue_kind`, `loader`, `modid`, `declared_by`, `relation_kind`, `version_req`, `candidate_state`). Passes produce no prose on stdout; `--headers` adds column names."
-        ),
-    );
     let mut behavior = scope_note;
     behavior.extend(rich!(
         "Checks missing or incompatible required dependencies, declared conflicts and breaks, and duplicate top-level mods sharing the same loader and mod ID. Nested mods and external components do not count as duplicate top-level mods.\n\n\
          Exits with status `0` only when no dependency problems are found and every scanned mod file is identified (or `--allow-incomplete` is passed). Otherwise exits with status `1` and writes a summary to stderr."
     ));
-    help.section("Behavior", &behavior);
+    help.section("Behavior", &behavior).section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): colored problem tree when issues exist, or a pass/incomplete status line.
+            - [Raw](primary) (`--raw` or redirected stdout): 7-column TSV (`issue_kind`, `loader`, `modid`, `declared_by`, `relation_kind`, `version_req`, `candidate_state`). Passes produce no prose on stdout; `-H`/`--headers` prints column names.
+            "
+        ),
+    );
     help.finish()
 }
 

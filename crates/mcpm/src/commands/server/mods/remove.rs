@@ -33,7 +33,7 @@ fn help() -> StyledStr {
     let server = &crate::program::roots().server;
     lifecycle::after_help_remove(
         rich!(
-            "Operates on the registered server's `mods/` directory using its declared loader and Minecraft version. Supports remote servers via [--ssh](important) or a registered Remote workspace."
+            "Operates on the registered server's `mods/` directory using its declared loader and Minecraft version. Supports `--ssh` and registered Remote workspaces."
         ),
         rich!(
             "- `{server} mods remove sodium`\n\

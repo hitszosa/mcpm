@@ -75,17 +75,17 @@ struct ViewArgs {
         ]
     )]
     from_file: Option<PathBuf>,
+    #[command(flatten)]
+    query: ViewQueryArgs,
     /// Directory containing mod files; defaults to the current directory in live mode.
-    #[arg(short = 'd', long = "directory", value_name = "DIR")]
+    #[arg(short = 'd', long = "directory", value_name = "DIR", help_heading = "Live build options")]
     directory: Option<PathBuf>,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Live build options")]
     loaders: LoaderArgs,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Live build options")]
     cache: CacheArgs,
     #[command(flatten)]
     build: LiveViewBuildArgs,
-    #[command(flatten)]
-    query: ViewQueryArgs,
 }
 
 fn build_help() -> StyledStr {

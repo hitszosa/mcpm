@@ -42,7 +42,7 @@ fn help() -> StyledStr {
     let tools = &crate::program::roots().tools;
     lifecycle::after_help_remove(
         rich!(
-            "Operates on [-d/--directory](important) (defaults to `.`). Use [-l/--loader](important) or [-L/--loaders](important) to restrict loaders, and [--ssh](important) to manage remote directories."
+            "Operates on `-d`/`--directory` (defaults to `.`). Use `-l`/`--loader` or `-L`/`--loaders` to restrict loaders, and `--ssh` to manage remote directories."
         ),
         rich!(
             "- `{tools} mods remove sodium -d ./mods`\n\

@@ -293,10 +293,25 @@ impl From<Sort> for SearchSort {
     }
 }
 
+pub(in crate::commands) fn expression_help() -> mcpm_rich::Rich {
+    expression::help_rich()
+}
+
+pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
+    rich!(
+        "
+        - `/` edits the search field; `Enter` submits, `Esc` discards edits. Syntax errors highlight the column and keep previous results.
+        - Value suggestions: `Up`/`Down` selects, `Enter`/`Tab` inserts, `Esc` closes; `Enter` again searches. Loader suggestions cover Forge, NeoForge, and Fabric; version catalogs load per source tab and stay cached while the TUI is open (`Ctrl-R` retries failed loads).
+        - `[[`/`]]` or `1`-`9` switches source tabs (each keeps independent pagination); `Tab` switches Search, Results, and Details; `Enter` on a result opens files on that source (`Esc` returns).
+        - Details pane: `Up`/`Down` selects a field, `c` copies its full value, `Enter` expands or collapses.
+        "
+    )
+}
+
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
     let mut help = Help::new();
-    help.section("Search Expression", &expression::help_rich());
+    help.section("Search Expression", &expression_help());
     help.section(
         "Query Behavior",
         &rich!(
@@ -306,17 +321,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
         ),
     );
-    help.section(
-        "TUI Controls",
-        &rich!(
-            "
-            - `/` edits the search field; `Enter` submits, `Esc` discards edits. Syntax errors highlight the column and keep previous results.
-            - Value suggestions: `Up`/`Down` selects, `Enter`/`Tab` inserts, `Esc` closes; `Enter` again searches. Loader suggestions cover Forge, NeoForge, and Fabric; version catalogs load per source tab and stay cached while the TUI is open (`Ctrl-R` retries failed loads).
-            - `[[`/`]]` or `1`-`9` switches source tabs (each keeps independent pagination); `Tab` switches Search, Results, and Details; `Enter` on a result opens files on that source.
-            - Details pane: `Up`/`Down` selects a field, `c` copies its full value, `Enter` expands or collapses.
-            "
-        ),
-    );
+    help.section("TUI Controls", &tui_controls_help());
     help.section(
         "Examples",
         &rich!(

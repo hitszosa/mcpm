@@ -57,12 +57,35 @@ pub(in crate::commands) struct ListDisplayArgs {
     #[arg(short = 'H', long, help_heading = "Style options")]
     headers: bool,
     /// Override Console layout width; ignored by TUI, --raw or redirected output.
-    #[arg(long, value_name = "WIDTH", value_parser = clap::value_parser!(u16).range(1..), help_heading = "Console-only options")]
+    #[arg(long, value_name = "WIDTH", value_parser = clap::value_parser!(u16).range(1..), help_heading = "Style options")]
     width: Option<u16>,
     #[command(flatten, next_help_heading = "Style options")]
     columns: ColumnArgs,
     #[command(flatten, next_help_heading = "Style options")]
     paths_output: PathArgs,
+}
+
+/// Shared TUI keybinding summary for `mods list` and `server mods list`.
+pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
+    mcpm_rich::rich!(
+        "
+        - `Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End` navigate; `Left`/`Right` or `Space` expands or collapses one level; `e` expands all.
+        - `f`/`F` opens Filter (`@name`, `@modid`, `@version`, `@file`, `@status`, `@loaders`; `Esc`/`Q` closes); `r` clears the active filter.
+        - `Tab`/`Shift+Tab` switches cards; `c` copies the selected Details field; `Enter` opens files for a matched source Details field or toggles full details.
+        - `i` views skipped files when present; `q`/`Esc` quits.
+        "
+    )
+}
+
+/// Shared mode summary for `mods list` and `server mods list`.
+pub(in crate::commands) fn modes_help() -> mcpm_rich::Rich {
+    mcpm_rich::rich!(
+        "
+        - [TUI](primary) (terminal default): browse, filter, and inspect mods; identifies outer JARs on configured sources (override with `--source`/`--sources`; default parallelism: `10`).
+        - [Console](primary) (`-N`/`--no-ui`): prints a formatted table; ignores `--source`/`--sources`.
+        - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows without tree indentation or loader brackets; `-H`/`--headers` prints column names.
+        "
+    )
 }
 
 /// File-host execution options are separate from local presentation options.

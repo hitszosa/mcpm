@@ -19,26 +19,39 @@ use mcpm_rich::rich;
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
     help.section(
-        "Modes",
-        &rich!(
-            "- [TUI](important) (default in a terminal): browse, filter, and inspect mods; identifies outer JARs on configured sources (override with [--source](important)/[--sources](important); default parallelism: 10).\n- [Console](important) ([-N/--no-ui](important)): prints a formatted list; ignores [--source](important)/[--sources](important).\n- [Raw](important) ([--raw](important) or redirected stdout): pure TSV output without tree indentation or loader brackets; [-H/--headers](important) prints the header row."
-        ),
-    )
-    .section(
         "Selection & Remote",
         &rich!(
-            "With no inputs, lists every mod in the server's mods directory. Positional inputs and redirected stdin lines match filename, exact modid, then exact display name (mods/ prefixes are accepted). Default columns are [index](important), [name](important), [modid](important), [version](important), [filename](important), and [loaders](important); add [status](important) via [-C](important), [--columns](important), or [--column](important). With [--ssh](important) or a registered Remote workspace, server paths, selections, cache reads, and source requests execute on the target host."
+            "
+            - With no inputs, lists every mod in the server's `mods/` directory. Positional inputs and redirected stdin lines match filename, exact modid, then exact display name (`mods/` prefixes are accepted).
+            - Default columns are `index`, `name`, `modid`, `version`, `filename`, and `loaders`; add `status` or select subsets with `-C`, `--columns`, or `--column`.
+            - With `--ssh` or a registered Remote workspace, server lookup, selections, cache reads, and source requests run on the target host while the TUI stays local.
+            "
         ),
-    );
+    )
+    .section("TUI Controls", &list::tui_controls_help())
+    .section("Modes", &list::modes_help());
     help.finish()
 }
 
 #[derive(Args, Debug)]
 #[command(
-    defer(|command| help::grouped(command, &[
-        "Global options", "Mode options", "Loading options", "Input options", "Filter", "Style options",
-        "Console-only options",
-    ])),
+    defer(|command| {
+        let command = command.mut_args(|arg| {
+            if matches!(arg.get_id().as_str(), "file" | "modid" | "name" | "all") {
+                arg.help_heading("Input options")
+            } else {
+                arg
+            }
+        });
+        help::grouped(command, &[
+            "Global options",
+            "Mode options",
+            "Loading options",
+            "Input options",
+            "Filter",
+            "Style options",
+        ])
+    }),
     after_help = after_help()
 )]
 pub(super) struct ListArgs {
@@ -51,13 +64,13 @@ pub(super) struct ListArgs {
         help_heading = "Input options"
     )]
     path: PathBuf,
-    #[command(flatten, next_help_heading = "Input options")]
+    #[command(flatten)]
     selection: SelectionArgs,
     #[command(flatten)]
     display: ListDisplayArgs,
     #[command(flatten)]
     loading: ListLoadingArgs,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Loading options")]
     cache: QueryArgs,
 }
 

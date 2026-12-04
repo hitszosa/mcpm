@@ -14,7 +14,7 @@ fn after_help() -> StyledStr {
     help.section(
         "Overview",
         &rich!(
-            "Queries configured remote mod sources (such as Modrinth and CurseForge) to search projects, inspect compatible releases, download verified archives, and identify local mod files. Supports remote execution via [--ssh](important)."
+            "Queries configured remote mod sources (such as Modrinth and CurseForge) to search projects, inspect compatible releases, download verified archives, and identify local mod files. Supports remote execution via `--ssh`."
         ),
     );
     help.finish()

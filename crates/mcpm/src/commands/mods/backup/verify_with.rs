@@ -3,18 +3,51 @@
 use std::{collections::HashSet, io, num::NonZeroUsize, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use clap::{Args, ValueEnum};
+use clap::{Args, ValueEnum, builder::StyledStr};
 use mcpm_backend::operations::mods::backup::{
     Target, VerifyWith, VerifyWithEvent, VerifyWithInput,
 };
+use mcpm_rich::rich;
 
 use super::DisplayArgs;
-use crate::{commands::stdin, display::backup::Presentation};
+use crate::{commands::stdin, display::backup::Presentation, help::Help};
+
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Targets",
+        &rich!(
+            "
+            - Provide `MODS_DIR` and at least one `--backup`/`--backups` or `--checksum`/`--checksums` target (checksums must be 64 lowercase hex characters).
+            - Nonblank stdin lines append literal targets (preserving spaces and quotes) and require `--input backup` or `--input checksum`; types are never inferred.
+            - Identical targets of the same type are compared once, ordered `--backup`, `--backups`, `--checksum`, `--checksums`, then stdin.
+            "
+        ),
+    )
+    .section(
+        "Comparison",
+        &rich!(
+            "
+            - Hashes `MODS_DIR` once using backup checksum rules without consulting a cache or writing files; `-p`/`--parallelism` limits concurrent files (default: `10`).
+            - `--backup` validates only the manifest without reading `data/` (use `backup verify` to verify the backup itself) and reports missing, unexpected, and changed files on mismatch; bare checksums compare checksums only.
+            - Continues after individual target failures; any mismatch or failure exits non-zero.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): per-target status, checksums, and file differences on manifest mismatch; `--details` additionally lists computed directory files.
+            - [Raw](primary) (`--raw` or redirected stdout): 6-column TSV (`target_type`, `target`, `directory`, `status`, `expected_checksum`, `actual_checksum`); `status` is `match`, `mismatch`, or `failed`, and unavailable checksums are blank. `-H`/`--headers` prints column names.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (TSV; --raw or redirected stdout). Provide a mods directory and at least one --backup or --checksum target. Repeat these options or use --backups / --checksums with comma-separated values. Nonblank stdin lines append targets and require --input backup or --input checksum; types are never inferred. Stdin values are literal, preserving spaces and quotes. Identical targets of the same type are compared once. Order is --backup, --backups, --checksum, --checksums, then stdin, preserving order within each group.\n\nThe directory is hashed once for all targets, using the same complete file set, portable relative paths and full BLAKE3 rules as backup checksum. No cache is consulted and no files are written. --backup validates only the manifest, without reading data/; use backup verify to check the backup itself. A manifest permits missing, unexpected and changed file details; a bare checksum permits only checksum comparison. Checksums must be 64 lowercase hexadecimal characters. Individual target failures do not stop later comparisons. Any mismatch or failure returns a nonzero exit code.\n\nRaw emits target_type, target, directory, status (match, mismatch or failed), expected_checksum and actual_checksum; unavailable checksums are empty on failure. --headers adds the TSV header. Console always shows file differences for manifest mismatches; --details additionally lists the computed directory files."
-)]
+#[command(after_help = after_help())]
 pub(super) struct VerifyWithArgs {
     /// Directory whose files are compared with the selected expectations.
     #[arg(value_name = "MODS_DIR")]

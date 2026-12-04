@@ -6,15 +6,49 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clap::Args;
+use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::mods::backup::{Delete, DeleteEvent, DeleteInput};
+use mcpm_rich::rich;
 
 use super::input;
+use crate::help::Help;
+
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Input",
+        &rich!(
+            "
+            - Supply backup directory paths as arguments, one per nonblank stdin line, or both (at least one path is required).
+            - Stdin paths are literal (spaces are preserved and shell quotes are not interpreted) and deduplicated in first-seen order.
+            "
+        ),
+    )
+    .section(
+        "Deletion",
+        &rich!(
+            "
+            - Deletes the entire backup directory, including `data/` and `manifest.mcbackup`, without opening any cache.
+            - Requires a valid manifest and rejects unrelated top-level entries or symbolic-link roots; `data/` need not pass verification and may be missing. All entries inside `data/` are removed, and symbolic links inside it are unlinked without following targets.
+            - Only backup directory protection is temporarily relaxed; cached content and other hard links keep their permissions. [An I/O failure may leave a partially deleted backup](warning).
+            - Backups run sequentially and continue after individual failures; any failure exits non-zero with diagnostics on stderr.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): per-backup deletion status.
+            - [Raw](primary) (`--raw` or redirected stdout): 2-column TSV (`backup`, `status` as `deleted` or `failed`), one row per backup. `-H`/`--headers` prints column names.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (TSV; --raw or redirected stdout). Supply backup directory paths as arguments, one per nonblank stdin line, or both. Stdin paths are literal: spaces are preserved and shell quotes are not interpreted. Identical paths are deleted once, in first-seen order. At least one path is required.\n\nDeletes the entire backup directory, including data/ and manifest.mcbackup. Requires a valid manifest and rejects unrelated top-level entries and symbolic-link roots. Data contents need not pass verification; missing data/ is allowed. All contents inside data/ are removed, including unlisted files; symbolic links inside it are unlinked without following their targets. Only directory protection is temporarily relaxed; cached content and other hard links retain their permissions. No cache is opened. An I/O failure may leave a partially deleted backup.\n\nBackups are processed sequentially, continuing after individual failures. Any failure returns a nonzero exit code with detailed diagnostics on stderr. Raw emits one row per backup: backup and status (deleted or failed)."
-)]
+#[command(after_help = after_help())]
 pub(super) struct DeleteArgs {
     /// Backup directories; redirected stdin appends one directory per nonblank line.
     #[arg(value_name = "BACKUP", num_args = 0..)]

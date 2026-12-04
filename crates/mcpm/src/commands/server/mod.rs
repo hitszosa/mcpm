@@ -4,7 +4,6 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 
 mod add_loader;
-mod after_help;
 mod attach;
 mod exec;
 mod git_output;
@@ -36,7 +35,7 @@ enum ServerCommand {
     Init(init::InitArgs),
     /// Install a mod loader onto a registered Vanilla server in place (Console, Raw).
     AddLoader(add_loader::AddLoaderArgs),
-    /// Launch Java in an independent shim; attach by default (TUI, Console, Raw).
+    /// Launch the server as an independent background process; attach by default (TUI, Console, Raw).
     Launch(launch::LaunchArgs),
     /// Attach to an existing Java instance without starting it (TUI, Console, Raw).
     Attach(attach::AttachArgs),
@@ -54,7 +53,7 @@ enum ServerCommand {
     Info(info::InfoArgs),
     /// Show current server status without changing it (Console, Raw).
     Status(status::StatusArgs),
-    /// Inspect mods associated with a registered server.
+    /// Inspect, install, and manage mods for a registered server.
     Mods(mods::ModsArgs),
     /// Save, inspect and switch complete Mod snapshots (Console, Raw).
     Stash(stash::StashArgs),

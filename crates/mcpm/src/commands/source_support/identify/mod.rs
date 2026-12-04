@@ -90,7 +90,7 @@ pub(in crate::commands) struct IdentifyArgs {
         long,
         value_name = "PATH",
         conflicts_with = "no_cache",
-        help_heading = "Loading options"
+        help_heading = "Query options"
     )]
     cache_dir: Option<PathBuf>,
 }
@@ -113,13 +113,13 @@ pub(in crate::commands) struct IdentifyOptions {
         ))
     )]
     parallelism: Option<NonZeroUsize>,
+    #[command(flatten, next_help_heading = "Query options")]
+    pub cache: QueryArgs,
     #[command(flatten, next_help_heading = "Output options")]
     columns: columns::ColumnArgs,
     /// Include one header row in Raw TSV output; ignored by Console.
     #[arg(short = 'H', long, help_heading = "Output options")]
     headers: bool,
-    #[command(flatten)]
-    pub cache: QueryArgs,
 }
 
 impl IdentifyOptions {
