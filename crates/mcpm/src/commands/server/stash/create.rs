@@ -3,10 +3,15 @@
 use std::io::Write;
 
 use anyhow::{Context as _, Result};
+use clap::builder::StyledStr;
 use mcpm_backend::operations::server::stash::{Create, CreateEvent, CreateInput};
+use mcpm_rich::rich;
 
 use super::{Context, options::WorkArgs};
-use crate::display::stash::{self, FileProgress};
+use crate::{
+    display::stash::{self, FileProgress},
+    help::Help,
+};
 
 pub(super) async fn run(
     create: CreateArgs,
@@ -42,10 +47,32 @@ pub(super) async fn run(
     Ok(())
 }
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Saves the current `mods/` directory as a new snapshot and advances `HEAD` to it without modifying `mods/`.
+            - Refuses when `mods/` has no changes relative to `HEAD`.
+            - Names are unique, exact, and case-sensitive.
+            - Stores a backup manifest and keeps file contents in the server-local stash cache.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!("`mcpm stash create before-update`"),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+    );
+    help.finish()
+}
+
 #[derive(Debug, clap::Args)]
-#[command(
-    after_help = "Modes: Console and Raw. Unchanged workspaces are refused. Names are unique, exact and case-sensitive. Creating a stash does not modify mods. The saved stash becomes the new comparison baseline. Stores a backup manifest and keeps file contents in the server-local stash cache."
-)]
+#[command(after_help = after_help())]
 pub(super) struct CreateArgs {
     /// Unique exact stash name.
     name: String,

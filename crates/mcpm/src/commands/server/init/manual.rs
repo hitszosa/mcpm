@@ -8,21 +8,39 @@ use mcpm_lib::local::mc::server::config::{
     Arguments, ConfigurationDraft, ConfigurationOverrides, JavaEntry, LaunchConfig, Platform,
     Process,
 };
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Debug, Args)]
 struct RawManualArgs {
-    /// Java entry: jar@PATH, class@MAIN_CLASS, or module@MODULE[:MAIN_CLASS].
-    #[arg(short = 'e', long, value_parser = entry, requires_all = ["minecraft_version", "loader"], conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"], help_heading = "Manual launch configuration")]
+    #[arg(
+        short = 'e',
+        long,
+        value_parser = entry,
+        requires_all = ["minecraft_version", "loader"],
+        conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"],
+        help_heading = "Manual launch options",
+        help = help::inline(&rich!(
+            "Java entry: `jar@PATH`, `class@MAIN_CLASS`, or `module@MODULE[[:MAIN_CLASS]]`"
+        ))
+    )]
     entry: Option<JavaEntry>,
-    /// Source platform of the Java launch: unix or windows.
-    #[arg(long, value_name = "PLATFORM", value_parser = launch_platform, requires = "entry", help_heading = "Manual launch configuration")]
+    #[arg(
+        long,
+        value_name = "PLATFORM",
+        value_parser = launch_platform,
+        requires = "entry",
+        help_heading = "Manual launch options",
+        help = help::inline(&rich!("Source platform of the Java launch: `unix` or `windows`"))
+    )]
     launch_platform: Option<Platform>,
     /// Java working directory relative to the server root.
     #[arg(
         long,
         value_name = "PATH",
         requires = "entry",
-        help_heading = "Manual launch configuration"
+        help_heading = "Manual launch options"
     )]
     launch_cwd: Option<String>,
     /// Set one Java process environment variable; repeat for multiple variables.
@@ -30,7 +48,7 @@ struct RawManualArgs {
         long,
         value_name = "NAME=VALUE",
         requires = "entry",
-        help_heading = "Manual launch configuration"
+        help_heading = "Manual launch options"
     )]
     launch_env: Vec<String>,
     /// Add JVM arguments split using shell quoting rules.
@@ -39,7 +57,7 @@ struct RawManualArgs {
         value_name = "ARGS",
         allow_hyphen_values = true,
         requires = "entry",
-        help_heading = "Manual launch configuration"
+        help_heading = "Manual launch options"
     )]
     java_args: Vec<String>,
     /// Add one JVM argument verbatim; repeat for multiple arguments.
@@ -48,7 +66,7 @@ struct RawManualArgs {
         value_name = "ARG",
         allow_hyphen_values = true,
         requires = "entry",
-        help_heading = "Manual launch configuration"
+        help_heading = "Manual launch options"
     )]
     java_arg: Vec<String>,
     /// Add application arguments split using shell quoting rules.
@@ -57,7 +75,7 @@ struct RawManualArgs {
         value_name = "ARGS",
         allow_hyphen_values = true,
         requires = "entry",
-        help_heading = "Manual launch configuration"
+        help_heading = "Manual launch options"
     )]
     app_args: Vec<String>,
     /// Add one application argument verbatim; repeat for multiple arguments.
@@ -66,11 +84,20 @@ struct RawManualArgs {
         value_name = "ARG",
         allow_hyphen_values = true,
         requires = "entry",
-        help_heading = "Manual launch configuration"
+        help_heading = "Manual launch options"
     )]
     app_arg: Vec<String>,
-    /// Set a conf.toml field by full path or shortcut name. Lists: = or += appends, := replaces.
-    #[arg(short = 'c', long, value_name = "KEY=VALUE", requires_all = ["minecraft_version", "loader"], conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"], help_heading = "Manual settings")]
+    #[arg(
+        short = 'c',
+        long,
+        value_name = "KEY=VALUE",
+        requires_all = ["minecraft_version", "loader"],
+        conflicts_with_all = ["remote", "start_script", "ignore_unknown_vars"],
+        help_heading = "Manual launch options",
+        help = help::inline(&rich!(
+            "Set a `conf.toml` field by full path or shortcut name (lists: `=`/`+`/`+=` appends, `:=` replaces)"
+        ))
+    )]
     conf: Vec<String>,
 }
 
