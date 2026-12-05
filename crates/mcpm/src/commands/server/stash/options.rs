@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 
 use clap::Args;
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::help;
 

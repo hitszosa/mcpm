@@ -7,7 +7,7 @@
 use std::fmt::{self, Write as _};
 
 use clap::builder::StyledStr;
-use mcpm_rich::{Block, Rich, Role, Span};
+use kacco_rich::{Block, Rich, Role, Span};
 
 use crate::{display::style::text, theme};
 

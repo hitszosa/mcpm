@@ -3,10 +3,10 @@
 use std::io::Write;
 
 use anyhow::{Context, Result};
-use mcpm_backend::operations::mods::source::download::{
+use kacco::operations::mods::source::download::{
     DownloadedRecord, DuplicateModIdNotice, RequiredDependencyNotice,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::{
     display::{

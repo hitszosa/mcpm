@@ -4,14 +4,14 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::source::{
         Configuration, Description, ProjectTarget, files::Project, server::Context as ServerContext,
     },
 };
-use mcpm_lib::source::{FilePage, FileQuery, ProjectFile};
-use mcpm_rich::rich;
+use kacco_lib::source::{FilePage, FileQuery, ProjectFile};
+use kacco_rich::rich;
 
 use super::{Channel, SourcesArgs};
 use crate::{
@@ -24,7 +24,7 @@ mod output;
 pub(super) mod tui;
 pub(in crate::commands) use tui::open_selected;
 
-pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
+pub(in crate::commands) fn tui_controls_help() -> kacco_rich::Rich {
     rich!(
         "
         - `Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End` navigate files or detail fields; `Left`/`Right` or `p`/`n` change pages.
@@ -224,7 +224,7 @@ pub(in crate::commands) fn run_server(
 
 fn run_prepared(
     prepared: PreparedFiles,
-    executor: &mcpm_exec::service::Executor,
+    executor: &kacco_exec::service::Executor,
     server: Option<ServerContext>,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()

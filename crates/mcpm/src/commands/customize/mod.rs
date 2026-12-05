@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::display::style::{OutputStyle, text};
 use crate::{

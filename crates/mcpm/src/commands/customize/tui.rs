@@ -9,7 +9,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use ratatui::{
     Terminal,
     backend::CrosstermBackend,

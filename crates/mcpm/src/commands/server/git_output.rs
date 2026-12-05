@@ -4,8 +4,8 @@ use crate::{
     display::{console::ConsoleWriter, rich::block, style::OutputStyle},
     terminal,
 };
-use mcpm_backend::operations::server::init::git::{Outcome, Status};
-use mcpm_rich::rich;
+use kacco::operations::server::init::git::{Outcome, Status};
+use kacco_rich::rich;
 use std::io::{self, Write};
 pub(super) fn write_git(output: &mut impl Write, outcome: Option<&Outcome>) -> io::Result<()> {
     if !terminal::stdout_is_tty() {

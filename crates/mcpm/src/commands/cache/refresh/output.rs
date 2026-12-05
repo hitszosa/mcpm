@@ -8,8 +8,8 @@ use crate::{
     terminal,
 };
 use anyhow::Result;
-use mcpm_backend::operations::cache::refresh::{IdentReceipt, MetaReceipt};
-use mcpm_lib::local::cache::{hash::Blake3Hash, mods::ident::RefreshStatus};
+use kacco::operations::cache::refresh::{IdentReceipt, MetaReceipt};
+use kacco_lib::local::cache::{hash::Blake3Hash, mods::ident::RefreshStatus};
 use std::io::Write;
 
 pub(super) struct Presentation<'a> {
@@ -80,7 +80,7 @@ impl<'a> Presentation<'a> {
                         .sources
                         .iter()
                         .filter_map(|source| {
-                            use mcpm_backend::operations::mods::identification::SourceResolution;
+                            use kacco::operations::mods::identification::SourceResolution;
                             let status = match source.resolution {
                                 SourceResolution::Cached(_) => RefreshStatus::Reused,
                                 SourceResolution::Queried(Some(_)) => RefreshStatus::Matched,

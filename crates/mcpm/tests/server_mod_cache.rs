@@ -1,8 +1,8 @@
 //! Server cache integration: scoped selection, declared loaders, read-only reuse and host routing.
 
-use mcpm_lib::local::cache::mods::ModsCacheDir;
-use mcpm_lib::local::cache::mods::meta::CachedIdentification;
-use mcpm_lib::local::mc::server::SERVER_METADATA_VERSION;
+use kacco_lib::local::cache::mods::ModsCacheDir;
+use kacco_lib::local::cache::mods::meta::CachedIdentification;
+use kacco_lib::local::mc::server::SERVER_METADATA_VERSION;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -72,6 +72,7 @@ fn rows(output: &Output) -> Vec<Value> {
 #[test]
 fn selectors_stay_in_server_scope_and_persist_whole_metadata_for_only_the_declared_loader() {
     let root = tempfile::tempdir().unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("home/.mcpm/cache/mods")).unwrap();
     server(&root.path().join("server"), "fabric");
     fs::copy(
@@ -126,6 +127,7 @@ fn caching_reuses_objects_completes_loader_metadata_and_queries_remain_read_only
     let root = tempfile::tempdir().unwrap();
     server(&root.path().join("fabric"), "fabric");
     server(&root.path().join("forge"), "forge");
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("home/.mcpm/cache/mods")).unwrap();
     let first = run(
         root.path(),

@@ -1429,6 +1429,134 @@ dependencies = [
 ]
 
 [[package]]
+name = "kacco"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "blake3",
+ "kacco-exec",
+ "kacco-lib",
+ "kacco-rich",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "kacco-exec"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "kacco-rich",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "kacco-lib"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "blake3",
+ "bytes",
+ "cafebabe",
+ "cel",
+ "chrono",
+ "dirs",
+ "imohash",
+ "kacco-exec",
+ "kacco-macros",
+ "kacco-rich",
+ "lazy_static",
+ "libc",
+ "md-5",
+ "murmur3 0.5.2",
+ "netstat2",
+ "rcon",
+ "regex",
+ "reqwest",
+ "roxmltree",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "shlex 1.3.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "kacco-macros"
+version = "0.1.5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "kacco-rich"
+version = "0.1.5"
+dependencies = [
+ "kacco-macros",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kaccod"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "blake3",
+ "clap",
+ "dirs",
+ "kacco",
+ "kacco-exec",
+ "kacco-rich",
+ "libc",
+ "serde",
+ "serde_json",
+ "shlex 1.3.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "kasuari"
 version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1582,11 +1710,11 @@ dependencies = [
  "ctrlc",
  "dirs",
  "indicatif",
+ "kacco",
+ "kacco-exec",
+ "kacco-lib",
+ "kacco-rich",
  "libc",
- "mcpm-backend",
- "mcpm-exec",
- "mcpm-lib",
- "mcpm-rich",
  "owo-colors",
  "ratatui",
  "regex",
@@ -1606,134 +1734,6 @@ dependencies = [
  "unicode-width",
  "uuid",
  "vte",
-]
-
-[[package]]
-name = "mcpm-backend"
-version = "0.1.5"
-dependencies = [
- "anyhow",
- "async-trait",
- "blake3",
- "libc",
- "mcpm-exec",
- "mcpm-lib",
- "mcpm-rich",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "toml_edit",
- "tracing",
- "uuid",
- "windows-sys 0.61.2",
- "zip",
-]
-
-[[package]]
-name = "mcpm-exec"
-version = "0.1.5"
-dependencies = [
- "anyhow",
- "blake3",
- "libc",
- "mcpm-rich",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "mcpm-lib"
-version = "0.1.5"
-dependencies = [
- "anyhow",
- "async-trait",
- "blake3",
- "bytes",
- "cafebabe",
- "cel",
- "chrono",
- "dirs",
- "imohash",
- "lazy_static",
- "libc",
- "mcpm-exec",
- "mcpm-macros",
- "mcpm-rich",
- "md-5",
- "murmur3 0.5.2",
- "netstat2",
- "rcon",
- "regex",
- "reqwest",
- "roxmltree",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "shlex 1.3.0",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "toml",
- "toml_edit",
- "tracing",
- "url",
- "uuid",
- "windows-sys 0.61.2",
- "zip",
-]
-
-[[package]]
-name = "mcpm-macros"
-version = "0.1.5"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "mcpm-rich"
-version = "0.1.5"
-dependencies = [
- "mcpm-macros",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mcpmd"
-version = "0.1.5"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "blake3",
- "clap",
- "dirs",
- "libc",
- "mcpm-backend",
- "mcpm-exec",
- "mcpm-rich",
- "serde",
- "serde_json",
- "shlex 1.3.0",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, Result, anyhow};
 use console::Term;
-use mcpm_lib::source::{ProjectFile, ReleaseType, SourceId};
+use kacco_lib::source::{ProjectFile, ReleaseType, SourceId};
 
 use crate::{
     commands::terminal_input,

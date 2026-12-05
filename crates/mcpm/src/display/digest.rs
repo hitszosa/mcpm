@@ -3,9 +3,9 @@
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
-use mcpm_lib::source::FileSummary;
+use kacco_lib::source::FileSummary;
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::{
     console::ConsoleWriter,

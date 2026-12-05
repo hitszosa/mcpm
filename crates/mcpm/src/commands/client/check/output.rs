@@ -5,8 +5,8 @@ use std::{
     path::Path,
 };
 
-use mcpm_lib::local::mc::client::{CheckOptionValue, CheckReport, CheckTarget, FileCheckStatus};
-use mcpm_rich::rich;
+use kacco_lib::local::mc::client::{CheckOptionValue, CheckReport, CheckTarget, FileCheckStatus};
+use kacco_rich::rich;
 
 use super::super::output::text;
 use crate::{

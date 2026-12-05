@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use clap::{Args, builder::StyledStr};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::super::input::FileArgs;
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     help::Help,
     ssh::SshArgs,
 };
-use mcpm_backend::operations::mods::loading::{ScopeInput, selection::SelectionInput};
+use kacco::operations::mods::loading::{ScopeInput, selection::SelectionInput};
 
 fn after_help() -> StyledStr {
     let server = &crate::program::roots().server;

@@ -1,8 +1,8 @@
 //! CLI node-problem and relation filters converted into backend graph inspection input.
 
 use clap::{Args, ValueEnum};
-use mcpm_backend::operations::mods::dep_graph::{FilterInput, IgnoreSelector, Rule};
-use mcpm_lib::local::mcmod::dependency::DependencyKind;
+use kacco::operations::mods::dep_graph::{FilterInput, IgnoreSelector, Rule};
+use kacco_lib::local::mcmod::dependency::DependencyKind;
 
 #[derive(Args, Default, Debug)]
 pub(super) struct FilterArgs {

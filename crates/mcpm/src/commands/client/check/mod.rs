@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Args;
-use mcpm_lib::local::mc::client::MinecraftDirectory;
-use mcpm_rich::rich;
+use kacco_lib::local::mc::client::MinecraftDirectory;
+use kacco_rich::rich;
 use thiserror::Error;
 
 use super::{input, output as client_output, platform, selector};

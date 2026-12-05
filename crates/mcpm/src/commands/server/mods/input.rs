@@ -6,7 +6,7 @@ use anyhow::Result;
 use clap::Args;
 
 use crate::commands::supports::mods::selection::ItemArgs;
-use mcpm_backend::operations::mods::loading::selection::Selection;
+use kacco::operations::mods::loading::selection::Selection;
 
 /// Input selection for server mod information and dependency inspection.
 #[derive(Args, Debug)]

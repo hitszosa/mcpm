@@ -10,7 +10,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=flat-square)](./Cargo.toml)
 [![License: GPL-3.0](https://img.shields.io/github/license/hitszosa/mcpm?style=flat-square)](./LICENSE)
 
-[简体中文](./README-zh.md) · [Installation](#installation) · [Command Reference](./crates/mcpm/docs/README.md) · [Backend Operations](./crates/mcpm-backend/docs/README.md) · [Legacy Dev Guide](./crates/mcpm/docs/legacy/dev/README.md)
+[简体中文](./README-zh.md) · [Installation](#installation) · [Command Reference](./crates/mcpm/docs/README.md) · [Backend Operations](./crates/kacco/docs/README.md) · [Legacy Dev Guide](./crates/mcpm/docs/legacy/dev/README.md)
 
 </div>
 
@@ -49,7 +49,7 @@ This project is a CLI/TUI tool aimed at providing the following capabilities:
 
 Install preview release [v0.1.5](https://github.com/hitszosa/mcpm/releases/tag/v0.1.5) (preview releases now use `0.1.x` directly instead of `0.1.0-rcX` / `0.1.0-dev.xxx`).
 The installer supports **v0.1.0-rc1 and newer**; versions earlier than `v0.1.0-rc1` are not supported and are rejected before downloading.
-All six executables and bundled artifacts are installed together: `mcpm`, `mcpm-server`, `mcpmc`, `mcpm-client`, `mcpm-tools`, and `mcpmd`.
+All six executables and bundled artifacts are installed together: `mcpm`, `mcpm-server`, `mcpmc`, `mcpm-client`, `mcpm-tools`, and `kaccod`.
 
 | System | Architectures | Program location | PATH entry |
 | --- | --- | --- | --- |
@@ -110,7 +110,7 @@ To use a GitHub URL-prefix proxy (`--proxy` / `-Proxy`), see [proxy options](scr
 
 - Previous Unix installations in `/usr/local/bin/mcpm` are kept. If one shadows the new command, review PATH or remove that old executable explicitly after confirming its origin.
 - A previous Windows executable inside `%LOCALAPPDATA%\Programs\mcpm` is removed on approved replacement. Preexisting PATH entries and executables outside the installation directory are preserved.
-- Noninteractive SSH sessions may not load your shell configuration. Installers record `mcpmd` in `~/.mcpm/mcpmd.path` on Unix or `%LOCALAPPDATA%\mcpm\mcpmd.path` on Windows. Without an explicit `--ssh-mcpmd`, SSH reads the remote host's record; a missing file warns and falls back to remote PATH. If that fallback also fails, the command reports an error. See [remote discovery](crates/mcpmd/docs/README.md#remote-executable-discovery). Unmigrated mods/cache commands still require remote `mcpm-tools`.
+- Noninteractive SSH sessions may not load your shell configuration. Installers record `kaccod` in `~/.kacco/daemon.path` on Unix or `%LOCALAPPDATA%\kacco\daemon.path` on Windows. Without an explicit `--ssh-daemon`, SSH reads the remote host's record; a missing file warns and falls back to remote PATH. If that fallback also fails, the command reports an error. See [remote discovery](crates/kaccod/docs/README.md#remote-executable-discovery). Unmigrated mods/cache commands still require remote `mcpm-tools`.
 
 ### Manual installation
 

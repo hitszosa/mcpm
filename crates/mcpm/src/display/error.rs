@@ -16,7 +16,7 @@ pub(crate) fn diagnostic(
     remote: bool,
 ) -> io::Result<()> {
     let has_branches =
-        mcpm_exec::error::contains::<mcpm_exec::error::CombinedError>(error.as_ref());
+        kacco_exec::error::contains::<kacco_exec::error::CombinedError>(error.as_ref());
     let report = ErrorReport::capture_with(error.as_ref(), |cause| {
         if cause.is::<crate::diagnostics::RemoteError>() {
             return None;
@@ -100,10 +100,45 @@ fn guidance(
         super::rich::tip(output, tip, style)?;
         writeln!(output)?;
     }
+    for tip in frontend_tips(error) {
+        super::rich::tip(output, &tip, style)?;
+        writeln!(output)?;
+    }
     for branch in &error.branches {
         guidance(output, branch, style)?;
     }
     Ok(())
+}
+
+/// Derives mcpm CLI recovery tips from backend error messages so backend crates stay CLI-agnostic.
+fn frontend_tips(error: &ErrorReport) -> Vec<kacco_rich::Rich> {
+    let mut tips = Vec::new();
+    let messages = std::iter::once(error.message.as_str())
+        .chain(error.causes.iter().map(String::as_str));
+    let mut has_upgrade = false;
+    let mut has_artifact = false;
+    let mut has_jar_entry = false;
+    for message in messages {
+        if !has_upgrade && message.contains("requires an upgrade") && message.contains("server metadata version") {
+            has_upgrade = true;
+            tips.push(kacco_rich::rich!(
+                "Deprecated server metadata version; run `mcpm info --upgrade` in Console mode to upgrade the metadata version."
+            ));
+        }
+        if !has_artifact && message.contains("bundled mcloader-injector-agent.jar") {
+            has_artifact = true;
+            tips.push(kacco_rich::rich!(
+                "Reinstall mcpm or run `mcpm-tools debug validate` to verify bundled installation files."
+            ));
+        }
+        if !has_jar_entry && message.contains("add-loader requires a -jar entry in launch.toml") {
+            has_jar_entry = true;
+            tips.push(kacco_rich::rich!(
+                "Run `mcpm init --entry` first to configure a `-jar` launch entry."
+            ));
+        }
+    }
+    tips
 }
 
 /// Plain diagnostic lines for TUI layouts; shares the Console branching and indentation rules.
@@ -125,7 +160,7 @@ pub(crate) fn lines(error: &ErrorReport, remote: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mcpm_exec::error::CombinedError;
+    use kacco_exec::error::CombinedError;
 
     #[test]
     fn nested_aggregate_layout_keeps_linear_causes_at_each_branch_depth() {

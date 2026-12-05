@@ -5,7 +5,7 @@ use super::{
     output::Presentation,
 };
 use anyhow::Result;
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::{
         cache::{Cache, IdentificationOptions, Input},
@@ -13,7 +13,7 @@ use mcpm_backend::{
         source::Configuration,
     },
 };
-use mcpm_exec::service::Executor;
+use kacco_exec::service::Executor;
 
 pub(super) async fn run(
     executor: &Executor,

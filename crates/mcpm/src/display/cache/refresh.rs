@@ -3,9 +3,9 @@
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
-use mcpm_backend::operations::cache::{IdentSnapshot, refresh::MetaReceipt};
-use mcpm_lib::local::cache::{hash::Blake3Hash, mods::ident::RefreshStatus};
-use mcpm_lib::source::{FileMatch, SourceId};
+use kacco::operations::cache::{IdentSnapshot, refresh::MetaReceipt};
+use kacco_lib::local::cache::{hash::Blake3Hash, mods::ident::RefreshStatus};
+use kacco_lib::source::{FileMatch, SourceId};
 
 use crate::display::{
     console::ConsoleWriter,

@@ -1,6 +1,6 @@
 //! Expression regressions for precedence, exact alternatives, quoting and error columns.
 
-use mcpm_lib::source::{SearchQuery, SearchSort};
+use kacco_lib::source::{SearchQuery, SearchSort};
 
 use super::Expression;
 use super::{CompletionField, completion_context};
@@ -35,7 +35,7 @@ fn fields_override_defaults_and_star_clears_each_filter_independently() {
     let query = Expression::parse("").unwrap().apply(&defaults);
     assert_eq!(query.game_versions, defaults.game_versions);
     assert_eq!(query.loaders, defaults.loaders);
-    let server = mcpm_backend::operations::mods::source::server::Context {
+    let server = kacco::operations::mods::source::server::Context {
         path: ".".into(),
         default_version: true,
         default_loader: true,

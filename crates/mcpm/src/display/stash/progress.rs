@@ -1,6 +1,6 @@
 //! Caller-owned terminal progress for stash host events, without library event reconstruction.
 
-use mcpm_backend::operations::server::stash::{ProgressEvent, Stage};
+use kacco::operations::server::stash::{ProgressEvent, Stage};
 
 use crate::{progress::Progress, terminal};
 

@@ -1,8 +1,8 @@
 //! Terminal-only rendering and consent prompt for a Host-fetched Minecraft EULA preview.
 
 use anyhow::{Context, Result, ensure};
-use mcpm_lib::download::eula::EulaPreview;
-use mcpm_rich::rich;
+use kacco_lib::download::eula::EulaPreview;
+use kacco_rich::rich;
 
 use crate::{
     commands::confirm,

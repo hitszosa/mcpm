@@ -5,9 +5,9 @@ use super::*;
 use crate::commands::supports::mods::source_path::PathArgs;
 use clap::Parser;
 use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
-use mcpm_backend::operations::mods::loading::scan::ScannedFile;
-use mcpm_lib::local::runtime::RuntimeEnvironment;
-use mcpm_lib::local::{
+use kacco::operations::mods::loading::scan::ScannedFile;
+use kacco_lib::local::runtime::RuntimeEnvironment;
+use kacco_lib::local::{
     mcmod::{self, IdentificationErrorAction, ModEntry},
     modloader::ModLoaderKind,
 };
@@ -62,12 +62,12 @@ fn fixture(expanded: bool) -> Browser {
     )
 }
 fn summary() -> Summary<'static> {
-    static EXECUTOR: std::sync::LazyLock<mcpm_exec::service::Executor> =
+    static EXECUTOR: std::sync::LazyLock<kacco_exec::service::Executor> =
         std::sync::LazyLock::new(|| {
             Runtime::new()
                 .unwrap()
-                .block_on(mcpm_exec::service::Executor::open(
-                    mcpm_exec::service::Target::Local,
+                .block_on(kacco_exec::service::Executor::open(
+                    kacco_exec::service::Target::Local,
                 ))
                 .unwrap()
         });
@@ -441,8 +441,8 @@ fn two_line_items_map_both_rendered_rows_to_the_same_selection() {
 
 #[test]
 fn identification_counts_unique_files_and_preserves_partial_cache_facts() {
-    use mcpm_backend::operations::mods::identification::{SourceResolution, SourceResult};
-    use mcpm_lib::source::{
+    use kacco::operations::mods::identification::{SourceResolution, SourceResult};
+    use kacco_lib::source::{
         FileId, FileMatch, FileRef, MatchedFileRole, ProjectId, ProjectRef, SourceId,
     };
 
@@ -577,8 +577,8 @@ fn preparation_and_stopped_lifecycle_do_not_become_query_failures() {
 
 #[test]
 fn dynamic_sources_control_detail_fields_and_preserve_selected_source_index() {
-    use mcpm_backend::operations::mods::identification::{SourceResolution, SourceResult};
-    use mcpm_lib::source::{
+    use kacco::operations::mods::identification::{SourceResolution, SourceResult};
+    use kacco_lib::source::{
         FileId, FileMatch, FileRef, MatchedFileRole, ProjectId, ProjectRef, SourceId,
     };
 

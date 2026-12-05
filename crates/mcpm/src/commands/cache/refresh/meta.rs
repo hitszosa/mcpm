@@ -4,7 +4,7 @@ use super::Presentation;
 use crate::{commands::supports::mods::loaders::LoaderArgs, help::Help};
 use anyhow::Result;
 use clap::Args;
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
@@ -58,13 +58,13 @@ pub(super) struct MetaArgs {
 
 pub(super) async fn run(
     args: MetaArgs,
-    selection: mcpm_backend::operations::cache::Selection,
+    selection: kacco::operations::cache::Selection,
     force: bool,
     parallelism: Option<usize>,
     context: &super::super::Context,
     output: &mut Presentation<'_>,
 ) -> Result<()> {
-    use mcpm_backend::operations::cache::refresh::{Meta, MetaEvent, MetaInput};
+    use kacco::operations::cache::refresh::{Meta, MetaEvent, MetaInput};
     let loaders = args.loaders.ids();
     let mut stream = context
         .executor()

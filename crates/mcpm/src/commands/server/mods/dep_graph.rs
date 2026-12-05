@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args, Subcommand, builder::StyledStr};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::graph_input::{ServerArgs, resolve_server_scope};
 use crate::{

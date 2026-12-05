@@ -4,7 +4,7 @@ use std::{io, num::NonZeroUsize};
 
 use anyhow::Result;
 use clap::Args;
-use mcpm_backend::operations::mods::{
+use kacco::operations::mods::{
     lifecycle::{
         LifecycleTarget,
         remove::{Input, Output, Remove},
@@ -14,8 +14,8 @@ use mcpm_backend::operations::mods::{
         selection::{Selection, SelectionInput},
     },
 };
-use mcpm_exec::service::Executor;
-use mcpm_rich::rich;
+use kacco_exec::service::Executor;
+use kacco_rich::rich;
 
 use crate::{
     commands::{CommandOutcome, confirm, supports::mods::selection},

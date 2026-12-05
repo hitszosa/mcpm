@@ -2,8 +2,8 @@
 
 use anyhow::Result;
 use clap::Args;
-use mcpm_backend::operations::cache::{List, Remove, RemoveInput};
-use mcpm_rich::rich;
+use kacco::operations::cache::{List, Remove, RemoveInput};
+use kacco_rich::rich;
 use std::io::Write;
 
 use super::input::Inputs;

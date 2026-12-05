@@ -8,11 +8,11 @@ use crate::{
     theme,
 };
 use anyhow::{Context, Result};
-use mcpm_backend::operations::mods::dep_graph::{
+use kacco::operations::mods::dep_graph::{
     CandidateSummary, CandidateView, Fold, MatchState, TreeLabel, ViewOutput,
 };
-use mcpm_lib::local::mcmod::dependency::DependencyKind;
-use mcpm_rich::Role;
+use kacco_lib::local::mcmod::dependency::DependencyKind;
+use kacco_rich::Role;
 use owo_colors::Style;
 use std::io::Write;
 

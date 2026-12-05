@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use clap::Args;
-use mcpm_backend::operations::mods::{digest::DigestTarget, loading::selection::SelectionInput};
+use kacco::operations::mods::{digest::DigestTarget, loading::selection::SelectionInput};
 
 use super::input::FileArgs;
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     help::Help,
     ssh::SshArgs,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();

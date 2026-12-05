@@ -13,15 +13,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mcpm_backend::operations::server::shim::{
+use kacco::operations::server::shim::{
     CommandEvent, CommandsInput, Communication, FullStatus, FullStatusInput, FullStatusOutput,
     FullStatusSnapshot, NetworkObservation, PlannedPortSource, State, StatusInput,
     SubscribeCommands, SubscribeStatus,
 };
-use mcpm_exec::operation::{Operation, StreamingOutput};
-use mcpm_lib::local::mc::server::properties::RconEndpointConfig;
+use kacco_exec::operation::{Operation, StreamingOutput};
+use kacco_lib::local::mc::server::properties::RconEndpointConfig;
 
 fn initialize(root: &Path, body: &str) {
+    mcpm::init_layout();
     let output = Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .args([
             "init",
@@ -700,7 +701,7 @@ async fn full_status_restart_refreshes_generation_but_keeps_run_and_listener() {
 }
 
 fn assert_property_listener(
-    process: &mcpm_backend::operations::server::shim::LiveProcessStatus,
+    process: &kacco::operations::server::shim::LiveProcessStatus,
     game_port: u16,
     rcon_port: u16,
 ) {
@@ -733,6 +734,7 @@ fn assert_property_listener(
 }
 
 async fn full_status(root: &Path) -> FullStatusSnapshot {
+    mcpm::init_layout();
     let output = tokio::time::timeout(
         Duration::from_secs(5),
         FullStatus::run(FullStatusInput {
@@ -766,8 +768,8 @@ async fn await_full_status(
 }
 
 async fn next_status_item(
-    stream: &mut StreamingOutput<mcpm_backend::operations::server::shim::Snapshot>,
-) -> mcpm_backend::operations::server::shim::Snapshot {
+    stream: &mut StreamingOutput<kacco::operations::server::shim::Snapshot>,
+) -> kacco::operations::server::shim::Snapshot {
     tokio::time::timeout(Duration::from_secs(3), stream.next())
         .await
         .expect("status stream timed out")
@@ -776,7 +778,7 @@ async fn next_status_item(
 }
 
 async fn ready_command_subscription(
-    reference: mcpm_backend::operations::server::shim::ShimRef,
+    reference: kacco::operations::server::shim::ShimRef,
 ) -> StreamingOutput<CommandEvent> {
     let mut stream = SubscribeCommands::run(CommandsInput { reference })
         .await

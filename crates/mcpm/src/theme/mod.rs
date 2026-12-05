@@ -6,7 +6,7 @@ use clap::builder::styling::{Style as ClapStyle, Styles};
 use crossterm::style::{Attribute, ContentStyle};
 use owo_colors::Style;
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 
 use crate::terminal;
 

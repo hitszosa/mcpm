@@ -2,7 +2,7 @@
 
 use crate::commands::source_support::identify::Location;
 use anyhow::Result;
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::{
         identification::{QueryResult, SourceResolution},
@@ -12,7 +12,7 @@ use mcpm_backend::{
         },
     },
 };
-use mcpm_lib::source::{FileMatch, MatchedFileRole};
+use kacco_lib::source::{FileMatch, MatchedFileRole};
 use std::{
     path::PathBuf,
     sync::{
@@ -82,7 +82,7 @@ impl State {
     }
 
     pub(super) fn for_source(
-        source: &mcpm_backend::operations::mods::identification::SourceResult,
+        source: &kacco::operations::mods::identification::SourceResult,
     ) -> Self {
         match &source.resolution {
             SourceResolution::Cached(file) => Self::Matched {

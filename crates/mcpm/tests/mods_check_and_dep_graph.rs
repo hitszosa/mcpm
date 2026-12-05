@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use mcpm_lib::local::mc::server::SERVER_METADATA_VERSION;
+use kacco_lib::local::mc::server::SERVER_METADATA_VERSION;
 use serde_json::json;
 
 fn fixtures_dir() -> std::path::PathBuf {

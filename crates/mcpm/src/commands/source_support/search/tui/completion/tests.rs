@@ -3,8 +3,8 @@
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use mcpm_backend::operations::mods::source::Configuration;
-use mcpm_lib::source::{SearchPage, SearchQuery, SourceId};
+use kacco::operations::mods::source::Configuration;
+use kacco_lib::source::{SearchPage, SearchQuery, SourceId};
 use ratatui::{Terminal, backend::TestBackend};
 
 use super::super::{

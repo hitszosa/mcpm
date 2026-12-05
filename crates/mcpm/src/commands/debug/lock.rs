@@ -7,10 +7,10 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
-use mcpm_backend::operations::debug::lock::{
+use kacco::operations::debug::lock::{
     LockServer, ServerLockEvent, ServerLockInput, ServerLockMode, ServerLockName,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::{
     commands::execution::Runtime,

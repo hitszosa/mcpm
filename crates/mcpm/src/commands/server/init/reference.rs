@@ -2,7 +2,7 @@
 
 use crate::ssh::SshArgs;
 use anyhow::{Context, Result};
-use mcpm_backend::operations::{
+use kacco::operations::{
     server::init::{
         Initialized,
         prepare_remote::{PrepareRemote, PrepareRemoteInput},
@@ -36,8 +36,8 @@ pub(super) async fn create(
         .await?;
     if full_command {
         initialized.server = executor
-            .call::<mcpm_backend::operations::server::info::Info>(
-                mcpm_backend::operations::server::info::InfoInput {
+            .call::<kacco::operations::server::info::Info>(
+                kacco::operations::server::info::InfoInput {
                     path: host_path,
                     full_command: true,
                     allow_legacy: false,

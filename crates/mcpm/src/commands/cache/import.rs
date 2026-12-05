@@ -6,8 +6,8 @@ use crate::{
 };
 use anyhow::Result;
 use clap::Args;
-use mcpm_backend::operations::cache::{Import, ImportInput};
-use mcpm_rich::rich;
+use kacco::operations::cache::{Import, ImportInput};
+use kacco_rich::rich;
 use std::{io::Write, path::PathBuf};
 
 fn after_help() -> clap::builder::StyledStr {
@@ -79,7 +79,7 @@ pub(super) async fn run(
         crate::display::cache::operations::imported(
             out,
             &receipt.file,
-            mcpm_lib::local::cache::ImportOutcome {
+            kacco_lib::local::cache::ImportOutcome {
                 key: receipt.id,
                 published: receipt.published,
                 method: receipt.method.map(Into::into),

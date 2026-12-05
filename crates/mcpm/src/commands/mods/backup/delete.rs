@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::backup::{Delete, DeleteEvent, DeleteInput};
-use mcpm_rich::rich;
+use kacco::operations::mods::backup::{Delete, DeleteEvent, DeleteInput};
+use kacco_rich::rich;
 
 use super::input;
 use crate::help::Help;

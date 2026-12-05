@@ -17,7 +17,7 @@ use crate::{
 };
 use anyhow::Result;
 use clap::Args;
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -71,13 +71,13 @@ pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
     let specifications = args.sources.selected()?;
     let mirror_overrides = args.mirror.mirror_overrides()?;
     crate::commands::execution::Runtime::new()?.block_on(async {
-        let mut scope = mcpm_backend::operations::mods::loading::ScopeInput::Server {
+        let mut scope = kacco::operations::mods::loading::ScopeInput::Server {
             path,
             no_cache: false,
         };
         let executor = crate::commands::supports::mods::target::executor(&mut scope, ssh).await?;
         let selection =
-            mcpm_backend::operations::mods::loading::selection::SelectionInput::from_selection(
+            kacco::operations::mods::loading::selection::SelectionInput::from_selection(
                 selected,
             )?;
         let output = Presentation::new(args.display);

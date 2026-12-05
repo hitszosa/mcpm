@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::server::shim::{FullStatus, FullStatusInput};
-use mcpm_rich::rich;
+use kacco::operations::server::shim::{FullStatus, FullStatusInput};
+use kacco_rich::rich;
 
 use crate::{commands::execution::Runtime, help::Help, ssh::SshArgs};
 

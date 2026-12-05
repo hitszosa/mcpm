@@ -1,6 +1,6 @@
 //! Browser notifications retain structured diagnostics until the shared renderer presents them.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 
 use crate::diagnostics::ErrorReport;
 

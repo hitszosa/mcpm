@@ -153,9 +153,11 @@ function Invoke-Install {
     $binDir = Join-Path $installDir 'bin'
     $manifestPath = Join-Path $installDir 'manifest'
     $releaseManifestPath = Join-Path $installDir 'manifest.json'
-    $recordDir = Join-Path $env:LOCALAPPDATA 'mcpm'
-    $recordPath = Join-Path $recordDir 'mcpmd.path'
-    $daemonPath = Join-Path $binDir 'mcpmd.exe'
+    $recordDir = Join-Path $env:LOCALAPPDATA 'kacco'
+    $recordPath = Join-Path $recordDir 'daemon.path'
+    $legacyRecordPath = Join-Path $env:LOCALAPPDATA 'mcpm\mcpmd.path'
+    $daemonPath = Join-Path $binDir 'kaccod.exe'
+    $legacyDaemonPath = Join-Path $binDir 'mcpmd.exe'
     Assert-RegularDirectory $installDir
     Assert-RegularDirectory $binDir
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
@@ -189,6 +191,11 @@ function Invoke-Install {
                 -not ((Get-Item -LiteralPath $recordPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
                 ([IO.File]::ReadAllText($recordPath) -ceq "$daemonPath`n")) {
                 Remove-Item -LiteralPath $recordPath
+            }
+            if ((Test-Path -LiteralPath $legacyRecordPath -PathType Leaf) -and
+                -not ((Get-Item -LiteralPath $legacyRecordPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                ([IO.File]::ReadAllText($legacyRecordPath) -ceq "$legacyDaemonPath`n")) {
+                Remove-Item -LiteralPath $legacyRecordPath
             }
             foreach ($name in $old.Files) {
                 $path = Join-Path $binDir $name
@@ -254,13 +261,13 @@ function Invoke-Install {
             }
         } finally { $archive.Dispose() }
         if (-not $hasManifest) { throw 'Package does not contain manifest.json.' }
-        foreach ($required in @('mcpm.exe', 'mcpm-tools.exe', 'mcpmd.exe')) {
+        foreach ($required in @('mcpm.exe', 'mcpm-tools.exe', 'kaccod.exe')) {
             if ($required -cnotin $names) { throw "Package does not contain $required." }
         }
         & (Join-Path $packageBin 'mcpm-tools.exe') debug validate --exact
         if ($LASTEXITCODE -ne 0) { throw 'Installation validation failed.' }
         foreach ($name in $names) {
-            if ($name -cnotmatch '^(mcpm|mcpmc|mcpmd|mcpm-[a-zA-Z0-9-]+)\.exe$') { continue }
+            if ($name -cnotmatch '^(mcpm|mcpmc|kaccod|mcpm-[a-zA-Z0-9-]+)\.exe$') { continue }
             $actual = & (Join-Path $packageBin $name) -V
             if ($LASTEXITCODE -ne 0 -or $actual -cne "$([IO.Path]::GetFileNameWithoutExtension($name)) $($Version.Substring(1))") {
                 throw "Executable version mismatch: $name"
@@ -281,11 +288,11 @@ function Invoke-Install {
         if (Test-Path -LiteralPath $recordPath) {
             $item = Get-Item -LiteralPath $recordPath -Force
             if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw "Expected a regular mcpmd record: $recordPath"
+                throw "Expected a regular daemon record: $recordPath"
             }
             Copy-Item -LiteralPath $recordPath -Destination (Join-Path $stage 'old-record')
         }
-        $recordTemp = Join-Path $recordDir ('.mcpmd-path-' + [guid]::NewGuid().ToString('N'))
+        $recordTemp = Join-Path $recordDir ('.daemon-path-' + [guid]::NewGuid().ToString('N'))
         [IO.File]::WriteAllText($recordTemp, "$daemonPath`n", (New-Object Text.UTF8Encoding($false)))
         $transaction = $true
         foreach ($entry in $previous) { Move-Item -LiteralPath $entry.FullName -Destination $backup }
@@ -298,6 +305,11 @@ function Invoke-Install {
         Publish-DaemonRecord $recordTemp $recordPath
         Move-Item -LiteralPath (Join-Path $stage 'new-manifest') -Destination $manifestPath
         $committed = $true
+        if ((Test-Path -LiteralPath $legacyRecordPath -PathType Leaf) -and
+            -not ((Get-Item -LiteralPath $legacyRecordPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            ([IO.File]::ReadAllText($legacyRecordPath) -ceq "$legacyDaemonPath`n")) {
+            Remove-Item -LiteralPath $legacyRecordPath
+        }
         Write-Output "Installed $Version to $binDir."
         try {
             & (Join-Path $binDir 'mcpm-tools.exe') debug hello

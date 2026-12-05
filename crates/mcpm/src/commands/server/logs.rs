@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum, builder::StyledStr};
-use mcpm_backend::operations::server::shim::{
+use kacco::operations::server::shim::{
     Gap, LogBatch, LogsInput, MAX_LOG_BLOCK_BYTES, SubscribeLogs,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::shim_support::{
     self,
@@ -233,7 +233,7 @@ enum DrainOutcome {
 }
 
 async fn drain_channel(
-    channel: &mut mcpm_exec::operation::StreamingOutput<LogBatch>,
+    channel: &mut kacco_exec::operation::StreamingOutput<LogBatch>,
     writer: &mut LogsWriter,
     filter: SourceFilter,
     stop_at: Option<u64>,

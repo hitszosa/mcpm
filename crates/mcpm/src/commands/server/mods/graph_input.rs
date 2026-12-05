@@ -3,8 +3,8 @@
 use crate::ssh::SshArgs;
 use anyhow::Result;
 use clap::Args;
-use mcpm_backend::operations::mods::loading::ScopeInput;
-use mcpm_exec::service::Executor;
+use kacco::operations::mods::loading::ScopeInput;
+use kacco_exec::service::Executor;
 use std::path::PathBuf;
 
 #[derive(Args, Debug)]

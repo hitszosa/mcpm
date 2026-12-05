@@ -1,7 +1,7 @@
 //! Command syntax abstraction for attach suggestions: plain hints, checked argument parsers,
 //! and server-state-aware command recommendation validity.
 
-use mcpm_backend::operations::server::shim::ServerStatus;
+use kacco::operations::server::shim::ServerStatus;
 use std::{borrow::Cow, ops::Range};
 
 const BOOLEAN_VALUES: &[&str] = &["true", "false"];

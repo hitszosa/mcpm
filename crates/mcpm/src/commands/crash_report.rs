@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use mcpm_backend::operations::crashreport::{Analyse, AnalyseInput};
-use mcpm_rich::rich;
+use kacco::operations::crashreport::{Analyse, AnalyseInput};
+use kacco_rich::rich;
 
 use crate::{commands::execution::Runtime, display::crash_report, help::Help, ssh::SshArgs};
 

@@ -1,6 +1,6 @@
 //! CLI adapter for selecting and explicitly caching whole mod archives and metadata.
 
-use mcpm_lib::local::cache::mods::ModsCacheSelection;
+use kacco_lib::local::cache::mods::ModsCacheSelection;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -18,8 +18,8 @@ use crate::commands::supports::mods::{
     selection::{self, ItemArgs},
 };
 use crate::help::Help;
-use mcpm_backend::operations::mods::loading::selection::SelectionInput;
-use mcpm_rich::rich;
+use kacco::operations::mods::loading::selection::SelectionInput;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -79,7 +79,7 @@ pub(super) fn run(args: CacheArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
     let selected = args.items.read()?;
     selection::ensure_non_empty(&selected)?;
     let selection = SelectionInput::from_selection(selected)?;
-    let mut scope = mcpm_backend::operations::mods::loading::ScopeInput::Directory {
+    let mut scope = kacco::operations::mods::loading::ScopeInput::Directory {
         directory: args.directory,
         loaders: args.loaders.ids(),
         cache: Some(

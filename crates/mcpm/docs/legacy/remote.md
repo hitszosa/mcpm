@@ -2,27 +2,27 @@
 
 # Remote execution and legacy sessions
 PUT <3:
-## mcpmd execution for server info/init
+## kaccod execution for server info/init
 
 - Explicit `--ssh` selects the host and makes the supplied path remote. Only when `--ssh` is absent does workspace registration select Local or Remote execution. Connection failures never fall back to Local.
 - `SshArgs::create_executor(Some(path))` resolves the path and opens one Executor for the flow. `None` skips workspace discovery, using explicit SSH or Local, for pathless commands.
-- Local calls invoke the operation directly. Remote calls connect to a per-user `mcpmd link`, which owns one reusable SSH process running remote `mcpmd serve`. Concurrent clients have independent IPC streams and share the SSH session without interleaving JSON frames.
-- Migrated operations need remote `mcpmd`. An explicit `--ssh-mcpmd PATH` wins; otherwise use the remote OS's installer record, warning and trying remote PATH only when the record is missing. See [remote executable discovery](../../../mcpmd/docs/README.md#remote-executable-discovery). Locally, prefer the sibling daemon, then the local installer record, then PATH.
-- Remote stages and results are rendered locally. Candidate selection remains local. `mcpmd.logs` supplies structured remote diagnostics; `--remote-logs` controls their console display while the process log retains debug records.
+- Local calls invoke the operation directly. Remote calls connect to a per-user `kaccod link`, which owns one reusable SSH process running remote `kaccod serve`. Concurrent clients have independent IPC streams and share the SSH session without interleaving JSON frames.
+- Migrated operations need remote `kaccod`. An explicit `--ssh-daemon PATH` wins; otherwise use the remote OS's installer record, warning and trying remote PATH only when the record is missing. See [remote executable discovery](../../../kaccod/docs/README.md#remote-executable-discovery). Locally, prefer the sibling daemon, then the local installer record, then PATH.
+- Remote stages and results are rendered locally. Candidate selection remains local. `daemon.logs` supplies structured remote diagnostics; `--remote-logs` controls their console display while the process log retains debug records.
 
 ### Authentication and startup
 
 OpenSSH uses `RequestTTY=no`, `-T`, and `BatchMode=yes`. Configure keys, ssh-agent, IdentityFile or ProxyJump before invoking mcpm. Password and keyboard-interactive prompts are unsupported; unknown host keys fail until accepted through a manual SSH connection. Unrecognized connection tools retain their original argv. SSH stderr, exit status, and handshake errors retain their complete cause chain.
 
-The link reports readiness over its inherited startup pipe; mcpm does not poll the endpoint. Unix uses private directories and UID-checked sockets; Windows uses a current-user-only named pipe that rejects remote clients. Protocol frames alone may appear on `mcpmd serve` stdout.
+The link reports readiness over its inherited startup pipe; mcpm does not poll the endpoint. Unix uses private directories and UID-checked sockets; Windows uses a current-user-only named pipe that rejects remote clients. Protocol frames alone may appear on `kaccod serve` stdout.
 
 ### Link lifetime
 
 ```sh
-mcpmd link list
-mcpmd link stop 'ssh user@host'
-mcpmd link stop 'ssh user@host' --force
-mcpmd link stop --all
+kaccod link list
+kaccod link stop 'ssh user@host'
+kaccod link stop 'ssh user@host' --force
+kaccod link stop --all
 ```
 
 Graceful stop rejects new work and drains active calls. Force stop aborts them. Client disconnection cancels only that client's calls. SSH closure terminates the link; the next invocation starts a new one. Unix SIGTERM/SIGINT and Windows CTRL_CLOSE/CTRL_BREAK request graceful stop. List queries live status and removes stale state records.
@@ -34,7 +34,7 @@ Configure new links through the existing `~/.mcpm/settings.toml` codec:
 idle_timeout = 600
 ```
 
-The timer runs only while there are no clients and no active calls. Zero disables idle exit. Existing links keep their startup value; stop them to apply a changed setting. `mcpmd link --idle-timeout SECS SSH` sets the timeout directly; mcpmd does not read mcpm settings.
+The timer runs only while there are no clients and no active calls. Zero disables idle exit. Existing links keep their startup value; stop them to apply a changed setting. `kaccod link --idle-timeout SECS SSH` sets the timeout directly; kaccod does not read mcpm settings.
 
 ## Legacy transport for unmigrated commands
 
@@ -279,9 +279,9 @@ Malformed requests and server metadata loading failures use terminal `handler_fa
 
 ### Migrated server operations
 
-`server.info`, `server.init.recognize`, `server.init`, and `server.init.prepare_remote` use the backend operation registry through `mcpmd`; they are not registered in the legacy protocol. Workspace inspection and stub registration are Shallow operations, executed locally even when the Executor targets a remote host. Git and all actual server preparation belong to Host operations.
+`server.info`, `server.init.recognize`, `server.init`, and `server.init.prepare_remote` use the backend operation registry through `kaccod`; they are not registered in the legacy protocol. Workspace inspection and stub registration are Shallow operations, executed locally even when the Executor targets a remote host. Git and all actual server preparation belong to Host operations.
 
-Recognition streams stage events followed by candidates containing their configuration drafts. Initialization streams stages followed by its committed result. Local execution uses the same types without serde; remote execution uses the existing operation framing. See [initialization behavior](../server/basics.md#mcpm-init) and the [execution layer](../../../mcpm-exec/README.md).
+Recognition streams stage events followed by candidates containing their configuration drafts. Initialization streams stages followed by its committed result. Local execution uses the same types without serde; remote execution uses the existing operation framing. See [initialization behavior](../server/basics.md#mcpm-init) and the [execution layer](../../../kacco-exec/README.md).
 
 ## Registration and SSH
 
@@ -293,9 +293,9 @@ needed and remote does not depend on business implementations. Handlers define t
 to decode payloads. Remote selects only handshake/global-error types and never
 interprets business fields. Handlers use checkpoint for cancellation.
 
-Unmigrated commands retain their SSH adapter in `src/ssh/`. `--ssh` and `--ssh-mcpmd` remain top-level global options,
+Unmigrated commands retain their SSH adapter in `src/ssh/`. `--ssh` and `--ssh-daemon` remain top-level global options,
 accepted before or after subcommands. This legacy transport serves mods list/info/deps/source identify and supported server mods commands, not migrated server info/init. TUI and rendering remain local. Server mods check and dep-graph reject SSH.
-For these unmigrated commands, the remote executable defaults to mcpm-tools on PATH; an explicit override must identify the legacy tools executable. Migrated server info/init instead use mcpmd as described above.
+For these unmigrated commands, the remote executable defaults to mcpm-tools on PATH; an explicit override must identify the legacy tools executable. Migrated server info/init instead use kaccod as described above.
 
 The SSH server's default shell directly starts `mcpm-tools remote`. Windows connections
 require cmd as the default shell; executable paths are double-quoted and must not
@@ -304,7 +304,7 @@ quoting. Business arguments are sent as JSON, independently of shell syntax.
 
 ```sh
 mcpm-tools --ssh 'ssh -i key user@host' mods list mods/ --no-ui
-mcpm-tools --ssh 'ssh user@windows' --ssh-mcpmd 'C:\mcpm-tools.exe' --raw mods list 'C:\mods'
+mcpm-tools --ssh 'ssh user@windows' --ssh-daemon 'C:\mcpm-tools.exe' --raw mods list 'C:\mods'
 ```
 
 [Command reference](README.md) · [简体中文](../../docs-zh/legacy/remote.md)

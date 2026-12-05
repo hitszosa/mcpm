@@ -4,8 +4,8 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::Args;
-use mcpm_backend::operations::cache::{Info, InfoInput};
-use mcpm_rich::rich;
+use kacco::operations::cache::{Info, InfoInput};
+use kacco_rich::rich;
 
 use super::{
     columns::{self, Columns},

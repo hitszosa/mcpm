@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use mcpm_lib::config::{ensure_version, expand_tilde};
+use kacco_lib::config::{ensure_version, expand_tilde};
 use serde::{Deserialize, Serialize};
 
 use crate::logging::LogLevel;

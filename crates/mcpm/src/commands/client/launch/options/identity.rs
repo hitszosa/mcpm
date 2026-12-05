@@ -1,8 +1,8 @@
 //! CLI player identity options and redacted debug formatting.
 
 use clap::Args;
-use mcpm_lib::{local::mc::client::launch::Identity, secret::Secret};
-use mcpm_rich::rich;
+use kacco_lib::{local::mc::client::launch::Identity, secret::Secret};
+use kacco_rich::rich;
 
 use crate::help;
 

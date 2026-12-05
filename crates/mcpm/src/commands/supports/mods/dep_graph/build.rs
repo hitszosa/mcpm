@@ -9,12 +9,12 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::{
+use kacco::operations::mods::{
     dep_graph::{Build, BuildEvent, BuildInput, BuildOutput, write_export},
     loading::ScopeInput,
 };
-use mcpm_exec::{error::TippedError, service::Executor};
-use mcpm_rich::{Rich, rich};
+use kacco_exec::{error::TippedError, service::Executor};
+use kacco_rich::{Rich, rich};
 use thiserror::Error;
 
 use crate::{help::Help, progress::Progress, terminal};

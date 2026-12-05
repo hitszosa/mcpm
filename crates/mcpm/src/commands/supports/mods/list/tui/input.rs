@@ -7,7 +7,7 @@ pub(super) enum Update {
     Quit,
     OpenFiles {
         source_index: usize,
-        reference: mcpm_lib::source::FileRef,
+        reference: kacco_lib::source::FileRef,
     },
     Redraw,
     Ignore,

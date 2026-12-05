@@ -3,7 +3,7 @@
 use crate::commands::cache_support::FileStrategy;
 use anyhow::{Result, ensure};
 use clap::{Args, ValueEnum};
-use mcpm_backend::operations::{cache::TransferPreference, mods::cache::StoreOptions};
+use kacco::operations::{cache::TransferPreference, mods::cache::StoreOptions};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroUsize;
 

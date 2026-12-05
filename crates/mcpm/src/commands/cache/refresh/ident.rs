@@ -4,14 +4,14 @@ use super::Presentation;
 use crate::{cli::mirror::MirrorArgs, commands::source_support::SourcesArgs, help::Help};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use mcpm_backend::operations::{
+use kacco::operations::{
     cache::{
         Selection,
         refresh::{Ident, IdentEvent, IdentInput},
     },
     mods::identification::QueryStatus,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;

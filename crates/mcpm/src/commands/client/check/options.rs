@@ -1,8 +1,8 @@
 //! CLI verification modes and resource-specific check options.
 
 use clap::{Args, ValueEnum};
-use mcpm_lib::local::mc::client::{CheckOptionValue, CheckOptions};
-use mcpm_rich::rich;
+use kacco_lib::local::mc::client::{CheckOptionValue, CheckOptions};
+use kacco_rich::rich;
 
 use crate::help;
 

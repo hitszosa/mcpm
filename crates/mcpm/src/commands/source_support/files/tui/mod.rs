@@ -8,13 +8,13 @@ use crate::{
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEventKind};
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::source::{Configuration, files::Project, server::Context as ServerContext},
 };
-use mcpm_exec::service::Executor;
-use mcpm_lib::source::{FilePage, FileQuery, FileRef, ProjectFile, ProjectRef};
-use mcpm_rich::Role;
+use kacco_exec::service::Executor;
+use kacco_lib::source::{FilePage, FileQuery, FileRef, ProjectFile, ProjectRef};
+use kacco_rich::Role;
 use ratatui::{layout::Rect, widgets::TableState};
 use std::{io, time::Duration};
 use tokio::runtime::Runtime;

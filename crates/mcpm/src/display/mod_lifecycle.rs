@@ -4,7 +4,7 @@
 use std::{io::Write, path::Path};
 
 use anyhow::{Context, Result, anyhow};
-use mcpm_backend::operations::mods::{
+use kacco::operations::mods::{
     dep_graph::{CandidateState, ProblemKind, ProblemRecord},
     lifecycle::{
         NestedOnlyMatch,
@@ -12,8 +12,8 @@ use mcpm_backend::operations::mods::{
         set_enabled::{ItemRecord as SetEnabledItem, ItemStatus as SetEnabledStatus},
     },
 };
-use mcpm_lib::local::mcmod::dependency::DependencyKind;
-use mcpm_rich::rich;
+use kacco_lib::local::mcmod::dependency::DependencyKind;
+use kacco_rich::rich;
 
 use crate::{
     display::{

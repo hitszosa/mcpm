@@ -4,9 +4,9 @@ use std::{io, num::NonZeroUsize, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use mcpm_backend::operations::mods::digest::{Digest, DigestEvent, DigestInput, DigestTarget};
-use mcpm_exec::{error::PortableError, service::Executor};
-use mcpm_lib::source::{FileSummary, SummaryRequirements};
+use kacco::operations::mods::digest::{Digest, DigestEvent, DigestInput, DigestTarget};
+use kacco_exec::{error::PortableError, service::Executor};
+use kacco_lib::source::{FileSummary, SummaryRequirements};
 
 use super::scan_output::ScanOutput;
 use crate::{display::digest::Presentation, progress::Progress};

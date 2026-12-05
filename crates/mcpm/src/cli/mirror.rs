@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use anyhow::{Result, anyhow, ensure};
 use clap::Args;
-use mcpm_backend::config::MirrorOverrides;
+use kacco::config::MirrorOverrides;
 
 /// Per-invocation mirror routing and timeout overrides layered on top of Host `backend/download.toml`.
 #[derive(Args, Debug, Default, Clone)]

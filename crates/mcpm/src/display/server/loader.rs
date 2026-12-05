@@ -8,8 +8,8 @@
 use std::{collections::VecDeque, io};
 
 use indicatif::ProgressBar;
-use mcpm_backend::operations::server::loader::InstallerActivity;
-use mcpm_rich::rich;
+use kacco::operations::server::loader::InstallerActivity;
+use kacco_rich::rich;
 use unicode_width::UnicodeWidthChar;
 
 use super::text;

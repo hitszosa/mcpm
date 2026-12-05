@@ -75,7 +75,7 @@ See [Authentication](#authentication) for configuration details.
 | `--no-ui` | Use Console/Raw output instead of the TUI input area. |
 | `--input-height <LINES>` | Initial TUI input height, at least 3 lines. Defaults to 4. |
 
-Common options `--ssh`, `--ssh-mcpmd`, `--raw`, `--log-level`, and `--remote-logs` are described in the [README](../README.md).
+Common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` are described in the [README](../README.md).
 
 ### Examples
 

@@ -1,7 +1,7 @@
 //! Frontend configuration root discovery, legacy v1 migration, and modular TOML loading.
 //!
 //! Only this entrypoint module knows about `~/.mcpm/` (or `$MCPM_CONFIG_DIR`); libraries
-//! (`mcpm-lib`, `mcpm-exec`, `mcpm-backend`) receive decoded config structs from here and never
+//! (`kacco-lib`, `kacco-exec`, `kacco`) receive decoded config structs from here and never
 //! proactively read default config paths from disk.
 
 use std::{
@@ -11,9 +11,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use mcpm_backend::config::BackendConfig;
-use mcpm_exec::service::LinkConfig;
-use mcpm_lib::local::mc::client::ClientConfig;
+use kacco::config::BackendConfig;
+use kacco_exec::service::LinkConfig;
+use kacco_lib::local::mc::client::ClientConfig;
 
 mod cli;
 pub(crate) use cli::CliConfig;
@@ -75,6 +75,17 @@ impl FrontendConfig {
     }
 }
 
+/// Caller-defined default HTTP User-Agent for `mcpm` when `download.toml` leaves it unset.
+pub(crate) fn default_user_agent() -> &'static str {
+    concat!(
+        "mcpm/",
+        env!("CARGO_PKG_VERSION"),
+        " (+",
+        env!("CARGO_PKG_REPOSITORY"),
+        ")"
+    )
+}
+
 /// Resolves the root mcpm configuration directory (`$MCPM_CONFIG_DIR` or `~/.mcpm`).
 pub(crate) fn root_dir() -> Result<PathBuf> {
     if let Some(dir) = env::var_os("MCPM_CONFIG_DIR")
@@ -112,15 +123,16 @@ pub(crate) fn get() -> &'static FrontendConfig {
     FRONTEND.get_or_init(FrontendConfig::default)
 }
 
-/// Loads local Host `backend/*.toml` and installs it into `mcpm-backend` once per process.
+/// Loads local Host `backend/*.toml` and installs it into `kacco` once per process.
 /// Only invoked for local execution so remote `--ssh` calls remain isolated from local Host files.
 pub(crate) fn ensure_local_backend_initialized() -> Result<()> {
     if LOCAL_BACKEND_INITIALIZED.get().is_some() {
         return Ok(());
     }
     let root = root_dir()?;
-    let config = BackendConfig::load_dir(&backend_dir(&root))?;
-    let _ = mcpm_backend::config::init(config);
+    let config =
+        BackendConfig::load_dir(&backend_dir(&root))?.with_default_user_agent(default_user_agent());
+    let _ = kacco::config::init(config);
     let _ = LOCAL_BACKEND_INITIALIZED.set(());
     Ok(())
 }

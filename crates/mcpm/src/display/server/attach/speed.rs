@@ -1,6 +1,6 @@
 //! Frontend-only formatting of Session traffic snapshots; never measures or sends traffic.
 
-use mcpm_exec::messaging::SessionTrafficStats;
+use kacco_exec::messaging::SessionTrafficStats;
 use ratatui::text::Line;
 
 pub(super) fn lines(stats: Option<SessionTrafficStats>, full: bool) -> Vec<Line<'static>> {

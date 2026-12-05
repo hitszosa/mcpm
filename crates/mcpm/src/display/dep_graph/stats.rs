@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use anyhow::{Context, Result};
-use mcpm_backend::operations::mods::dep_graph::Statistics;
+use kacco::operations::mods::dep_graph::Statistics;
 
 use crate::{display::style::OutputStyle, terminal};
 

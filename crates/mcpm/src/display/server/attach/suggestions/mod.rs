@@ -1,8 +1,8 @@
 //! Session-local command catalog, completion, and unified plain/checked syntax assistance.
 
 use crate::theme::widgets::style;
-use mcpm_backend::operations::server::shim::ServerStatus;
-use mcpm_rich::Role;
+use kacco::operations::server::shim::ServerStatus;
+use kacco_rich::Role;
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -213,6 +213,7 @@ impl Suggestions {
                 title: String::new(),
                 selected: None,
                 diagnostic: None,
+                panel_rows: 0,
             };
         }
         if let Some(arguments) = self.argument_query(draft) {
@@ -221,6 +222,7 @@ impl Suggestions {
         let prefix = input(draft);
         let count = self.matches(draft).count();
         let max_items = limit();
+        let panel_rows = max_items.saturating_add(1);
         let start = self.selected.unwrap_or(0).saturating_sub(max_items - 1);
         let title = if let Some(index) = self.selected.filter(|index| *index < count) {
             format!(" Commands {}/{count} · ↑/↓ select · Tab fill ", index + 1)
@@ -298,12 +300,15 @@ impl Suggestions {
         if self.failed && !draft.starts_with('@') {
             rows.insert(0, Line::styled(" Failed to fetch help", output));
             rows.truncate(max_items);
+        } else if rows.is_empty() {
+            rows.push(Line::styled("  No matching commands", muted));
         }
         View {
             rows,
             title,
             selected: self.selected.map(|index| index - start),
             diagnostic: None,
+            panel_rows,
         }
     }
 
@@ -315,6 +320,7 @@ impl Suggestions {
         let query = arguments.query;
         let count = query.matches().count();
         let max_items = limit();
+        let panel_rows = max_items.saturating_add(1);
         let selected = self.selected.filter(|index| *index < count);
         let start = selected.unwrap_or(0).saturating_sub(max_items - 1);
         let title = if count == 0 {
@@ -389,6 +395,7 @@ impl Suggestions {
                 diagnostic.range.end += arguments.offset;
                 diagnostic
             }),
+            panel_rows,
         }
     }
 }
@@ -419,6 +426,8 @@ pub(super) struct View<'a> {
     pub title: String,
     pub selected: Option<usize>,
     pub diagnostic: Option<Diagnostic>,
+    /// Fixed content row budget when open (`0` when input has no non-whitespace characters).
+    pub panel_rows: usize,
 }
 
 struct ArgumentQuery<'a, 'input> {
@@ -752,5 +761,29 @@ mod tests {
                 ("gamerule", "<rule name> <value> OR /gamerule <rule name>",),
             ]
         );
+    }
+
+    #[test]
+    fn panel_rows_stays_fixed_for_nonblank_input_and_folds_only_when_blank() {
+        let mut suggestions = Suggestions::default();
+        set_help(
+            &mut suggestions,
+            &["/gamerule (keepInventory | randomTickSpeed)\n/stop\n/list"],
+        );
+        let expected_open = limit() + 1;
+
+        assert_eq!(suggestions.view("", ServerStatus::Done).panel_rows, 0);
+        assert_eq!(suggestions.view("   ", ServerStatus::Done).panel_rows, 0);
+        assert_eq!(
+            suggestions.view("g", ServerStatus::Done).panel_rows,
+            expected_open
+        );
+        assert_eq!(
+            suggestions.view("/gamerule ", ServerStatus::Done).panel_rows,
+            expected_open
+        );
+        let no_match = suggestions.view("zzzzzz", ServerStatus::Done);
+        assert_eq!(no_match.panel_rows, expected_open);
+        assert_eq!(no_match.rows.len(), 1);
     }
 }

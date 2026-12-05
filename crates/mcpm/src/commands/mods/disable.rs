@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::loading::ScopeInput;
-use mcpm_rich::rich;
+use kacco::operations::mods::loading::ScopeInput;
+use kacco_rich::rich;
 
 use crate::{
     commands::{

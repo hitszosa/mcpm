@@ -1,16 +1,16 @@
 //! CLI cache-category selection and read-only Identify reuse independent of loader descriptors.
 
-use mcpm_lib::local::cache::hash::Blake3Hash;
-use mcpm_lib::local::cache::mods::ModsCacheDir;
-use mcpm_lib::source::FileHash;
-use mcpm_lib::source::FileId;
-use mcpm_lib::source::FileMatch;
-use mcpm_lib::source::FileRef;
-use mcpm_lib::source::FileSummary;
-use mcpm_lib::source::MatchedFileRole;
-use mcpm_lib::source::ProjectId;
-use mcpm_lib::source::ProjectRef;
-use mcpm_lib::source::SourceId;
+use kacco_lib::local::cache::hash::Blake3Hash;
+use kacco_lib::local::cache::mods::ModsCacheDir;
+use kacco_lib::source::FileHash;
+use kacco_lib::source::FileId;
+use kacco_lib::source::FileMatch;
+use kacco_lib::source::FileRef;
+use kacco_lib::source::FileSummary;
+use kacco_lib::source::MatchedFileRole;
+use kacco_lib::source::ProjectId;
+use kacco_lib::source::ProjectRef;
+use kacco_lib::source::SourceId;
 use serde_json::Value;
 use std::{
     fs,
@@ -21,7 +21,7 @@ use std::{
 fn seed(cache: &ModsCacheDir, source: &Path) -> Blake3Hash {
     let writer = &cache;
     let id = writer
-        .import(source, mcpm_lib::local::cache::CacheLinkPreference::Copy)
+        .import(source, kacco_lib::local::cache::CacheLinkPreference::Copy)
         .unwrap();
     let summary = FileSummary::read(source, Default::default()).unwrap();
     for key in ["modrinth", "curseforge"] {
@@ -81,6 +81,7 @@ fn category_and_source_selection_and_identify_leave_independent_snapshots_intact
         &source,
     )
     .unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     let id = seed(&cache, &source);
     let reader = &cache;

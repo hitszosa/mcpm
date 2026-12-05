@@ -68,7 +68,7 @@ valid_filename() {
 
 executable_name() {
     case "$1" in
-        mcpm|mcpmc|mcpmd|mcpm-?*)
+        mcpm|mcpmc|kaccod|mcpmd|mcpm-?*)
             case "$1" in *[!a-zA-Z0-9-]*) return 1 ;; esac ;;
         *) return 1 ;;
     esac
@@ -144,8 +144,13 @@ uninstall() {
     fi
     read_manifest "$install_dir/manifest"
     if [ -f "$record_path" ] && [ ! -L "$record_path" ] &&
-        printf '%s\n' "$install_dir/bin/mcpmd" | cmp -s - "$record_path"; then
+        printf '%s\n' "$install_dir/bin/kaccod" | cmp -s - "$record_path"; then
         rm -f "$record_path"
+        rmdir "$record_dir" 2>/dev/null || :
+    fi
+    if [ -f "$legacy_record_path" ] && [ ! -L "$legacy_record_path" ] &&
+        printf '%s\n' "$install_dir/bin/mcpmd" | cmp -s - "$legacy_record_path"; then
+        rm -f "$legacy_record_path"
     fi
     for name in $manifest_files; do
         if executable_name "$name" && owned_link "$name"; then rm -f "$link_dir/$name"; fi
@@ -189,8 +194,9 @@ main() {
     case "$HOME" in /*) ;; *) fail 'HOME must be an absolute path' ;; esac
     install_dir=$HOME/.local/share/mcpm
     link_dir=$HOME/.local/bin
-    record_dir=$HOME/.mcpm
-    record_path=$record_dir/mcpmd.path
+    record_dir=$HOME/.kacco
+    record_path=$record_dir/daemon.path
+    legacy_record_path=$HOME/.mcpm/mcpmd.path
     stage='' transaction=no committed=no publishing=no created_links=''
     record_temp='' record_changed=no
     if [ "$requested" != --uninstall ]; then validate_version "$requested"; fi
@@ -242,7 +248,7 @@ main() {
         esac
     done < "$stage/entries"
     [ "$has_manifest" = yes ] || fail 'package does not contain manifest.json'
-    for name in mcpm mcpm-tools mcpmd; do
+    for name in mcpm mcpm-tools kaccod; do
         case " $executables " in *" $name "*) ;; *) fail "package does not contain $name" ;; esac
     done
     # Write only the checked paths as regular files; never extract ZIP links or permissions.
@@ -264,11 +270,11 @@ main() {
     mkdir -p "$record_dir"
     [ ! -L "$record_dir" ] || fail 'configuration directory must not be a symbolic link'
     if [ -e "$record_path" ] || [ -L "$record_path" ]; then
-        [ -f "$record_path" ] && [ ! -L "$record_path" ] || fail 'mcpmd record must be a regular file'
+        [ -f "$record_path" ] && [ ! -L "$record_path" ] || fail 'daemon record must be a regular file'
         cp -p "$record_path" "$stage/old-record"
     fi
-    record_temp=$(mktemp "$record_dir/.mcpmd-path.XXXXXXXX")
-    printf '%s\n' "$install_dir/bin/mcpmd" > "$record_temp"
+    record_temp=$(mktemp "$record_dir/.daemon-path.XXXXXXXX")
+    printf '%s\n' "$install_dir/bin/kaccod" > "$record_temp"
     transaction=yes
     for entry in "$install_dir/"* "$install_dir/".[!.]* "$install_dir/"..?*; do
         case "$entry" in "$stage"|"$install_dir/.install-lock") continue ;; esac
@@ -288,6 +294,10 @@ main() {
     mv -f "$record_temp" "$record_path"
     mv "$stage/new-manifest" "$install_dir/manifest"
     committed=yes
+    if [ -f "$legacy_record_path" ] && [ ! -L "$legacy_record_path" ] &&
+        printf '%s\n' "$install_dir/bin/mcpmd" | cmp -s - "$legacy_record_path"; then
+        rm -f "$legacy_record_path"
+    fi
     for link in "$link_dir/"*; do
         name=${link##*/}
         executable_name "$name" || continue

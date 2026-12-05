@@ -2,8 +2,8 @@
 
 use std::str::FromStr;
 
-use mcpm_backend::operations::mods::dep_graph::{ExternalInput, Identifier};
-use mcpm_lib::local::{
+use kacco::operations::mods::dep_graph::{ExternalInput, Identifier};
+use kacco_lib::local::{
     mcmod::dependency::graph::identifier::DependencyIdentifier, modloader::ModLoaderKind,
 };
 use thiserror::Error;

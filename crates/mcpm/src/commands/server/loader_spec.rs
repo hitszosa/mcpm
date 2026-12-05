@@ -4,11 +4,11 @@
 use std::str::FromStr;
 
 use anyhow::{Result, bail, ensure};
-use mcpm_backend::operations::server::{
+use kacco::operations::server::{
     loader::LoaderRequest,
     new::{CoreRequest, NewTarget},
 };
-use mcpm_lib::download::{core::CoreKind, loader::InstallerKind};
+use kacco_lib::download::{core::CoreKind, loader::InstallerKind};
 
 /// Parsed `<forge|fabric|neoforge>[:<version>]` CLI argument for `server add-loader`.
 #[derive(Debug, Clone, PartialEq, Eq)]

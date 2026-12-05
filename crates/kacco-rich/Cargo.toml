@@ -1,0 +1,9 @@
+[package]
+name = "kacco-rich"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kacco-macros = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }

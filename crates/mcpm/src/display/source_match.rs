@@ -5,8 +5,8 @@ use std::{
     path::Path,
 };
 
-use mcpm_backend::operations::mods::identification::{QueryResult, SourceResult};
-use mcpm_lib::source::{FileMatch, MatchedFileRole, SourceId};
+use kacco::operations::mods::identification::{QueryResult, SourceResult};
+use kacco_lib::source::{FileMatch, MatchedFileRole, SourceId};
 
 use clap::ValueEnum;
 

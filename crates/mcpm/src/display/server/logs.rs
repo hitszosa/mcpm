@@ -3,8 +3,8 @@
 use std::io::{self, Write};
 
 use anyhow::Result;
-use mcpm_backend::operations::server::shim::{Gap, Source};
-use mcpm_rich::Role;
+use kacco::operations::server::shim::{Gap, Source};
+use kacco_rich::Role;
 
 use super::{log, text};
 use crate::{

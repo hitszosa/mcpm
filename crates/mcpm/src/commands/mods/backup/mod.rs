@@ -3,8 +3,8 @@
 use crate::{commands::execution::Runtime, help::Help, ssh::SshArgs};
 use anyhow::Result;
 use clap::{Args, Subcommand, builder::StyledStr};
-use mcpm_exec::service::Executor;
-use mcpm_rich::rich;
+use kacco_exec::service::Executor;
+use kacco_rich::rich;
 use tokio::sync::OnceCell;
 
 mod apply;

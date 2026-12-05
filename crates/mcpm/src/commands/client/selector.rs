@@ -1,6 +1,6 @@
 //! Interactive client selection rendered through the shared TUI theme.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use std::io::{self, IsTerminal, Write};
 
 use anyhow::{Context, Result};
@@ -11,7 +11,7 @@ use crossterm::{
     style::{Print, PrintStyledContent},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use mcpm_lib::local::mc::client::MinecraftVersion;
+use kacco_lib::local::mc::client::MinecraftVersion;
 use thiserror::Error;
 use unicode_width::UnicodeWidthChar;
 

@@ -5,8 +5,8 @@
 
 use std::io::{self, Write};
 
-use mcpm_exec::service::control::BroadcastLevel;
-use mcpm_rich::{Block, Rich, Role, Span};
+use kacco_exec::service::control::BroadcastLevel;
+use kacco_rich::{Block, Rich, Role, Span};
 
 use super::{
     console::{ConsoleWriter, INDENT},

@@ -1,6 +1,6 @@
 //! Shared archive path display options for mod commands.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use std::path::Path;
 
 use crate::theme;

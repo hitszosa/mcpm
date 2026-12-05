@@ -8,7 +8,7 @@ use crate::display::{
 };
 
 use super::File;
-use mcpm_backend::operations::mods::loading::inspection::Metadata;
+use kacco::operations::mods::loading::inspection::Metadata;
 
 pub(super) fn write_info(output: &mut impl Write, file: &File) -> io::Result<()> {
     let mut output = ConsoleWriter::new(output);

@@ -3,8 +3,8 @@
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use mcpm_backend::operations::mods::source::Configuration;
-use mcpm_lib::source::{ProjectId, ProjectInfo, ProjectRef, SearchPage, SearchQuery, SourceId};
+use kacco::operations::mods::source::Configuration;
+use kacco_lib::source::{ProjectId, ProjectInfo, ProjectRef, SearchPage, SearchQuery, SourceId};
 use ratatui::{
     Terminal,
     backend::{Backend, TestBackend},
@@ -426,7 +426,7 @@ fn source_tabs_keep_independent_pages_selections_and_version_catalogs() {
 
 #[test]
 fn failed_re_search_preserves_tab_query_server_and_page() {
-    use mcpm_backend::operations::mods::source::server::Context as ServerContext;
+    use kacco::operations::mods::source::server::Context as ServerContext;
 
     let initial_query = SearchQuery {
         query: "sodium".into(),

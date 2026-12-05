@@ -31,7 +31,7 @@ mcpm-tools mods check [OPTIONS] [DIR]
 | `--include-disabled` | Include `.jar.disabled` files in the scan and check. By default, only enabled `.jar` files are scanned. |
 | `--allow-incomplete` | Treat mod identification failures as warnings instead of failing the exit status. |
 | `-H`, `--headers` | Print the TSV header row in Raw mode; ignored in Console. |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | Scan the directory and analyze dependencies on the remote host while presenting results locally. |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Scan the directory and analyze dependencies on the remote host while presenting results locally. |
 
 ### Examples
 

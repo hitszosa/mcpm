@@ -266,7 +266,7 @@ api_key = ""
 
 ### Remote execution (SSH)
 
-All four `mods source` subcommands accept the global `--ssh <COMMAND>` and `--ssh-mcpmd <PATH>` options:
+All four `mods source` subcommands accept the global `--ssh <COMMAND>` and `--ssh-daemon <PATH>` options:
 
 ```sh
 mcpm-tools --ssh 'ssh user@host' mods source search sodium -N

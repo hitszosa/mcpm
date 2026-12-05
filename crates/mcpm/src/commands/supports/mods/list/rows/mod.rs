@@ -1,16 +1,16 @@
 //! Shared semantic mod rows used by interactive and line-oriented renderers.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use std::collections::HashSet;
 use std::ops::Range;
 
-use mcpm_lib::local::mcmod::{ModEntry, ModStatus};
-use mcpm_lib::local::modloader::ModLoaderKind;
+use kacco_lib::local::mcmod::{ModEntry, ModStatus};
+use kacco_lib::local::modloader::ModLoaderKind;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::source_path::PathArgs;
 use super::{ListedFile, columns::Column};
-use mcpm_backend::operations::mods::loading::mod_records;
+use kacco::operations::mods::loading::mod_records;
 
 mod index;
 pub(super) use index::{IndexType, align};

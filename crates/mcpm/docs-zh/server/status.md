@@ -17,7 +17,7 @@ mcpm status [OPTIONS]
 | `-s`, `--server <PATH>` | 服务端目录，或已登记的 Remote workspace，默认当前目录 `.`。 |
 | `-H`, `--headers` | 在 Raw 模式下输出表头；Console 下忽略。 |
 
-通用选项 `--ssh`、`--ssh-mcpmd`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
+通用选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
 
 ## 示例
 
@@ -137,5 +137,5 @@ RCON 配置在每次启动或自动重启 Java 进程时，从 Java 工作目录
 | --- | --- |
 | 区块生成中 | `progress=<百分比>%` |
 | 等待自动重启 | `previous_exit=<退出原因>;rule=<规则名>;attempt=<次数>;delay_ms=<总延迟>;remaining_ms=<剩余毫秒>` |
-| 运行已退出 | `exited`、`crashed;code=<退出码>`、`killed_by_mcpm;code=<退出码>` 或 `killed_by_user` |
+| 运行已退出 | `exited`、`crashed;code=<退出码>`、`killed_by_kacco;code=<退出码>` 或 `killed_by_user` |
 | 其他情况 | 空 |

@@ -1,11 +1,11 @@
 //! Flat and tree indices for mod list records.
 
 use clap::ValueEnum;
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use unicode_width::UnicodeWidthStr;
 
 use super::{Paint, Piece, Row, loader_style};
-use mcpm_backend::operations::mods::loading::mod_records::ModRecord;
+use kacco::operations::mods::loading::mod_records::ModRecord;
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
 pub(crate) enum IndexType {

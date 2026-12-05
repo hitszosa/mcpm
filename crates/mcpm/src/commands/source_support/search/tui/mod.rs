@@ -1,17 +1,17 @@
 //! Multi-source search browsing state and cancellable requests; rendering and keyboard input stay separate.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use std::{future::Future, pin::Pin, time::Duration};
 
 use super::super::config;
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::source::{Configuration, Description, server::Context as ServerContext},
 };
-use mcpm_exec::service::Executor;
-use mcpm_lib::source::{FileQuery, SearchPage, SearchQuery, SourceId};
+use kacco_exec::service::Executor;
+use kacco_lib::source::{FileQuery, SearchPage, SearchQuery, SourceId};
 use tokio::runtime::Runtime;
 
 use super::super::request;
@@ -111,7 +111,7 @@ impl SourceSession {
         self.detail_offset = 0;
     }
 
-    fn project(&self) -> Option<&mcpm_lib::source::ProjectInfo> {
+    fn project(&self) -> Option<&kacco_lib::source::ProjectInfo> {
         self.page.projects.get(self.table.selected()?)
     }
 

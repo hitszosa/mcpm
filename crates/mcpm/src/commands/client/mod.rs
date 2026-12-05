@@ -10,7 +10,7 @@ mod selector;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::help::Help;
 

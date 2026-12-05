@@ -30,7 +30,7 @@ mcpm-tools mods dep-graph build [OPTIONS] [DIR]
 | `-p`, `--parallelism <COUNT>` | 并发识别 Mod 文件的最大数量，须为正整数。 |
 | `--external <LOADER:MODID[:VERSION]>` | 添加外部运行组件，可重复指定；省略版本时仅按标识匹配。 |
 | `--include-disabled` | 将 `.jar.disabled` 文件一并纳入构图；默认仅扫描启用的 `.jar` 文件。 |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | 在远端主机上扫描并构建依赖图，将 JSON 导出至本机。 |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | 在远端主机上扫描并构建依赖图，将 JSON 导出至本机。 |
 
 ### 示例
 

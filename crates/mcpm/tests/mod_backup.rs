@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use mcpm_lib::local::{
+use kacco_lib::local::{
     cache::{CacheLinkPreference, mods::ModsCacheDir},
     mcmod::backup::{self, CreateOptions, CreateStorage},
 };
@@ -50,13 +50,14 @@ fn arguments_and_literal_stdin_paths_verify_all_backups_after_a_failure() {
         b"not a zip; verification must not unpack this file",
     )
     .unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     let valid = root.path().join("valid backup");
     let created = backup::create(
         &source,
         &valid,
-        &mcpm_lib::local::runtime::RuntimeEnvironment::new().with_backup_cache(
-            mcpm_lib::local::cache::mods::ModsCacheSelection::Directory {
+        &kacco_lib::local::runtime::RuntimeEnvironment::new().with_backup_cache(
+            kacco_lib::local::cache::mods::ModsCacheSelection::Directory {
                 path: cache.path().to_owned(),
             },
         ),
@@ -105,6 +106,7 @@ fn deletion_combines_arguments_and_stdin_and_continues_after_a_refused_directory
     let source = root.path().join("source");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("file.jar"), b"cached content").unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     let options = CreateOptions {
         storage: CreateStorage::Full(CacheLinkPreference::HardLink),
@@ -114,8 +116,8 @@ fn deletion_combines_arguments_and_stdin_and_continues_after_a_refused_directory
         backup::create(
             &source,
             &root.path().join(name),
-            &mcpm_lib::local::runtime::RuntimeEnvironment::new().with_backup_cache(
-                mcpm_lib::local::cache::mods::ModsCacheSelection::Directory {
+            &kacco_lib::local::runtime::RuntimeEnvironment::new().with_backup_cache(
+                kacco_lib::local::cache::mods::ModsCacheSelection::Directory {
                     path: cache.path().to_owned(),
                 },
             ),
@@ -147,8 +149,8 @@ fn deletion_combines_arguments_and_stdin_and_continues_after_a_refused_directory
     backup::create(
         &source,
         &root.path().join("last backup"),
-        &mcpm_lib::local::runtime::RuntimeEnvironment::new().with_backup_cache(
-            mcpm_lib::local::cache::mods::ModsCacheSelection::Directory {
+        &kacco_lib::local::runtime::RuntimeEnvironment::new().with_backup_cache(
+            kacco_lib::local::cache::mods::ModsCacheSelection::Directory {
                 path: cache.path().to_owned(),
             },
         ),

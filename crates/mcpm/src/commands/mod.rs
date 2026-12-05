@@ -61,7 +61,7 @@ pub(crate) fn run(
     };
     if ssh.is_requested() && !supports_ssh {
         anyhow::bail!(
-            "--ssh and --ssh-mcpmd are supported by {} cache/mods/crash-report/debug lock and {} init/info/stash/mods/crash-report",
+            "--ssh and --ssh-daemon are supported by {} cache/mods/crash-report/debug lock and {} init/info/stash/mods/crash-report",
             crate::program::roots().tools,
             crate::program::roots().server
         );

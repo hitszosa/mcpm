@@ -21,7 +21,7 @@ mcpm exec [OPTIONS] -i
 | `-f`, `--force` | 服务端尚未进入 `Done` 状态时允许强制发送。 |
 | `--command-id <ID>` | 为单条命令指定幂等请求 ID（1–128 字节）；省略时自动生成 UUID。 |
 
-通用选项 `--ssh`、`--ssh-mcpmd`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
+通用选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
 
 ## 示例
 

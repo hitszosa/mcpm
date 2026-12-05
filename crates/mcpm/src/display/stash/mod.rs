@@ -4,7 +4,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::ValueEnum;
-use mcpm_backend::operations::server::stash::{
+use kacco::operations::server::stash::{
     Difference, ManifestSnapshot, StashSnapshot, StatusComparison,
 };
 

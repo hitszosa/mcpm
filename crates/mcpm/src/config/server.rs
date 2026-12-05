@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use mcpm_lib::config::{ensure_version, positive_duration};
+use kacco_lib::config::{ensure_version, positive_duration};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_LOG_LINES: usize = 100;

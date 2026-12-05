@@ -4,8 +4,8 @@ use std::io::Write;
 
 use anyhow::{Result, ensure};
 use clap::builder::StyledStr;
-use mcpm_backend::operations::server::stash::{Verify, VerifyEvent, VerifyInput};
-use mcpm_rich::rich;
+use kacco::operations::server::stash::{Verify, VerifyEvent, VerifyInput};
+use kacco_rich::rich;
 
 use super::{Context, input, options::WorkArgs, query};
 use crate::{

@@ -10,9 +10,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
-use mcpm_exec::error::CombinedError;
-use mcpm_lib::download::{Checksum, ChecksumAlgorithm};
-use mcpm_rich::rich;
+use kacco_exec::error::CombinedError;
+use kacco_lib::download::{Checksum, ChecksumAlgorithm};
+use kacco_rich::rich;
 use serde::Deserialize;
 
 use crate::{display::style::OutputStyle, help::Help};

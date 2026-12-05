@@ -10,9 +10,17 @@ use crate::{
     terminal, theme,
 };
 
+/// Installs `mcpm`'s application directory layout (`.mcpm`, `mcpm.json`) once per process.
+pub fn init_layout() {
+    let _ = kacco_lib::config::layout::init(
+        kacco_lib::config::AppLayout::from_app_name("mcpm").expect("mcpm is a valid app name"),
+    );
+}
+
 /// Starts one executable using its explicit identity and the shared command implementation.
 pub fn run(program: Program) -> ExitCode {
     let started = SystemTime::now();
+    init_layout();
     CommandRoots::init(program);
     let args: Vec<_> = std::env::args_os().collect();
     let raw = args

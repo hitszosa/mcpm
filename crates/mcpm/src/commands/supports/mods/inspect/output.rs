@@ -142,8 +142,8 @@ enum InspectionError {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use mcpm_backend::operations::mods::loading::inspection::{Declaration, File, Metadata};
-    use mcpm_lib::local::mcmod::{
+    use kacco::operations::mods::loading::inspection::{Declaration, File, Metadata};
+    use kacco_lib::local::mcmod::{
         ModInfo, VersionConstraint, VersionOperator,
         dependency::{Dependency, DependencyKind, DependencySide},
     };

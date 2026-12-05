@@ -17,7 +17,7 @@ mcpm status [OPTIONS]
 | `-s`, `--server <PATH>` | Server directory or registered Remote workspace. Defaults to `.`. |
 | `-H`, `--headers` | Include column names in Raw output; ignored in Console. |
 
-Common options `--ssh`, `--ssh-mcpmd`, `--raw`, `--log-level`, and `--remote-logs` are described in [README](../README.md#common-options).
+Common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` are described in [README](../README.md#common-options).
 
 ## Examples
 
@@ -137,5 +137,5 @@ Backslashes, tabs, and newlines are escaped. IPv6 addresses use brackets. Multip
 | --- | --- |
 | Generating chunks | `progress=<percent>%` |
 | Waiting to restart | `previous_exit=<reason>;rule=<rule>;attempt=<count>;delay_ms=<delay>;remaining_ms=<remaining>` |
-| Run exited | `exited`, `crashed;code=<code>`, `killed_by_mcpm;code=<code>`, or `killed_by_user` |
+| Run exited | `exited`, `crashed;code=<code>`, `killed_by_kacco;code=<code>`, or `killed_by_user` |
 | Other states | Empty |

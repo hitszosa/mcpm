@@ -1,6 +1,6 @@
 //! Ratatui widgets for responsive theme previews with independent card borders and content.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use ratatui::{
     Frame,
     buffer::Buffer,

@@ -6,7 +6,7 @@ use std::{
 };
 
 use chrono::{NaiveDateTime, Timelike};
-use mcpm_backend::operations::crashreport::{CrashReportAnalysis, CrashReportType};
+use kacco::operations::crashreport::{CrashReportAnalysis, CrashReportType};
 
 use super::{
     console::ConsoleWriter,

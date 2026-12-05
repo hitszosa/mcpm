@@ -4,7 +4,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::ValueEnum;
-use mcpm_backend::operations::cache::{ContentStatus, MetadataState};
+use kacco::operations::cache::{ContentStatus, MetadataState};
 
 use super::{
     console::ConsoleWriter,
@@ -13,7 +13,7 @@ use super::{
 };
 use crate::terminal;
 
-pub(crate) use mcpm_backend::operations::cache::{Entry, Metadata};
+pub(crate) use kacco::operations::cache::{Entry, Metadata};
 pub(crate) mod operations;
 pub(crate) mod refresh;
 pub(crate) mod write;
@@ -214,12 +214,12 @@ fn write_metadatas(out: &mut ConsoleWriter<'_>, entry: &Entry) -> Result<()> {
                 for (loader, result) in &meta.identifications {
                     let result = match result {
                         Some(meta) => {
-                            mcpm_lib::local::cache::mods::meta::CachedIdentification::Recognized(
+                            kacco_lib::local::cache::mods::meta::CachedIdentification::Recognized(
                                 meta,
                             )
                         }
                         None => {
-                            mcpm_lib::local::cache::mods::meta::CachedIdentification::Unrecognized
+                            kacco_lib::local::cache::mods::meta::CachedIdentification::Unrecognized
                         }
                     };
                     mod_meta::write(
@@ -240,7 +240,7 @@ fn write_metadatas(out: &mut ConsoleWriter<'_>, entry: &Entry) -> Result<()> {
                     source_match::View::new(
                         0,
                         &entry.file,
-                        &mcpm_lib::source::SourceId(source.clone()),
+                        &kacco_lib::source::SourceId(source.clone()),
                         Some(file),
                     )
                     .write_console(
