@@ -8,24 +8,24 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use mcpm_exec::error::CombinedError;
-use reqwest::{Client, Response};
+use reqwest::Response;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use super::{
-    Catalog, CatalogEndpoint, DownloadRequest, DownloadSource, Event, OfficialEndpoints,
-    RequestKind,
-    integrity::{Verifier, validate_url},
+    Catalog, CatalogEndpoint, DownloadRequest, DownloadSource, Event, MirrorHttp, MirrorObserver,
+    OfficialEndpoints, OutboundRequest, RequestKind,
+    http::{finish_attempts, validate_http_url},
+    integrity::Verifier,
 };
-use crate::config::DEFAULT_USER_AGENT;
 
 /// HTTP downloader with explicit source order. No source is added implicitly.
 /// Dropping a request future cancels it; unfinished temporary files are discarded.
 pub struct Downloader {
-    client: Client,
+    http: Arc<MirrorHttp>,
     sources: Vec<Arc<dyn DownloadSource>>,
     options: DownloadOptions,
     official: OfficialEndpoints,
@@ -42,6 +42,26 @@ impl Downloader {
         user_agent: Option<&str>,
         official: OfficialEndpoints,
     ) -> Result<Self> {
+        Self::with_observer(sources, options, user_agent, official, None)
+    }
+
+    pub fn with_observer(
+        sources: Vec<Arc<dyn DownloadSource>>,
+        options: DownloadOptions,
+        user_agent: Option<&str>,
+        official: OfficialEndpoints,
+        observer: Option<MirrorObserver>,
+    ) -> Result<Self> {
+        let http = Arc::new(MirrorHttp::new(options, user_agent, observer)?);
+        Self::with_http(http, sources, options, official)
+    }
+
+    pub fn with_http(
+        http: Arc<MirrorHttp>,
+        sources: Vec<Arc<dyn DownloadSource>>,
+        options: DownloadOptions,
+        official: OfficialEndpoints,
+    ) -> Result<Self> {
         options.validate()?;
         official.validate()?;
         let mut ids = HashSet::new();
@@ -56,22 +76,17 @@ impl Downloader {
                 source.id()
             );
         }
-        let ua = user_agent
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(DEFAULT_USER_AGENT);
-        let client = Client::builder()
-            .connect_timeout(options.connect_timeout)
-            .read_timeout(options.read_timeout)
-            .user_agent(ua)
-            .build()
-            .context("failed to build download HTTP client")?;
         Ok(Self {
-            client,
+            http,
             sources,
             options,
             official,
         })
+    }
+
+    /// Shared outbound HTTP dispatcher backing this downloader.
+    pub fn http(&self) -> &Arc<MirrorHttp> {
+        &self.http
     }
 
     /// Network timeout limits associated with this downloader.
@@ -92,7 +107,7 @@ impl Downloader {
     /// Restores mirror addresses using configured mapping rules. Ambiguous rules
     /// across sources are errors; unknown addresses are preserved without guessing.
     pub fn original_url(&self, url: &Url) -> Result<Url> {
-        validate_url(url)?;
+        validate_http_url(url)?;
         let mut original = None;
         for source in &self.sources {
             if let Some(restored) = source.original_url(url).with_context(|| {
@@ -101,7 +116,7 @@ impl Downloader {
                     source.id()
                 )
             })? {
-                validate_url(&restored)?;
+                validate_http_url(&restored)?;
                 if let Some(existing) = &original {
                     ensure!(existing == &restored, "conflicting original URLs for {url}");
                 }
@@ -180,20 +195,22 @@ impl Downloader {
                 request.url(),
                 RequestKind::File,
                 progress,
-                |url| async move {
-                    let temporary = tempfile::NamedTempFile::new_in(parent)
-                        .map_err(|error| {
-                            AttemptError::Local(
-                                LocalDownloadError::with_source(
-                                    "failed to create temporary download file",
-                                    error.into(),
-                                )
-                                .into(),
+                |source, url| async move {
+                    let temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
+                        AttemptError::Local(
+                            LocalDownloadError::with_source(
+                                "failed to create temporary download file",
+                                error.into(),
                             )
-                        })?;
+                            .into(),
+                        )
+                    })?;
                     let (file, staged) = temporary.into_parts();
                     let mut file = tokio::fs::File::from_std(file);
-                    let mut response = self.response(url).await.map_err(AttemptError::Remote)?;
+                    let mut response = self
+                        .response(source.as_ref(), &url)
+                        .await
+                        .map_err(AttemptError::Remote)?;
                     let url = response.url().clone();
                     let total = request.size().or_else(|| response.content_length());
                     progress(Event::Bytes { received: 0, total }).map_err(|error| {
@@ -302,12 +319,20 @@ impl Downloader {
     ) -> Result<T> {
         let decode = &decode;
         let value = self
-            .try_urls(url, RequestKind::Metadata, progress, |url| async move {
-                let bytes = self.fetch_bytes(url).await.map_err(AttemptError::Remote)?;
-                decode(&bytes)
-                    .context("invalid download metadata")
-                    .map_err(AttemptError::Remote)
-            })
+            .try_urls(
+                url,
+                RequestKind::Metadata,
+                progress,
+                |source, url| async move {
+                    let bytes = self
+                        .fetch_bytes(source.as_ref(), &url)
+                        .await
+                        .map_err(AttemptError::Remote)?;
+                    decode(&bytes)
+                        .context("invalid download metadata")
+                        .map_err(AttemptError::Remote)
+                },
+            )
             .await?;
         progress(Event::Completed {
             kind: RequestKind::Metadata,
@@ -335,7 +360,7 @@ impl Downloader {
         select: impl Fn(T) -> Result<R>,
         progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
     ) -> Result<R> {
-        validate_url(&official.url)?;
+        validate_http_url(&official.url)?;
         let mut seen = HashSet::new();
         let mut errors = Vec::new();
         for source in &self.sources {
@@ -365,7 +390,7 @@ impl Downloader {
                     .collect()
             };
             for endpoint in candidates {
-                validate_url(&endpoint.url)?;
+                validate_http_url(&endpoint.url)?;
                 if !seen.insert(endpoint.url.clone()) {
                     continue;
                 }
@@ -373,7 +398,7 @@ impl Downloader {
                     kind: RequestKind::Metadata,
                     source: source.id(),
                 })?;
-                let attempt = match self.fetch_bytes(endpoint.url.clone()).await {
+                let attempt = match self.fetch_bytes(source.as_ref(), &endpoint.url).await {
                     Ok(bytes) => (endpoint.decode)(&bytes)
                         .context("invalid download metadata")
                         .and_then(&select),
@@ -403,22 +428,25 @@ impl Downloader {
                 }
             }
         }
-        Err(finish_attempts(&official.url, errors))
+        Err(finish_attempts(
+            &official.url,
+            errors,
+            "failed to download",
+        ))
     }
 
-    async fn fetch_bytes(&self, url: Url) -> Result<Bytes> {
-        self.response(url)
+    async fn fetch_bytes(&self, source: &dyn DownloadSource, url: &Url) -> Result<Bytes> {
+        self.response(source, url)
             .await?
             .bytes()
             .await
             .context("failed to read download metadata")
     }
 
-    async fn response(&self, url: Url) -> Result<Response> {
+    async fn response(&self, source: &dyn DownloadSource, url: &Url) -> Result<Response> {
         let response = self
-            .client
-            .get(url)
-            .send()
+            .http
+            .send(source, OutboundRequest::get(url))
             .await
             .context("download HTTP request failed")?
             .error_for_status()
@@ -439,7 +467,7 @@ impl Downloader {
         mut attempt: F,
     ) -> Result<T>
     where
-        F: FnMut(Url) -> Fut,
+        F: FnMut(Arc<dyn DownloadSource>, Url) -> Fut,
         Fut: Future<Output = std::result::Result<T, AttemptError>>,
     {
         let original = self.original_url(original)?;
@@ -453,7 +481,7 @@ impl Downloader {
                 )
             })?;
             for url in urls {
-                validate_url(&url)?;
+                validate_http_url(&url)?;
                 if !seen.insert(url.clone()) {
                     continue;
                 }
@@ -464,7 +492,7 @@ impl Downloader {
                 .map_err(|error| {
                     LocalDownloadError::with_source("download progress observer failed", error)
                 })?;
-                match attempt(url.clone()).await {
+                match attempt(Arc::clone(source), url.clone()).await {
                     Ok(value) => return Ok(value),
                     Err(AttemptError::Local(error)) => return Err(error),
                     Err(AttemptError::Remote(error)) => {
@@ -488,25 +516,8 @@ impl Downloader {
                 }
             }
         }
-        Err(finish_attempts(&original, errors))
+        Err(finish_attempts(&original, errors, "failed to download"))
     }
-}
-
-fn finish_attempts(original: &Url, errors: Vec<anyhow::Error>) -> anyhow::Error {
-    let mut errors = errors.into_iter();
-    let Some(first) = errors.next() else {
-        return anyhow!("no configured download source supports {original}");
-    };
-    let error = if let Some(second) = errors.next() {
-        let mut combined = CombinedError::new(first, second);
-        for error in errors {
-            combined.push(error);
-        }
-        anyhow::Error::new(combined)
-    } else {
-        first
-    };
-    error.context(format!("failed to download {original}"))
 }
 
 /// Network limits shared by metadata and file requests. Timeouts apply to

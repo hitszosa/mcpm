@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use super::{ModrinthSource, api};
 use crate::source::{
     DependencyKind, DependencyTarget, FileDependency, FileHash, FileId, FilePage, FileQuery,
-    FileRef, ProjectFile, ProjectId, ProjectRef, ReleaseType,
+    FileRef, ProjectFile, ProjectId, ProjectRef, ReleaseType, transport::RequestContext,
 };
 
 impl ModrinthSource {
@@ -21,15 +21,17 @@ impl ModrinthSource {
 
     async fn version(&self, id: &str) -> Result<api::Version> {
         check_id(id)?;
+        let url = self.url_segments(&["version", id])?;
         let version: api::Version = self
-            .request_segments(&["version", id])?
-            .send()
-            .await
-            .context("Modrinth version request failed")?
-            .error_for_status()?
-            .json()
-            .await
-            .context("invalid Modrinth version response")?;
+            .get_json(
+                &url,
+                RequestContext {
+                    request_failed: "Modrinth version request failed",
+                    http_error: "Modrinth version HTTP error",
+                    invalid_response: "invalid Modrinth version response",
+                },
+            )
+            .await?;
         ensure!(version.id == id, "Modrinth returned a different version");
         Ok(version)
     }
@@ -48,15 +50,17 @@ impl ModrinthSource {
             query.loaders.iter().all(|loader| !loader.trim().is_empty()),
             "Modrinth loader filter cannot be empty"
         );
+        let url = self.url_segments(&["project", &project.id.0, "version"])?;
         let mut versions: Vec<api::Version> = self
-            .request_segments(&["project", &project.id.0, "version"])?
-            .send()
-            .await
-            .context("Modrinth versions request failed")?
-            .error_for_status()?
-            .json()
-            .await
-            .context("invalid Modrinth versions response")?;
+            .get_json(
+                &url,
+                RequestContext {
+                    request_failed: "Modrinth versions request failed",
+                    http_error: "Modrinth versions HTTP error",
+                    invalid_response: "invalid Modrinth versions response",
+                },
+            )
+            .await?;
         let mut matching = Vec::new();
         for version in versions.drain(..) {
             ensure!(

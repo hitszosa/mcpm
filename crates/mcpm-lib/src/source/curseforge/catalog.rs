@@ -2,23 +2,24 @@
 
 use std::collections::HashSet;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Deserialize;
 
 use super::{CurseForgeSource, api};
+use crate::source::transport::RequestContext;
 
 impl CurseForgeSource {
     pub(super) async fn fetch_game_versions(&self) -> Result<Vec<String>> {
         let response: api::Response<Vec<GameVersion>> = self
-            .request("minecraft/version")?
-            .send()
-            .await
-            .context("CurseForge game version request failed")?
-            .error_for_status()
-            .context("CurseForge game version HTTP error")?
-            .json()
-            .await
-            .context("invalid CurseForge game version response")?;
+            .get_json(
+                "minecraft/version",
+                RequestContext {
+                    request_failed: "CurseForge game version request failed",
+                    http_error: "CurseForge game version HTTP error",
+                    invalid_response: "invalid CurseForge game version response",
+                },
+            )
+            .await?;
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         for item in response.data {

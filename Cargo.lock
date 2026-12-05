@@ -1619,13 +1619,13 @@ dependencies = [
  "mcpm-exec",
  "mcpm-lib",
  "mcpm-rich",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml",
+ "toml_edit",
  "tracing",
  "uuid",
  "windows-sys 0.61.2",
@@ -1710,6 +1710,7 @@ version = "0.1.4"
 dependencies = [
  "mcpm-macros",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

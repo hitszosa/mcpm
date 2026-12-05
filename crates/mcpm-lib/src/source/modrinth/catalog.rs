@@ -2,23 +2,25 @@
 
 use std::collections::HashSet;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Deserialize;
 
 use super::ModrinthSource;
+use crate::source::transport::RequestContext;
 
 impl ModrinthSource {
     pub(super) async fn fetch_game_versions(&self) -> Result<Vec<String>> {
+        let url = self.url_join("tag/game_version")?;
         let versions: Vec<GameVersion> = self
-            .request("tag/game_version")?
-            .send()
-            .await
-            .context("Modrinth game version request failed")?
-            .error_for_status()
-            .context("Modrinth game version HTTP error")?
-            .json()
-            .await
-            .context("invalid Modrinth game version response")?;
+            .get_json(
+                &url,
+                RequestContext {
+                    request_failed: "Modrinth game version request failed",
+                    http_error: "Modrinth game version HTTP error",
+                    invalid_response: "invalid Modrinth game version response",
+                },
+            )
+            .await?;
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         for item in versions {

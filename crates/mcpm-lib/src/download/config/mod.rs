@@ -1,4 +1,4 @@
-//! Single TOML codec for download-source order, network timeouts, user-agent, and mirror tables.
+//! Single TOML codec for mirror order, network timeouts, user-agent, and mirror tables.
 
 use std::{collections::HashSet, time::Duration};
 
@@ -16,11 +16,12 @@ pub use endpoints::OfficialEndpoints;
 mod mirrors;
 pub use mirrors::{MirrorCatalogConfig, MirrorDefinition, MirrorsConfig};
 
-/// Download policy configuration file schema (`backend/download.toml`).
+/// Download policy configuration file schema (`backend/download.toml`, version 2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DownloadPolicyConfig {
-    pub sources: Vec<String>,
+    #[serde(alias = "sources")]
+    pub mirrors: Vec<String>,
     #[serde(with = "positive_duration")]
     pub connect_timeout: Duration,
     #[serde(with = "positive_duration")]
@@ -32,7 +33,7 @@ impl Default for DownloadPolicyConfig {
     fn default() -> Self {
         let options = DownloadOptions::default();
         Self {
-            sources: vec!["bmclapi".into(), "official".into()],
+            mirrors: vec!["bmclapi".into(), "mcim".into(), "official".into()],
             connect_timeout: options.connect_timeout,
             read_timeout: options.read_timeout,
             user_agent: String::new(),
@@ -44,13 +45,13 @@ impl DownloadPolicyConfig {
     pub fn from_toml_str(input: &str) -> Result<Self> {
         let doc: PolicyFileDocument =
             toml::from_str(input).context("invalid download.toml configuration")?;
-        ensure_version(doc.version, 1, "download.toml")?;
+        ensure_version(doc.version, 2, "download.toml")?;
         doc.policy.validate()?;
         Ok(doc.policy)
     }
 
     pub fn validate(&self) -> Result<()> {
-        validate_sources(&self.sources)?;
+        validate_mirrors(&self.mirrors)?;
         DownloadOptions {
             connect_timeout: self.connect_timeout,
             read_timeout: self.read_timeout,
@@ -59,85 +60,86 @@ impl DownloadPolicyConfig {
     }
 }
 
-fn validate_sources(sources: &[String]) -> Result<()> {
+fn validate_mirrors(mirrors: &[String]) -> Result<()> {
     let mut seen = HashSet::new();
-    for source in sources {
+    for mirror in mirrors {
         ensure!(
-            !source.trim().is_empty(),
+            !mirror.trim().is_empty(),
             "download source ID cannot be empty"
         );
-        ensure!(seen.insert(source), "duplicate download source {source:?}");
+        ensure!(seen.insert(mirror), "duplicate download source {mirror:?}");
     }
     Ok(())
 }
 
 /// Download settings; decoding never accesses the network or constructs sources.
-/// Source lists replace defaults completely, including an explicitly empty list.
+/// Mirror lists replace defaults completely, including an explicitly empty list.
 #[derive(Debug, Clone)]
 pub struct DownloadConfig {
-    sources: Vec<String>,
+    mirrors: Vec<String>,
     options: DownloadOptions,
     user_agent: Option<String>,
-    mirrors: MirrorsConfig,
+    registry: MirrorsConfig,
 }
 
 impl DownloadConfig {
-    pub fn new(sources: Vec<String>, options: DownloadOptions) -> Result<Self> {
-        Self::from_parts(sources, options, None, MirrorsConfig::default())
+    pub fn new(mirrors: Vec<String>, options: DownloadOptions) -> Result<Self> {
+        Self::from_parts(mirrors, options, None, MirrorsConfig::default())
     }
 
     pub fn from_parts(
-        sources: Vec<String>,
+        mirrors: Vec<String>,
         options: DownloadOptions,
         user_agent: Option<String>,
-        mirrors: MirrorsConfig,
+        registry: MirrorsConfig,
     ) -> Result<Self> {
-        validate_sources(&sources)?;
+        validate_mirrors(&mirrors)?;
         options.validate()?;
-        mirrors.validate()?;
+        registry.validate()?;
         let user_agent = user_agent.and_then(|ua| {
             let trimmed = ua.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         });
         Ok(Self {
-            sources,
+            mirrors,
             options,
             user_agent,
-            mirrors,
+            registry,
         })
     }
 
     pub fn from_policy_and_mirrors(
         policy: DownloadPolicyConfig,
-        mirrors: MirrorsConfig,
+        registry: MirrorsConfig,
     ) -> Result<Self> {
         Self::from_parts(
-            policy.sources,
+            policy.mirrors,
             DownloadOptions {
                 connect_timeout: policy.connect_timeout,
                 read_timeout: policy.read_timeout,
             },
             Some(policy.user_agent),
-            mirrors,
+            registry,
         )
     }
 
-    /// Returns a copy with explicit CLI source/timeout overrides applied on top of this base config.
+    /// Returns a copy with explicit mirror/timeout overrides applied on top of this base config.
     pub fn with_overrides(
         &self,
-        sources: Option<Vec<String>>,
+        mirrors: Option<Vec<String>>,
         options: Option<DownloadOptions>,
     ) -> Result<Self> {
         Self::from_parts(
-            sources.unwrap_or_else(|| self.sources.clone()),
+            mirrors.unwrap_or_else(|| self.mirrors.clone()),
             options.unwrap_or(self.options),
             self.user_agent.clone(),
-            self.mirrors.clone(),
+            self.registry.clone(),
         )
     }
 
-    pub fn sources(&self) -> &[String] {
-        &self.sources
+    /// Configured download source / mirror identifiers in attempt order.
+    pub fn mirrors(&self) -> &[String] {
+        &self.mirrors
     }
 
     pub fn options(&self) -> DownloadOptions {
@@ -148,8 +150,14 @@ impl DownloadConfig {
         self.user_agent.as_deref()
     }
 
-    pub fn mirrors(&self) -> &MirrorsConfig {
-        &self.mirrors
+    /// Mirror definitions and official upstream endpoint table.
+    pub fn mirrors_config(&self) -> &MirrorsConfig {
+        &self.registry
+    }
+
+    /// Canonical official upstream endpoints from the mirror registry.
+    pub fn official(&self) -> &OfficialEndpoints {
+        &self.registry.official
     }
 }
 
@@ -157,13 +165,13 @@ impl Default for DownloadConfig {
     fn default() -> Self {
         let policy = DownloadPolicyConfig::default();
         Self {
-            sources: policy.sources,
+            mirrors: policy.mirrors,
             options: DownloadOptions {
                 connect_timeout: policy.connect_timeout,
                 read_timeout: policy.read_timeout,
             },
             user_agent: None,
-            mirrors: MirrorsConfig::default(),
+            registry: MirrorsConfig::default(),
         }
     }
 }
@@ -183,13 +191,13 @@ impl Codec for DownloadConfig {
             None => Duration::from_secs(document.read_timeout_seconds),
         };
         Self::from_parts(
-            document.sources,
+            document.mirrors,
             DownloadOptions {
                 connect_timeout,
                 read_timeout,
             },
             document.user_agent,
-            document.mirrors.unwrap_or_default(),
+            document.mirrors_config.unwrap_or_default(),
         )
     }
 
@@ -199,13 +207,14 @@ impl Codec for DownloadConfig {
                 .context("download configuration timeout overflows u64 milliseconds")
         };
         let document = WireDocument {
-            sources: self.sources.clone(),
+            mirrors: self.mirrors.clone(),
             connect_timeout_seconds: self.options.connect_timeout.as_secs().max(1),
             read_timeout_seconds: self.options.read_timeout.as_secs().max(1),
             connect_timeout_ms: Some(millis(self.options.connect_timeout)?),
             read_timeout_ms: Some(millis(self.options.read_timeout)?),
             user_agent: self.user_agent.clone(),
-            mirrors: (self.mirrors != MirrorsConfig::default()).then(|| self.mirrors.clone()),
+            mirrors_config: (self.registry != MirrorsConfig::default())
+                .then(|| self.registry.clone()),
         };
         Ok(toml::to_string_pretty(&document)?.into_bytes())
     }
@@ -221,7 +230,7 @@ struct PolicyFileDocument {
 impl Default for PolicyFileDocument {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             policy: DownloadPolicyConfig::default(),
         }
     }
@@ -230,7 +239,8 @@ impl Default for PolicyFileDocument {
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct WireDocument {
-    sources: Vec<String>,
+    #[serde(alias = "sources")]
+    mirrors: Vec<String>,
     connect_timeout_seconds: u64,
     read_timeout_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,20 +250,20 @@ struct WireDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     user_agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    mirrors: Option<MirrorsConfig>,
+    mirrors_config: Option<MirrorsConfig>,
 }
 
 impl Default for WireDocument {
     fn default() -> Self {
         let config = DownloadConfig::default();
         Self {
-            sources: config.sources,
+            mirrors: config.mirrors,
             connect_timeout_seconds: config.options.connect_timeout.as_secs(),
             read_timeout_seconds: config.options.read_timeout.as_secs(),
             connect_timeout_ms: None,
             read_timeout_ms: None,
             user_agent: None,
-            mirrors: None,
+            mirrors_config: None,
         }
     }
 }

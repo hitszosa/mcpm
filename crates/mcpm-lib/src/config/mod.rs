@@ -16,7 +16,14 @@ use thiserror::Error;
 use url::Url;
 
 /// Canonical HTTP `User-Agent` when no custom override is configured.
-pub const DEFAULT_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+pub const DEFAULT_USER_AGENT: &str = concat!(
+    env!("CARGO_PKG_NAME"),
+    "/",
+    env!("CARGO_PKG_VERSION"),
+    " (+",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
+);
 
 /// Upper bound accepted for human duration strings (365 days).
 pub const MAX_DURATION: Duration = Duration::from_secs(365 * 24 * 60 * 60);

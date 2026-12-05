@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use super::{CurseForgeSource, api, optional_url};
 use crate::source::{
     DependencyKind, DependencyTarget, FileDependency, FileHash, FileId, FilePage, FileQuery,
-    FileRef, ProjectFile, ProjectId, ProjectRef, ReleaseType,
+    FileRef, ProjectFile, ProjectId, ProjectRef, ReleaseType, transport::RequestContext,
 };
 
 impl CurseForgeSource {
@@ -64,17 +64,20 @@ impl CurseForgeSource {
         loop {
             let remaining = u64::from(query.limit) - files.len() as u64;
             let page_size = if filtered { 50 } else { remaining.min(50) };
+            let mut page_params = params.clone();
+            page_params.push(("index", index.to_string()));
+            page_params.push(("pageSize", page_size.to_string()));
             let response: api::FileResponse = self
-                .request(&format!("mods/{id}/files"))?
-                .query(&params)
-                .query(&[("index", index), ("pageSize", page_size)])
-                .send()
-                .await
-                .context("CurseForge files request failed")?
-                .error_for_status()?
-                .json()
-                .await
-                .context("invalid CurseForge files response")?;
+                .get_json_query(
+                    &format!("mods/{id}/files"),
+                    &page_params,
+                    RequestContext {
+                        request_failed: "CurseForge files request failed",
+                        http_error: "CurseForge files HTTP error",
+                        invalid_response: "invalid CurseForge files response",
+                    },
+                )
+                .await?;
             ensure!(
                 response.pagination.index == index,
                 "CurseForge returned an unexpected files offset"
@@ -140,14 +143,15 @@ impl CurseForgeSource {
         let id: u32 = file.id.0.parse().context("invalid CurseForge file ID")?;
         ensure!(id > 0, "CurseForge file ID must be positive");
         let response: api::Response<api::File> = self
-            .request(&format!("mods/{project_id}/files/{id}"))?
-            .send()
-            .await
-            .context("CurseForge file request failed")?
-            .error_for_status()?
-            .json()
-            .await
-            .context("invalid CurseForge file response")?;
+            .get_json(
+                &format!("mods/{project_id}/files/{id}"),
+                RequestContext {
+                    request_failed: "CurseForge file request failed",
+                    http_error: "CurseForge file HTTP error",
+                    invalid_response: "invalid CurseForge file response",
+                },
+            )
+            .await?;
         ensure!(
             response.data.id == id,
             "CurseForge returned a different file"

@@ -7,7 +7,7 @@ use url::Url;
 
 pub use super::UrlMapping;
 pub use super::config::{MirrorCatalogConfig, MirrorDefinition, MirrorsConfig, OfficialEndpoints};
-use super::{Catalog, DownloadConfig, DownloadSource, Downloader, StaticForwarding};
+use super::{Catalog, DownloadConfig, DownloadSource, Downloader, MirrorObserver, StaticForwarding};
 
 mod bmclapi;
 pub use bmclapi::BmclapiCatalog;
@@ -16,12 +16,12 @@ pub use mapped::MappedSource;
 mod official;
 pub use official::OfficialCatalog;
 
-/// Builds the configured sources in exactly the requested order using `config`'s mirror registry.
+/// Resolves configured download sources in exact order from `config`'s mirror registry.
 /// Unknown source names are configuration errors; no fallback is appended.
-pub fn downloader(config: &DownloadConfig) -> Result<Downloader> {
-    let mirrors = config.mirrors();
-    let sources = config
-        .sources()
+pub fn resolve_sources(config: &DownloadConfig) -> Result<Vec<Arc<dyn DownloadSource>>> {
+    let mirrors = config.mirrors_config();
+    config
+        .mirrors()
         .iter()
         .map(|id| -> Result<Arc<dyn DownloadSource>> {
             if id == "official" {
@@ -34,12 +34,27 @@ pub fn downloader(config: &DownloadConfig) -> Result<Downloader> {
             }
             bail!("unknown download source {id:?}")
         })
-        .collect::<Result<_>>()?;
-    Downloader::with_metadata(
+        .collect()
+}
+
+/// Builds the configured sources in exactly the requested order using `config`'s mirror registry.
+/// Unknown source names are configuration errors; no fallback is appended.
+pub fn downloader(config: &DownloadConfig) -> Result<Downloader> {
+    downloader_with_observer(config, None)
+}
+
+/// Builds the configured downloader with an optional [`MirrorObserver`] notified on first mirror hit.
+pub fn downloader_with_observer(
+    config: &DownloadConfig,
+    observer: Option<MirrorObserver>,
+) -> Result<Downloader> {
+    let sources = resolve_sources(config)?;
+    Downloader::with_observer(
         sources,
         config.options(),
         config.user_agent(),
-        mirrors.official.clone(),
+        config.mirrors_config().official.clone(),
+        observer,
     )
 }
 
@@ -80,16 +95,22 @@ pub fn bmclapi() -> Result<MappedSource> {
     build_mapped_source("bmclapi", &MirrorDefinition::bmclapi_default())
 }
 
+/// MCIM's protocol-compatible Modrinth and CurseForge API and CDN prefix mirrors.
+pub fn mcim() -> Result<MappedSource> {
+    build_mapped_source("mcim", &MirrorDefinition::mcim_default())
+}
+
 /// Instantiates a concrete [`MappedSource`] from a validated [`MirrorDefinition`].
 pub fn build_mapped_source(id: &str, definition: &MirrorDefinition) -> Result<MappedSource> {
+    definition.validate(id)?;
     let mappings = definition.resolve_mappings(id)?;
     let mut source = MappedSource::new(id.to_owned(), mappings)
-        .with_context(|| format!("invalid mapping table for mirror {id:?}"))?;
-    if let Some(catalog) = &definition.catalog {
-        catalog.validate(id)?;
-        if !catalog.is_empty() {
-            source = source.with_catalog(Arc::new(BmclapiCatalog::new(catalog.clone())));
-        }
+        .with_context(|| format!("invalid mapping table for mirror {id:?}"))?
+        .with_metadata(definition.name.clone(), definition.copyright.clone());
+    if let Some(catalog) = &definition.catalog
+        && !catalog.is_empty()
+    {
+        source = source.with_catalog(Arc::new(BmclapiCatalog::new(catalog.clone())));
     }
     Ok(source)
 }

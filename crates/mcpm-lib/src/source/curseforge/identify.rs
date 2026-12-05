@@ -6,6 +6,7 @@ use serde::Deserialize;
 use super::{CurseForgeSource, api};
 use crate::source::{
     FileHash, FileId, FileMatch, FileRef, FileSummary, MatchedFileRole, ProjectId, ProjectRef,
+    transport::RequestContext,
 };
 
 impl CurseForgeSource {
@@ -24,18 +25,21 @@ impl CurseForgeSource {
         let fingerprint = summary
             .murmur2
             .context("CurseForge identification requires a MurmurHash2 fingerprint")?;
-        let response = self
-            .request_with_method(reqwest::Method::POST, "fingerprints/432")?
-            .json(&serde_json::json!({"fingerprints": [fingerprint]}))
-            .send()
-            .await
-            .context("CurseForge file identification failed")?;
-        tracing::debug!(status = %response.status(), elapsed_ms = started.elapsed().as_millis(), "Received CurseForge identification response");
-        let response: api::Response<Matches> = response
-            .error_for_status()?
-            .json()
-            .await
-            .context("invalid CurseForge fingerprint response")?;
+        let response: api::Response<Matches> = self
+            .post_json(
+                "fingerprints/432",
+                &serde_json::json!({"fingerprints": [fingerprint]}),
+                RequestContext {
+                    request_failed: "CurseForge file identification failed",
+                    http_error: "CurseForge fingerprint HTTP error",
+                    invalid_response: "invalid CurseForge fingerprint response",
+                },
+            )
+            .await?;
+        tracing::debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "Received CurseForge identification response"
+        );
         let mut matched = None;
         for candidate in response.data.exact_matches {
             let file = candidate.file;

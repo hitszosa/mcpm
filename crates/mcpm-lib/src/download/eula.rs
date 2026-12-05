@@ -9,6 +9,7 @@ use super::Downloader;
 pub const EULA_URL: &str = "https://www.minecraft.net/en-us/eula";
 
 /// First twenty nonempty visible body blocks and the omitted block count.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EulaPreview {
     pub url: String,
     pub lines: Vec<EulaLine>,
@@ -16,7 +17,7 @@ pub struct EulaPreview {
 }
 
 /// Structural heading information, independent of frontend colors and styles.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EulaLine {
     pub text: String,
     pub heading: bool,

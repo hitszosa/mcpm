@@ -12,6 +12,16 @@ pub trait DownloadSource: Send + Sync {
     /// Stable identity used in configuration and diagnostics.
     fn id(&self) -> &str;
 
+    /// Optional human-readable name for notices and diagnostics.
+    fn display_name(&self) -> Option<&str> {
+        None
+    }
+
+    /// Optional rich attribution notice reported the first time this source is contacted.
+    fn copyright(&self) -> Option<&mcpm_rich::Rich> {
+        None
+    }
+
     /// Translates an original URL into this source's addresses, in attempt order.
     /// An empty list means unsupported. Errors indicate invalid rules or input.
     fn translate(&self, original: &Url) -> Result<Vec<Url>>;
