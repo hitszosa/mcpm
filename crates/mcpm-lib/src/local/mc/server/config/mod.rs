@@ -17,7 +17,8 @@ pub(super) use application::argument_port;
 mod authlib_injector;
 pub use authlib_injector::{AuthlibInjector, FeatureOption};
 pub(crate) mod tuning;
-pub(crate) use tuning::{managed, validate_arguments};
+pub(crate) use tuning::validate_arguments;
+pub use tuning::{JvmOptionSource, JvmOverrideWarning, detect_jvm_overrides};
 mod import;
 pub use import::{
     ConfigurationDraft, ImportedSetting, ImportedValue, OverwritePolicy, commit_import,
@@ -157,10 +158,12 @@ pub(crate) struct LaunchSnapshot {
 
 /// Reads only launch.toml while the caller holds the configuration lock.
 pub(crate) fn read_launch(root: &Path) -> Result<Option<LaunchSnapshot>> {
-    Ok(read_launch_document(root)?.map(|(bytes, configuration)| LaunchSnapshot {
-        configuration,
-        revision: blake3::hash(&bytes),
-    }))
+    Ok(
+        read_launch_document(root)?.map(|(bytes, configuration)| LaunchSnapshot {
+            configuration,
+            revision: blake3::hash(&bytes),
+        }),
+    )
 }
 
 fn read_launch_document(root: &Path) -> Result<Option<(Vec<u8>, LaunchConfig)>> {
@@ -256,10 +259,6 @@ impl LaunchConfig {
                     .iter()
                     .any(|argument| argument.starts_with('@')),
             "live Java @argument files are forbidden in the configured entry"
-        );
-        ensure!(
-            !tuning::contains_managed(&self.jvm.extra_arguments),
-            "launch.toml contains memory/GC settings; put them exclusively in conf.toml"
         );
         validate_arguments(&self.application.extra_arguments)?;
         Ok(())

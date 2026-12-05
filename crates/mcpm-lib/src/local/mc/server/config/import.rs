@@ -5,7 +5,10 @@ use super::*;
 use crate::local::mc::server::{MinecraftServerMetadata, ServerLaunch};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 /// Separate overwrite intents; replacing conf additionally requires replacing registration.
 #[derive(Debug, Clone, Copy, Default)]
@@ -193,20 +196,6 @@ pub fn draft(root: &Path, launch: &ServerLaunch) -> Result<ConfigurationDraft> {
     } else {
         relative_directory(&root, &launch.resolve(&launch.executable))?
     };
-    ensure!(
-        !launch.command.options().any(|(name, _)| matches!(
-            managed(name).as_deref(),
-            Some(
-                "UnlockExperimentalVMOptions"
-                    | "UnlockDiagnosticVMOptions"
-                    | "IgnoreUnrecognizedVMOptions"
-            )
-        )) || !launch
-            .command
-            .options()
-            .any(|(name, _)| name.starts_with("-XX:") && managed(name).is_none()),
-        "cannot preserve unlock/ignore ordering with fixed JVM options; this combination is not supported by configuration import"
-    );
     let mut imported = vec![ImportedSetting {
         field: "java.executable".into(),
         value: ImportedValue::String(executable),
@@ -214,7 +203,7 @@ pub fn draft(root: &Path, launch: &ServerLaunch) -> Result<ConfigurationDraft> {
     let (auth_settings, auth_consumed) = authlib_injector::import(root.as_path(), launch)?;
     imported.extend(auth_settings);
     let mut fixed = Vec::new();
-    let mut memory = Vec::new();
+    let mut tuning = Vec::new();
     let mut index = 0;
     for (name, operand) in launch.command.options() {
         let raw = &launch.command.jvm[index];
@@ -236,31 +225,30 @@ pub fn draft(root: &Path, launch: &ServerLaunch) -> Result<ConfigurationDraft> {
         };
         if auth_consumed.contains(&index) {
             // The structured authentication configuration owns this argument.
-        } else if managed(raw).is_some() {
-            memory.push(raw.clone());
+        } else if tuning::is_tuning_flag(raw) {
+            tuning.push(raw.clone());
         } else {
             fixed.extend_from_slice(&launch.command.jvm[index..index + count]);
         }
         index += count;
     }
-    // Preserve complex combinations as one ordered region instead of silently changing precedence.
-    let mut seen = HashSet::new();
-    let mut fields = HashSet::new();
-    let simple = memory.iter().all(|arg| {
-        managed(arg).is_some_and(|key| seen.insert(key))
-            && suggestion(arg).is_none_or(|(field, _)| fields.insert(field))
-    }) && !memory.iter().any(|arg| {
-        arg.starts_with("-XX:NewSize=")
-            || arg.starts_with("-XX:MaxNewSize=")
-            || arg.contains("Unlock")
-            || arg.contains("IgnoreUnrecognizedVMOptions")
-    });
+    let mut field_counts = HashMap::new();
+    for argument in &tuning {
+        if let Some(field) = tuning::StructuredJvmField::match_flag(argument) {
+            *field_counts.entry(field).or_insert(0usize) += 1;
+        }
+    }
+    let has_order_switch = tuning
+        .iter()
+        .any(|argument| tuning::is_order_sensitive_switch(argument));
     let mut remaining = Vec::new();
-    for argument in &memory {
-        let recognized = if simple { suggestion(argument) } else { None };
-        if let Some((field, value)) = recognized {
+    for argument in &tuning {
+        let extracted =
+            tuning::StructuredJvmField::extract_import_value(argument, has_order_switch)
+                .filter(|(field, _)| field_counts.get(field) == Some(&1));
+        if let Some((field, value)) = extracted {
             imported.push(ImportedSetting {
-                field: field.into(),
+                field: field.field_name().into(),
                 value,
             });
         } else {
@@ -269,7 +257,7 @@ pub fn draft(root: &Path, launch: &ServerLaunch) -> Result<ConfigurationDraft> {
     }
     if !remaining.is_empty() {
         imported.push(ImportedSetting {
-            field: "jvm.memory.extraArguments".into(),
+            field: "jvm.extraArguments".into(),
             value: ImportedValue::Arguments(remaining),
         });
     }
@@ -368,42 +356,4 @@ pub(super) fn relative_directory(root: &Path, directory: &Path) -> Result<String
         .to_str()
         .context("working directory is not valid UTF-8")?
         .to_owned())
-}
-
-fn suggestion(argument: &str) -> Option<(&'static str, ImportedValue)> {
-    for (prefix, field) in [
-        ("-Xms", "jvm.heap.initial"),
-        ("-Xmx", "jvm.heap.maximum"),
-        ("-Xmn", "jvm.heap.young"),
-        ("-Xss", "jvm.threadStack"),
-        ("-XX:InitialHeapSize=", "jvm.heap.initial"),
-        ("-XX:MaxHeapSize=", "jvm.heap.maximum"),
-        ("-XX:MaxRAM=", "jvm.heap.maximumRAM"),
-        ("-XX:MetaspaceSize=", "jvm.metaspace.initial"),
-        ("-XX:MaxMetaspaceSize=", "jvm.metaspace.maximum"),
-        (
-            "-XX:CompressedClassSpaceSize=",
-            "jvm.metaspace.compressedClassSpace",
-        ),
-        ("-XX:MaxDirectMemorySize=", "jvm.direct.maximum"),
-        ("-XX:InitialCodeCacheSize=", "jvm.codeCache.initial"),
-        ("-XX:ReservedCodeCacheSize=", "jvm.codeCache.maximum"),
-    ] {
-        if let Some(value) = argument.strip_prefix(prefix) {
-            return Some((field, ImportedValue::String(value.into())));
-        }
-    }
-    for (flag, collector) in [
-        ("UseSerialGC", "serial"),
-        ("UseParallelGC", "parallel"),
-        ("UseG1GC", "g1"),
-        ("UseZGC", "zgc"),
-        ("UseShenandoahGC", "shenandoah"),
-        ("UseEpsilonGC", "epsilon"),
-    ] {
-        if argument == format!("-XX:+{flag}") {
-            return Some(("jvm.gc.collector", ImportedValue::String(collector.into())));
-        }
-    }
-    None
 }

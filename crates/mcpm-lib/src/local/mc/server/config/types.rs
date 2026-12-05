@@ -114,7 +114,7 @@ pub struct Java {
     pub executable: Option<String>,
 }
 
-/// JVM tuning with independent ordered memory and general argument regions.
+/// JVM tuning with structured settings followed by one ordered extra-argument region.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, ConfigFields)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Jvm {
@@ -138,7 +138,7 @@ pub struct Jvm {
     #[config(nested)]
     pub memory: Memory,
     #[serde(default)]
-    /// Additional JVM arguments, in their supplied order.
+    /// Additional JVM arguments appended after structured settings, in their supplied order.
     #[config(command = "extra", command_short = 'E')]
     pub extra_arguments: Vec<String>,
 }
@@ -201,7 +201,7 @@ pub struct Gc {
 
 /// Supported garbage collector names.
 /// # Implementations
-/// - [`Self::flag`]: Java flag mapping in `tuning`.
+/// - [`Self::flag`], [`Self::as_str`]: Java flag and config name mapping in `tuning`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Collector {
@@ -222,14 +222,12 @@ pub struct G1 {
     pub initiating_occupancy_percentage: Option<u32>,
 }
 
-/// Additional memory/GC flags preserve their own order and never hide in general JVM flags.
+/// Memory allocation and page behavior flags.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, ConfigFields)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Memory {
     pub pre_touch: Option<bool>,
     pub large_pages: Option<bool>,
-    #[serde(default)]
-    pub extra_arguments: Vec<String>,
 }
 
 /// Minecraft launch overrides; server.properties is never read or changed here.

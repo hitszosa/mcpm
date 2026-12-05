@@ -100,11 +100,10 @@ extraArguments = []                   # Optional argv array. Appended after fixe
 threadStack = "1M"                    # Optional size. Emits -Xss; this is thread stack memory, not heap memory.
 extraArguments = [                    # Optional argv array. Appended after launch.toml JVM arguments and generated JVM settings.
     "-Dfile.encoding=UTF-8",          # Each string is one argument. No shell expansion is performed.
-]
+]                                     # Holds additional JVM flags (memory/GC/experimental -XX: or explicit overrides) in their supplied order.
 
 
 # Advanced JVM options:
-# Put memory and GC tuning without dedicated fields in jvm.memory.extraArguments.
 
 [jvm.metaspace]                       # Optional table.
 initial = "128M"                      # Optional size. MetaspaceSize: initial metadata GC threshold, not preallocated memory.
@@ -132,10 +131,6 @@ regionSize = "8M"                     # Optional size. G1HeapRegionSize; interpr
 reservePercentage = 10                # Optional integer percentage. G1ReservePercent; JVM-specific limits apply.
 initiatingOccupancyPercentage = 45    # Optional integer percentage. InitiatingHeapOccupancyPercent; JVM-specific limits apply.
 
-[jvm.memory]                          # Optional table. All remaining recognized memory and GC settings belong here.
+[jvm.memory]                          # Optional table. Memory allocation and page behavior flags.
 preTouch = true                       # Optional boolean. Emits +/-AlwaysPreTouch.
 largePages = true                     # Optional boolean. Emits +/-UseLargePages; operating system support is required.
-extraArguments = [                    # Optional argv array. Preserves remaining memory/GC options in their original order.
-    "-XX:NewRatio=2",                 # Example: old-to-young generation ratio; collector-specific behavior applies.
-    "-XX:SurvivorRatio=8",            # Example: Eden-to-survivor ratio; collector-specific behavior applies.
-]                                     # Must not duplicate settings already managed by structured fields.

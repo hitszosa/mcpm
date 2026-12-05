@@ -174,6 +174,18 @@ pub(crate) fn jvm_options(arguments: &[String]) -> impl Iterator<Item = (&str, O
     })
 }
 
+/// Iterates raw JVM option tokens verbatim, skipping separate operands of common multi-token options.
+pub(crate) fn raw_jvm_options(arguments: &[String]) -> impl Iterator<Item = &str> {
+    let mut values = arguments.iter();
+    std::iter::from_fn(move || {
+        let arg = values.next()?;
+        if !arg.contains('=') && takes_separate_operand(arg) {
+            let _ = values.next();
+        }
+        Some(arg.as_str())
+    })
+}
+
 /// Enforces only minimal configuration invariants on an isolated JVM argument region,
 /// passing all other tokens through verbatim for Java to validate.
 pub fn validate_jvm(arguments: &[String]) -> Result<()> {

@@ -118,16 +118,13 @@ fn init_preserves_unknown_jvm_options_from_start_script() {
     .unwrap();
     assert_eq!(
         launch.jvm.extra_arguments,
-        [
-            "--unknown-launcher-option",
-            "--future-option=value",
-            "-XX:FutureTuning=42",
-        ]
+        ["--unknown-launcher-option", "--future-option=value"]
     );
-    mcpm_lib::local::mc::server::config::decode_conf(
+    let conf = mcpm_lib::local::mc::server::config::decode_conf(
         &fs::read_to_string(temp.path().join("conf.toml")).unwrap(),
     )
     .unwrap();
+    assert_eq!(conf.jvm.extra_arguments, ["-XX:FutureTuning=42"]);
 }
 
 #[test]
