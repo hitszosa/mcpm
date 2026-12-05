@@ -60,6 +60,7 @@ pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
             root.mut_subcommand("server", |server| {
                 crate::commands::server::configure(server.styles(styles.clone()), &globals)
             })
+            .mut_subcommand("mods", crate::commands::mods::configure)
         }
         Program::Mcpmc | Program::McpmClient => root,
     };
@@ -121,13 +122,18 @@ pub(crate) struct Invocation {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, sync::Once};
 
     use super::*;
 
+    fn init_roots() {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| crate::program::CommandRoots::init(Program::Mcpm));
+    }
+
     #[test]
     fn all_program_command_trees_have_valid_non_conflicting_clap_schemas() {
-        crate::program::CommandRoots::init(Program::Mcpm);
+        init_roots();
         for program in [
             Program::Mcpm,
             Program::McpmServer,
@@ -138,27 +144,226 @@ mod tests {
             command(program, ColorChoice::Never).debug_assert();
         }
 
-        let mcpm = command(Program::Mcpm, ColorChoice::Never);
-        let actual: HashSet<&str> = mcpm
+        let mut mcpm = command(Program::Mcpm, ColorChoice::Never);
+        mcpm.build();
+        assert_help_groups(&mcpm, crate::commands::server::HELP_GROUPS, "mcpm");
+
+        let server_mods = mcpm
+            .find_subcommand("mods")
+            .expect("mcpm must expose mods subcommand");
+        assert_help_groups(
+            server_mods,
+            crate::commands::server::mods::HELP_GROUPS,
+            "mcpm mods",
+        );
+
+        let server_stash = mcpm
+            .find_subcommand_mut("stash")
+            .expect("mcpm must expose stash subcommand");
+        assert_help_groups(
+            server_stash,
+            crate::commands::server::stash::HELP_GROUPS,
+            "mcpm stash",
+        );
+        let stash_help = server_stash.render_long_help().to_string();
+        assert!(stash_help.contains("Snapshots:"));
+        assert!(stash_help.contains("Inspection:"));
+        assert!(stash_help.contains("Scope:"));
+        assert!(stash_help.contains("Modes:"));
+
+        let mut tools = command(Program::McpmTools, ColorChoice::Never);
+        tools.build();
+        let tools_mods = tools
+            .find_subcommand("mods")
+            .expect("mcpm-tools must expose mods subcommand");
+        assert_help_groups(
+            tools_mods,
+            crate::commands::mods::HELP_GROUPS,
+            "mcpm-tools mods",
+        );
+
+        let tools_cache = tools
+            .find_subcommand("cache")
+            .expect("mcpm-tools must expose cache subcommand");
+        assert_help_groups(
+            tools_cache,
+            crate::commands::cache::HELP_GROUPS,
+            "mcpm-tools cache",
+        );
+    }
+
+    fn assert_help_groups(
+        cmd: &clap::Command,
+        groups: &[(&str, &[&str])],
+        label: &str,
+    ) {
+        let actual: HashSet<&str> = cmd
             .get_subcommands()
             .map(clap::Command::get_name)
             .filter(|name| *name != "help")
             .collect();
         let mut grouped = HashSet::new();
-        for (_, names) in crate::commands::server::HELP_GROUPS {
+        for (_, names) in groups {
             for &name in *names {
                 if name == "help" {
                     continue;
                 }
                 assert!(
                     grouped.insert(name),
-                    "duplicate server command {name:?} in HELP_GROUPS"
+                    "duplicate subcommand {name:?} in {label} HELP_GROUPS"
                 );
             }
         }
         assert_eq!(
             grouped, actual,
-            "HELP_GROUPS must match all visible ServerCommand subcommands exactly"
+            "{label} HELP_GROUPS must match all visible subcommands exactly"
+        );
+    }
+
+    #[test]
+    fn dep_graph_cli_boundaries_exclusivity_aliases_and_parallelism_flags() {
+        init_roots();
+        let parse = |program: Program, argv: &[&str]| {
+            command(program, ColorChoice::Never).try_get_matches_from(argv)
+        };
+
+        // Server dep-graph removed `test`; standalone uses `stats`.
+        assert!(parse(Program::Mcpm, &["mcpm", "mods", "dep-graph", "test", "g.json"]).is_err());
+        assert!(parse(Program::McpmTools, &["mcpm-tools", "mods", "dep-graph", "stats"]).is_ok());
+        assert!(
+            parse(
+                Program::McpmTools,
+                &["mcpm-tools", "mods", "dep-graph", "stats", "-", "-H"]
+            )
+            .is_ok()
+        );
+
+        // `-i` / `--from-file` conflicts with live options on both server and standalone.
+        assert!(
+            parse(
+                Program::Mcpm,
+                &["mcpm", "mods", "dep-graph", "view", "-i", "g.json", "-s", "."]
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                Program::Mcpm,
+                &[
+                    "mcpm",
+                    "mods",
+                    "dep-graph",
+                    "view",
+                    "-i",
+                    "g.json",
+                    "--no-cache"
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                Program::McpmTools,
+                &[
+                    "mcpm-tools",
+                    "mods",
+                    "dep-graph",
+                    "view",
+                    "-i",
+                    "g.json",
+                    "-d",
+                    "."
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                Program::McpmTools,
+                &[
+                    "mcpm-tools",
+                    "mods",
+                    "dep-graph",
+                    "view",
+                    "-i",
+                    "g.json",
+                    "-l",
+                    "fabric"
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                Program::McpmTools,
+                &[
+                    "mcpm-tools",
+                    "mods",
+                    "dep-graph",
+                    "view",
+                    "-i",
+                    "g.json",
+                    "--no-cache"
+                ]
+            )
+            .is_err()
+        );
+
+        // `--input` alias stays compatible, and `-p` (--problem) coexists with `--parallelism`.
+        assert!(
+            parse(
+                Program::Mcpm,
+                &["mcpm", "mods", "dep-graph", "view", "--input", "g.json"]
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                Program::McpmTools,
+                &[
+                    "mcpm-tools",
+                    "mods",
+                    "dep-graph",
+                    "view",
+                    "--input",
+                    "g.json"
+                ]
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                Program::Mcpm,
+                &[
+                    "mcpm",
+                    "mods",
+                    "dep-graph",
+                    "view",
+                    "-s",
+                    ".",
+                    "-p",
+                    "--parallelism",
+                    "4"
+                ]
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                Program::McpmTools,
+                &[
+                    "mcpm-tools",
+                    "mods",
+                    "dep-graph",
+                    "view",
+                    "-d",
+                    ".",
+                    "-p",
+                    "--parallelism",
+                    "4"
+                ]
+            )
+            .is_ok()
         );
     }
 }

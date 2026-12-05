@@ -7,6 +7,9 @@ use mcpm_lib::local::mc::client::{
     MinecraftVersion,
     launch::{LaunchOptions, LoggingOptions, QuickPlay, QuickPlayTarget, ServerOptions},
 };
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Game")]
@@ -17,14 +20,22 @@ pub(super) struct GameArgs {
     /// Use the Minecraft root as game directory for all selected versions.
     #[arg(long)]
     shared_game_directory: bool,
-    /// Process working directory; defaults to game directory.
+    /// Process working directory; defaults to the game directory.
     #[arg(long)]
     working_directory: Option<PathBuf>,
-    /// Initial window width; requires --height.
-    #[arg(long, requires = "height", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(
+        long,
+        requires = "height",
+        value_parser = clap::value_parser!(u32).range(1..),
+        help = help::inline(&rich!("Initial window width; requires `--height`"))
+    )]
     width: Option<u32>,
-    /// Initial window height; requires --width.
-    #[arg(long, requires = "width", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(
+        long,
+        requires = "width",
+        value_parser = clap::value_parser!(u32).range(1..),
+        help = help::inline(&rich!("Initial window height; requires `--width`"))
+    )]
     height: Option<u32>,
     /// Start in fullscreen mode.
     #[arg(long)]
@@ -32,10 +43,13 @@ pub(super) struct GameArgs {
     /// Enable demo mode.
     #[arg(long)]
     demo: bool,
-    /// Connect using the legacy --server argument.
-    #[arg(long, conflicts_with_all = ["quick_play_singleplayer", "quick_play_multiplayer", "quick_play_realms"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["quick_play_singleplayer", "quick_play_multiplayer", "quick_play_realms"],
+        help = help::inline(&rich!("Connect using the legacy `--server` argument"))
+    )]
     server: Option<String>,
-    /// Legacy server port.
+    /// Legacy server port; requires --server.
     #[arg(long, requires = "server", value_parser = clap::value_parser!(u16).range(1..))]
     port: Option<u16>,
     /// Open a world using profile-declared Quick Play arguments.
@@ -47,20 +61,29 @@ pub(super) struct GameArgs {
     /// Connect to a Realm using profile-declared Quick Play arguments.
     #[arg(long)]
     quick_play_realms: Option<String>,
-    /// Override shared cache locations (relative paths resolve against the root).
+    /// Override the libraries directory (relative paths resolve against the Minecraft root).
     #[arg(long)]
     libraries_directory: Option<PathBuf>,
-    /// Override the assets cache directory.
+    /// Override the assets directory (relative paths resolve against the Minecraft root).
     #[arg(long)]
     assets_directory: Option<PathBuf>,
-    /// Override the resolved client JAR.
+    /// Override the resolved client JAR (relative paths resolve against the Minecraft root).
     #[arg(long)]
     client_jar: Option<PathBuf>,
-    /// Natives directory; defaults to versions/<version>/<version>-natives.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Natives directory; defaults to `versions/<version>/<version>-natives`"
+        ))
+    )]
     natives_directory: Option<PathBuf>,
-    /// Use an existing natives directory without extracting archives.
-    #[arg(long, requires = "natives_directory")]
+    #[arg(
+        long,
+        requires = "natives_directory",
+        help = help::inline(&rich!(
+            "Use an existing natives directory without extracting archives; requires `--natives-directory`"
+        ))
+    )]
     use_existing_natives: bool,
     /// Disable the manifest's logging configuration argument.
     #[arg(long)]

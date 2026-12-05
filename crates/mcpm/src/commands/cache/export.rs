@@ -1,23 +1,65 @@
 //! Ordered export of one cached object's bytes to absent destination files.
 
-use crate::commands::cache_support::FileStrategy;
+use crate::{
+    commands::cache_support::FileStrategy,
+    help::{self, Help},
+};
 use anyhow::Result;
 use clap::Args;
 use mcpm_backend::operations::cache::{Export, ExportInput};
 use mcpm_lib::local::cache::hash::Blake3Hash;
+use mcpm_rich::rich;
 use std::{io::Write, path::PathBuf};
 
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Destinations are processed in input order; the first failure stops processing while completed exports remain.
+            - Never overwrites existing files or creates missing parent directories.
+            - Verifies cached bytes against `HASH` (BLAKE3) without requiring metadata.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} cache export HASH ./mods/sodium.jar`
+            - `{tools} cache export --mode prefer-hard-link HASH ./a.jar ./b.jar`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default) and [Raw](primary) (TSV; `--raw` or redirected stdout; `--headers` adds a Raw header).
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (TSV). Destinations are processed in input order; the first failure stops processing and completed exports remain. No overwrite or parent-directory creation. Export checks content against BLAKE3 and does not require metadata."
-)]
+#[command(after_help = after_help())]
 pub(super) struct ExportArgs {
+    /// Complete BLAKE3 ID of the cached object to export.
     #[arg(value_name = "HASH")]
     id: Blake3Hash,
+    /// Absent destination file paths on the selected host.
     #[arg(required = true, num_args = 1.., value_name = "PATH")]
     destinations: Vec<PathBuf>,
-    /// Copy, require a hard link, or copy when hard links are unsupported.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Transfer strategy: `copy` (default from `cache.toml`), `hard-link`, or `prefer-hard-link`"
+        ))
+    )]
     mode: Option<FileStrategy>,
 }
 

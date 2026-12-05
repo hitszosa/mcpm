@@ -1,9 +1,10 @@
 //! Backup command dispatch; Host workflows and local presentation have independent owners.
 
-use crate::{commands::execution::Runtime, ssh::SshArgs};
+use crate::{commands::execution::Runtime, help::Help, ssh::SshArgs};
 use anyhow::Result;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, builder::StyledStr};
 use mcpm_exec::service::Executor;
+use mcpm_rich::rich;
 use tokio::sync::OnceCell;
 
 mod apply;
@@ -14,10 +15,26 @@ mod input;
 mod verify;
 mod verify_with;
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Overview",
+        &rich!(
+            "
+            - Recursively backs up regular files, including disabled mods and non-JAR files; empty directories are omitted.
+            - Backup, source, target, and cache paths belong to the execution host selected by `--ssh`.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!("Console; Raw with `--raw` or redirected stdout."),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (--raw or redirected stdout). Backups recursively store regular files, including disabled mods and other extensions. Empty directories are omitted. Backup, source, target and cache paths belong to the execution host selected by --ssh."
-)]
+#[command(after_help = after_help())]
 pub(crate) struct BackupArgs {
     #[command(subcommand)]
     command: Command,
@@ -78,6 +95,6 @@ struct DisplayArgs {
     #[arg(long)]
     details: bool,
     /// Include the header in Raw TSV output; ignored by Console.
-    #[arg(long)]
+    #[arg(short = 'H', long)]
     headers: bool,
 }

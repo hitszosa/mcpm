@@ -1,19 +1,64 @@
 //! Passes server-owned selections to the complete Host identification operation.
 
 use anyhow::{Result, ensure};
-use clap::Args;
+use clap::{Args, builder::StyledStr};
+use mcpm_rich::rich;
 
 use super::super::input::FileArgs;
 use crate::{
     commands::{execution::Runtime, source_support::identify},
+    help::Help,
     ssh::SshArgs,
 };
 use mcpm_backend::operations::mods::loading::{ScopeInput, selection::SelectionInput};
 
+fn after_help() -> StyledStr {
+    let server = &crate::program::roots().server;
+    let mut help = Help::new();
+    help.section(
+        "Selection & Sources",
+        &rich!(
+            "
+            - Inputs match filename, then exact modid, then exact display name in the server's `mods/` directory (`mods/` prefixes are accepted). Use `-a`/`--all` to select every mod; redirected stdin appends one selection per line (`--input` controls interpretation).
+            - Without `--source`/`--sources`, configured default sources are queried concurrently and printed in source order. Matching uses file contents regardless of Minecraft version or loader compatibility.
+            - With `--ssh` or a registered Remote workspace, server selection, file reads, cache reuse, and source requests run on the target host.
+            "
+        ),
+    )
+    .section(
+        "Cache Reuse",
+        &rich!(
+            "
+            - The configured cache is read-only: hits skip source requests, and misses never write.
+            - `-f`/`--force` bypasses cached hits and queries selected sources directly; `--no-cache` disables cache lookup.
+            "
+        ),
+    )
+    .section(
+        "Examples",
+        &rich!(
+            "
+            - `{server} mods source identify -s ./my-server -a`
+            - `{server} mods source identify create.jar --sources modrinth,curseforge -f`
+            - `{server} mods source identify --modid create --source modrinth --columns path,source,project,id,status`
+            - `printf '%s\\n' create | {server} mods source identify --input modid -H`
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): grouped fields; `-C`/`--columns`/`--column` filter fields.
+            - [Raw](primary) (TSV; `--raw` or redirected stdout): `-H`/`--headers` adds a header row; optional columns `query_status`, `cache_coverage`, and `origin` report lookup details.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
-#[command(
-    after_help = format!("Modes: Console (field groups) and Raw (TSV; --raw or redirected stdout); Remote supported through --ssh.\n\nWith --ssh, server selection, file reads, cache reuse and source requests run on the selected host.\nInputs match filename, then exact modid, then exact mod name in the server's mods directory.\nPaths are relative to that directory; mods/ prefixes are accepted. Use -a/--all to select every mod.\nRedirected stdin appends one selection per line; --input sets its interpretation.\nWithout --source/--sources, configured default sources are queried concurrently and printed in source order. Matching uses file contents and is independent of Minecraft version or loader compatibility.\nUse -f/--force to bypass cached identification hits and query selected sources directly. --columns, --column and -C select fields; -H/--headers adds a Raw header.\nOptional Raw columns query_status, cache_coverage and origin describe Host query results.\n\nExamples:\n  {server} mods source identify -s ./my-server -a\n  {server} mods source identify create.jar --sources modrinth,curseforge -f\n  {server} mods source identify --modid create --source modrinth --columns path,source,project,id,status\n  printf '%s\\n' create | {server} mods source identify --input modid -H", server = crate::program::roots().server)
-)]
+#[command(after_help = after_help())]
 pub(super) struct IdentifyArgs {
     #[command(flatten)]
     files: FileArgs,

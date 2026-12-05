@@ -3,20 +3,54 @@
 use super::input::FileArgs;
 use crate::{
     commands::source_support::SourcesArgs,
-    commands::supports::mods::cache::{
-        self,
-        args::WriteArgs,
-        output::{DisplayArgs, Presentation},
+    commands::supports::mods::{
+        cache::{
+            self,
+            args::WriteArgs,
+            output::{DisplayArgs, Presentation},
+        },
+        selection,
     },
+    help::Help,
     ssh::SshArgs,
 };
 use anyhow::Result;
 use clap::Args;
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Selection",
+        &rich!(
+            "Positional inputs match filename, exact modid, then exact display name in the server's `mods/` directory (`mods/` prefixes are accepted). Redirected stdin appends one item per nonblank line (`--input` controls interpretation). Use `-a`/`--all` to select every outer JAR; passing no targets exits with an error."
+        ),
+    )
+    .section(
+        "Caching Behavior",
+        &rich!(
+            "
+            - Identifies metadata using only the server's declared loader and stores the full outer JAR, deduplicated by BLAKE3.
+            - `--metas`/`--meta` select `meta` and `ident` (default: both); `--no-metas` imports content only. `--sources`/`--source` select providers (default: both); explicit selections replace defaults.
+            - `-f`/`--force` refreshes requested results. Completed writes are retained when later files fail, and any failure exits non-zero.
+            - With `--ssh` or a registered Remote workspace, file access, cache storage, provider requests, and API keys run on the target host.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): per-stage progress and a summary; `--details` adds per-file records.
+            - [Raw](primary) (`--raw` or redirected stdout): NDJSON, one JSON object per selected file.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (--raw or redirected stdout; one JSON object per selected file). Console shows progress and a summary by default; --details adds per-file details. Remote supported through --ssh or a registered Remote workspace.\n\nITEM uses the same filename/modid/name and stdin selection as server mods info. Paths are relative to the server's mods directory; mods/ prefixes are accepted. --all selects every outer JAR. Only the server's declared loader is identified.\n\nStores whole outer JARs, including nested mods. Objects deduplicate by BLAKE3. The default mode copies; explicit hard-link modes share content protection with the source. Existing objects are reused. --metas/--meta select meta and/or ident (default both); --no-metas imports content only. Explicit selections replace defaults. --sources/--source select providers (default both); explicit selections replace defaults. Console shows separate import, meta and ident progress; provider requests and API keys stay on the client. --force refreshes requested results. File failures are reported and later files continue; completed writes are retained."
-)]
+#[command(after_help = after_help())]
 pub(super) struct CacheArgs {
     #[command(flatten)]
     files: FileArgs,
@@ -29,10 +63,8 @@ pub(super) struct CacheArgs {
 }
 
 pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
-    let (path, selection) = args.files.read()?;
-    if selection.is_empty() {
-        return crate::commands::supports::mods::inspect::prompt_for_input();
-    }
+    let (path, selected) = args.files.read()?;
+    selection::ensure_non_empty(&selected)?;
     let specifications = args.sources.selected()?;
     crate::commands::execution::Runtime::new()?.block_on(async {
         let mut scope = mcpm_backend::operations::mods::loading::ScopeInput::Server {
@@ -42,7 +74,7 @@ pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
         let executor = crate::commands::supports::mods::target::executor(&mut scope, ssh).await?;
         let selection =
             mcpm_backend::operations::mods::loading::selection::SelectionInput::from_selection(
-                selection,
+                selected,
             )?;
         let output = Presentation::new(args.display);
         cache::run(

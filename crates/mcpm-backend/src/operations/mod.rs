@@ -19,7 +19,6 @@ pub fn registry() -> Result<Registry> {
     registry.register::<server::info::Info>()?;
     registry.register::<server::upgrade::PrepareUpgrade>()?;
     registry.register::<server::upgrade::ApplyUpgrade>()?;
-    registry.register::<server::shim::Prepare>()?;
     registry.register::<server::shim::Launch>()?;
     registry.register::<server::shim::Inspect>()?;
     registry.register::<server::shim::FullStatus>()?;
@@ -54,6 +53,8 @@ pub fn registry() -> Result<Registry> {
     registry.register::<mods::list::List>()?;
     registry.register::<mods::info::Info>()?;
     registry.register::<mods::deps::Deps>()?;
+    registry.register::<mods::lifecycle::SetEnabled>()?;
+    registry.register::<mods::lifecycle::Remove>()?;
     registry.register::<mods::source::search::Search>()?;
     registry.register::<mods::source::files::Files>()?;
     registry.register::<mods::source::download::Download>()?;

@@ -5,6 +5,7 @@ pub(in crate::commands) mod dep_graph;
 pub(in crate::commands) mod digest;
 pub(in crate::commands) mod ignored_output;
 pub(in crate::commands) mod inspect;
+pub(in crate::commands) mod lifecycle;
 pub(in crate::commands) mod list;
 pub(in crate::commands) mod loaders;
 pub(in crate::commands) mod reuse;

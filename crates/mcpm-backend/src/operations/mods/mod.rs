@@ -7,6 +7,7 @@ pub mod deps;
 pub mod digest;
 pub mod identification;
 pub mod info;
+pub mod lifecycle;
 pub mod list;
 pub mod loading;
 pub mod source;

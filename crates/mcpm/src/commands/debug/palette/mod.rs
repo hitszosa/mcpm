@@ -4,16 +4,39 @@ use std::io;
 
 use anyhow::{Context, Result};
 use clap::Args;
+use mcpm_rich::rich;
 
-use crate::terminal;
+use crate::{help::Help, terminal};
 
 mod output;
 mod tui;
 
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Palette",
+        &rich!(
+            "
+            - Displays 8 ordinary colors, 8 bright colors, and the default foreground in Normal, Bold, and Dim styles.
+            - Colors follow the active terminal palette; `NO_COLOR` disables colors.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [TUI](primary) (terminal default): interactive scrollable preview with `crossterm` color names (`Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End`, `q`/`Esc`).
+            - [Console](primary) (`--no-ui`): prints `owo-colors` expressions with the same samples.
+            - [Raw](primary) (`--raw` or redirected stdout): produces no output.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Args, Debug)]
-#[command(
-    after_help = "Modes:\n  TUI (default): crossterm color names with Normal / Bold / Dim samples.\n  Console (--no-ui): owo-colors expressions with the same samples.\n  Raw (--raw or redirected stdout): no output.\n\nThe palette contains 8 ordinary colors, 8 bright colors, and the default\nforeground. Colors follow the terminal theme; NO_COLOR disables colors."
-)]
+#[command(after_help = after_help())]
 pub(super) struct PaletteArgs {
     /// Print the palette to the console instead of opening the interactive TUI.
     #[arg(short = 'N', long)]

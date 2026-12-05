@@ -7,7 +7,7 @@ use mcpm_lib::local::mcmod::dependency::{
     graph::{DependencyGraph, candidate::DependencyCandidate, identifier::DependencyIdentifier},
 };
 
-use super::super::matching;
+use super::super::super::matching;
 use super::ViewFilter;
 
 #[derive(Clone, PartialEq, Eq, Hash)]

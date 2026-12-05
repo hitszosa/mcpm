@@ -8,15 +8,46 @@ use super::input::FileArgs;
 use crate::{
     commands::{
         execution::Runtime,
-        supports::mods::{digest, inspect},
+        supports::mods::{digest, selection},
     },
+    help::Help,
     ssh::SshArgs,
 };
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Selection",
+        &rich!(
+            "Supply targets as positional inputs, `--file`/`--modid`/`--name`, or one per nonblank stdin line (`--input` controls interpretation). Use `-a`/`--all` for every archive in the server's `mods/` directory (`mods/` prefixes are accepted); passing no targets exits with an error."
+        ),
+    )
+    .section(
+        "Behavior",
+        &rich!(
+            "
+            - Size and `SHA-1` are always computed; `--murmur2` adds the CurseForge-compatible fingerprint.
+            - Each unique outer archive is printed once in selection order (path order for `-a`/`--all`). `-p`/`--parallelism` limits concurrent indexing and reads (default: `10`).
+            - Continues after individual errors and exits non-zero if any selection or file fails.
+            - With `--ssh` or a registered Remote workspace, file reads run on the target host.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): prints file size and requested digests per mod.
+            - [Raw](primary) (`--raw` or redirected stdout): 4-column TSV (`file`, `size`, `sha1`, `murmur2`); unrequested or unavailable fields are blank. `-H`/`--headers` prints column names.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console (default in a terminal), Raw (--raw or redirected stdout). Supply selections as positional inputs (like mods info), explicit --file/--modid/--name options, or one per nonblank stdin line; --input sets stdin interpretation. Automatic inputs match filename, then exact modid, then exact name. Use --all for the complete mods directory; an empty selection does not scan it.\n\n--server selects a registered server (default: .). File inputs are relative to its mods directory; mods/ prefixes are accepted, absolute paths and parent traversal are rejected. Explicit --ssh selects the remote host; otherwise Local/Remote workspace registration selects execution through mcpmd. Files stay on that host.\n\nSize and SHA-1 are always computed; --murmur2 adds the CurseForge-compatible fingerprint. File selections and --all do not parse Mod metadata; ID/name matching uses the declared loader. Nested matches select their entire outer archive. Each physical file is output once, in selection order (path order for --all). No cache access or source queries.\n\nResults continue after individual selection or file errors; any failure causes a nonzero exit. --parallelism bounds indexing and file reads (default: 10). Raw TSV columns are file, size, sha1, murmur2; unrequested or unavailable values are blank. --headers adds the Raw column names."
-)]
+#[command(after_help = after_help())]
 pub(super) struct DigestArgs {
     #[command(flatten)]
     files: FileArgs,
@@ -25,11 +56,9 @@ pub(super) struct DigestArgs {
 }
 
 pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<()> {
-    let (server, selection) = args.files.read()?;
-    if selection.is_empty() {
-        return inspect::prompt_for_input();
-    }
-    let selection = SelectionInput::from_selection(selection)?;
+    let (server, selected) = args.files.read()?;
+    selection::ensure_non_empty(&selected)?;
+    let selection = SelectionInput::from_selection(selected)?;
     Runtime::new()?.block_on(async {
         let (executor, path, _) = ssh.create_executor(Some(server)).await?;
         digest::run(

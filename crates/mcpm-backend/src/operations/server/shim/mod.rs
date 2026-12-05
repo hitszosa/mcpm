@@ -1,6 +1,6 @@
-//! Short Host operations composing launch preparation and independent shim control.
+//! Host operations for streaming launch and independent shim control.
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use mcpm_exec::{
     error::TippedError,
     operation::{Operation, StreamingOutput},
@@ -16,120 +16,143 @@ use mcpm_lib::{
 mod model;
 use crate::{
     config::DownloadOverrides,
-    server::shim::{self, Request},
+    server::shim::{self, PreparedLaunch, Request},
 };
 pub use model::*;
-
-pub struct Prepare;
-impl Operation for Prepare {
-    const ID: &'static str = "server.launch.prepare";
-    type Input = PrepareInput;
-    type Output = StreamingOutput<PrepareEvent>;
-    async fn run(input: Self::Input) -> Result<Self::Output> {
-        let backend_config = crate::config::current();
-        Ok(StreamingOutput::new(move |sender| async move {
-            let server = std::fs::canonicalize(&input.server)?;
-            crate::workspace::require_current(&server)?;
-            let (updates, mut progress) =
-                tokio::sync::watch::channel::<Option<(String, Option<(u64, Option<u64>)>)>>(None);
-            let observe = |event: launch::Event<'_>| {
-                sender.checkpoint()?;
-                let (message, bytes) = match event {
-                    launch::Event::Stage(stage) => (
-                        match stage {
-                            launch::Stage::Configuration => "Reading launch configuration",
-                            launch::Stage::LocalChecks => "Checking Java and launch arguments",
-                            launch::Stage::JavaCapabilities => {
-                                "Checking Java argument-file support"
-                            }
-                            launch::Stage::Ready => "Launch preparation complete",
-                        }
-                        .to_owned(),
-                        None,
-                    ),
-                    launch::Event::Authentication(event) => match event {
-                        authlib_injector::Event::Checking => {
-                            ("Checking authlib-injector".into(), None)
-                        }
-                        authlib_injector::Event::Resolving => {
-                            ("Resolving authlib-injector release".into(), None)
-                        }
-                        authlib_injector::Event::Installing => {
-                            ("Installing authlib-injector".into(), None)
-                        }
-                        authlib_injector::Event::Ready => ("authlib-injector ready".into(), None),
-                        authlib_injector::Event::Download(event) => match event {
-                            download::Event::AttemptStarted { kind, source } => match kind {
-                                download::RequestKind::Metadata => (
-                                    format!("Resolving authlib-injector release · {source}"),
-                                    None,
-                                ),
-                                download::RequestKind::File => (
-                                    format!("Downloading authlib-injector · {source}"),
-                                    Some((0, None)),
-                                ),
-                            },
-                            download::Event::Bytes { received, total } => (
-                                updates
-                                    .borrow()
-                                    .as_ref()
-                                    .map(|(message, _)| message.clone())
-                                    .unwrap_or_else(|| "Downloading authlib-injector".into()),
-                                Some((received, total)),
-                            ),
-                            download::Event::Verifying => {
-                                ("Verifying authlib-injector download".into(), None)
-                            }
-                            download::Event::AttemptFailed { source, .. } => {
-                                (format!("Download attempt failed · {source}"), None)
-                            }
-                            download::Event::Completed { .. } => ("Download complete".into(), None),
-                        },
-                    },
-                };
-                updates.send_replace(Some((message, bytes)));
-                Ok(())
-            };
-            let download_config = backend_config.download_config(&DownloadOverrides::default())?;
-            let prepare = launch::prepare_launch_with_defaults(
-                &server,
-                &input.overrides,
-                input.auth_jar_policy,
-                &backend_config.server.java,
-                || sources::downloader(&download_config),
-                &observe,
-            );
-            tokio::pin!(prepare);
-            let prepared = loop {
-                tokio::select! {
-                    result = &mut prepare => break result.map_err(attach_executable_tip)?,
-                    changed = progress.changed() => {
-                        changed?;
-                        let event = progress.borrow_and_update().clone();
-                        if let Some((message, bytes)) = event { sender.send(PrepareEvent::Progress { message, bytes }).await?; }
-                    }
-                }
-            };
-            sender
-                .send(PrepareEvent::Prepared(Prepared {
-                    server: server.clone(),
-                    plan: EncodedPlan::encode(&prepared.plan)?,
-                    restart: prepared.restart,
-                    argument_port: prepared.argument_port,
-                }))
-                .await?;
-            Ok(())
-        }))
-    }
-}
 
 pub struct Launch;
 impl Operation for Launch {
     const ID: &'static str = "server.shim.launch";
     type Input = LaunchInput;
-    type Output = Launched;
+    type Output = StreamingOutput<LaunchEvent>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
-        shim::launch(input).await
+        let backend_config = crate::config::current();
+        Ok(StreamingOutput::new(move |sender| async move {
+            let server =
+                std::fs::canonicalize(&input.server).context("failed to resolve server root")?;
+            crate::workspace::require_current(&server)?;
+            ensure!(
+                !input.launch_request_id.is_empty() && input.launch_request_id.len() <= 128,
+                "invalid launch request id"
+            );
+            let communication = input
+                .communication
+                .unwrap_or(backend_config.server.defaults.communication);
+            let prepared = {
+                let (updates, mut progress) = tokio::sync::watch::channel::<
+                    Option<(String, Option<(u64, Option<u64>)>)>,
+                >(None);
+                let observe = |event: launch::Event<'_>| {
+                    sender.checkpoint()?;
+                    let (message, bytes) = match event {
+                        launch::Event::Stage(stage) => (
+                            match stage {
+                                launch::Stage::Configuration => "Reading launch configuration",
+                                launch::Stage::LocalChecks => "Checking Java and launch arguments",
+                                launch::Stage::JavaCapabilities => {
+                                    "Checking Java argument-file support"
+                                }
+                                launch::Stage::Ready => "Launch preparation complete",
+                            }
+                            .to_owned(),
+                            None,
+                        ),
+                        launch::Event::Authentication(event) => match event {
+                            authlib_injector::Event::Checking => {
+                                ("Checking authlib-injector".into(), None)
+                            }
+                            authlib_injector::Event::Resolving => {
+                                ("Resolving authlib-injector release".into(), None)
+                            }
+                            authlib_injector::Event::Installing => {
+                                ("Installing authlib-injector".into(), None)
+                            }
+                            authlib_injector::Event::Ready => {
+                                ("authlib-injector ready".into(), None)
+                            }
+                            authlib_injector::Event::Download(event) => match event {
+                                download::Event::AttemptStarted { kind, source } => match kind {
+                                    download::RequestKind::Metadata => (
+                                        format!("Resolving authlib-injector release · {source}"),
+                                        None,
+                                    ),
+                                    download::RequestKind::File => (
+                                        format!("Downloading authlib-injector · {source}"),
+                                        Some((0, None)),
+                                    ),
+                                },
+                                download::Event::Bytes { received, total } => (
+                                    updates
+                                        .borrow()
+                                        .as_ref()
+                                        .map(|(message, _)| message.clone())
+                                        .unwrap_or_else(|| "Downloading authlib-injector".into()),
+                                    Some((received, total)),
+                                ),
+                                download::Event::Verifying => {
+                                    ("Verifying authlib-injector download".into(), None)
+                                }
+                                download::Event::AttemptFailed { source, .. } => {
+                                    (format!("Download attempt failed · {source}"), None)
+                                }
+                                download::Event::Completed { .. } => {
+                                    ("Download complete".into(), None)
+                                }
+                            },
+                        },
+                    };
+                    updates.send_replace(Some((message, bytes)));
+                    Ok(())
+                };
+                let download_config =
+                    backend_config.download_config(&DownloadOverrides::default())?;
+                let prepare = launch::prepare_launch_with_defaults(
+                    &server,
+                    &input.overrides,
+                    input.auth_jar_policy,
+                    &backend_config.server.java,
+                    || sources::downloader(&download_config),
+                    &observe,
+                );
+                tokio::pin!(prepare);
+                loop {
+                    tokio::select! {
+                        result = &mut prepare => break result.map_err(attach_executable_tip)?,
+                        changed = progress.changed() => {
+                            changed?;
+                            let event = progress.borrow_and_update().clone();
+                            if let Some((message, bytes)) = event {
+                                sender.send(LaunchEvent::Progress { message, bytes }).await?;
+                            }
+                        }
+                    }
+                }
+            };
+            sender.checkpoint()?;
+            // Check RCON configuration before creating `.mcpm/run`, truncating `shim.log`, or spawning a shim.
+            if communication == Communication::Rcon {
+                let settings = launch::rcon::Settings::from_plan(&prepared.plan)?;
+                ensure!(
+                    settings.is_some(),
+                    "rcon mode requires enabled RCON and credentials in Minecraft properties"
+                );
+            }
+            sender.send(LaunchEvent::Starting).await?;
+            let launched = shim::spawn_prepared(
+                PreparedLaunch {
+                    server,
+                    plan: prepared.plan,
+                    restart: prepared.restart,
+                    argument_port: prepared.argument_port,
+                    communication,
+                    launch_request_id: input.launch_request_id,
+                },
+                &backend_config,
+            )
+            .await?;
+            sender.send(LaunchEvent::Launched(launched)).await?;
+            Ok(())
+        }))
     }
 }
 

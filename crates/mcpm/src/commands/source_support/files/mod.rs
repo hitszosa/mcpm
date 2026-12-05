@@ -8,50 +8,119 @@ use mcpm_backend::operations::mods::source::{
     Configuration, Description, ProjectTarget, files::Project, server::Context as ServerContext,
 };
 use mcpm_lib::source::{FilePage, FileQuery, ProjectFile};
+use mcpm_rich::rich;
 
 use super::{Channel, SourcesArgs};
+use crate::help::{self, Help};
 
 mod columns;
 mod output;
 pub(super) mod tui;
 pub(in crate::commands) use tui::open_selected;
 
+pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
+    rich!(
+        "
+        - `Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End` navigate files or detail fields; `Left`/`Right` or `p`/`n` change pages.
+        - `Tab` switches between Files and Details; `Enter` toggles full details; `c` copies the selected detail field; `q`/`Esc` quits.
+        "
+    )
+}
+
+fn after_help() -> clap::builder::StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Targets",
+        &rich!(
+            "
+            - Each target accepts `[[<source>:]]<project>`, where `<project>` is a platform project ID or exact slug.
+            - Without `<source>:`, configured sources are tried in order until one resolves the project; an explicit `<source>:` locks that source (must be among the active sources).
+            - Source requests, pinned files, and pagination run on the selected host (supports `--ssh`).
+            "
+        ),
+    );
+    help.section("TUI Controls", &tui_controls_help());
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} mods source files sodium`
+            - `{tools} mods source files modrinth:sodium curseforge:238222 -N`
+            - `{tools} mods source files --source 'curseforge@KEY' create-steam-n-rails`
+            - `printf '%s\\n' create create-steam-n-rails | {tools} mods source files`
+            - `{tools} mods source files sodium --selected yaoBL9D9`
+            - `{tools} --raw mods source files -H 688231`
+
+            `{tools} mods source files 688231 -l fabric -g 1.21.1 --columns id,filename,dependencies`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [TUI](primary) (terminal default for a single project): interactive file browser.
+            - [Console](primary) (`--no-ui`, multiple projects, or explicit `-C`/`--columns`): formatted file list.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows (`-H`/`--headers` adds a header row).
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Args)]
-#[command(
-    after_help = format!("Modes: TUI (default in terminals), Console (--no-ui), Raw (--raw or redirected stdout); Remote supported through --ssh.\n\nEach target accepts [<source>:]<project>, where <project> is a platform Project ID or exact slug. Without <source>:, configured sources are tried in order until one resolves the project; explicit <source>: locks that source.\nSource requests, selected files and pagination use the selected execution host.\n\nExamples:\n  {tools} mods source files sodium\n  {tools} mods source files 688231\n  {tools} mods source files modrinth:sodium curseforge:238222 -N\n  {tools} mods source files --source 'curseforge@KEY' create-steam-n-rails\n  printf '%s\\n' create create-steam-n-rails | {tools} mods source files\n  {tools} mods source files sodium --selected yaoBL9D9\n  {tools} mods source files 688231 -l fabric -g 1.21.1 --columns id,filename,dependencies\n  {tools} --raw mods source files -H 688231", tools = crate::program::roots().tools)
-)]
+#[command(after_help = after_help())]
 pub(in crate::commands) struct FilesArgs {
-    #[command(flatten)]
-    sources: SourcesArgs,
-    /// Project targets as [<source>:]<project>. Redirected stdin appends one per line.
-    /// Multiple projects automatically use --no-ui list output.
-    #[arg(value_name = "[SOURCE:]PROJECT", num_args = 0..)]
+    #[arg(
+        value_name = "[SOURCE:]PROJECT",
+        num_args = 0..,
+        help = help::inline(&rich!(
+            "Project targets as `[[<source>:]]<project>`; redirected stdin appends one per line. Multiple projects automatically use list output"
+        ))
+    )]
     projects: Vec<ProjectTarget>,
+    #[command(flatten, next_help_heading = "Query options")]
+    sources: SourcesArgs,
     /// Pin this file above the list, regardless of filters or page (one project only).
-    #[arg(long, value_name = "FILE_ID")]
+    #[arg(long, value_name = "FILE_ID", help_heading = "Query options")]
     selected: Option<String>,
     /// Filter files by Minecraft version.
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, help_heading = "Query options")]
     game_version: Option<String>,
-    /// Match any loader, e.g. forge,fabric; repeat or separate with commas.
-    #[arg(short = 'l', long, visible_alias = "loaders", value_delimiter = ',')]
+    #[arg(
+        short = 'l',
+        long,
+        visible_alias = "loaders",
+        value_delimiter = ',',
+        help_heading = "Query options",
+        help = help::inline(&rich!(
+            "Match any loader, e.g. `forge,fabric`; repeat or separate with commas"
+        ))
+    )]
     loader: Vec<String>,
     /// Filter by release channel before pagination.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, help_heading = "Query options")]
     release_type: Option<Channel>,
     /// Number of matching files to skip for each project.
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 0, help_heading = "Query options")]
     offset: u64,
-    /// Maximum matching files per project; newest first.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(u32).range(1..),
+        help_heading = "Query options",
+        help = help::inline(&rich!(
+            "Maximum matching files per project, newest first (default: [20](primary) from `sources.toml`)"
+        ))
+    )]
     limit: Option<u32>,
     /// Disable interactive browsing and print numbered file summaries.
-    #[arg(short = 'N', long)]
+    #[arg(short = 'N', long, help_heading = "Mode options")]
     no_ui: bool,
     /// Include one header row in Raw TSV output; ignored by Console and TUI.
-    #[arg(short = 'H', long)]
+    #[arg(short = 'H', long, help_heading = "Output options")]
     headers: bool,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Output options")]
     columns: columns::ColumnArgs,
 }
 

@@ -150,13 +150,14 @@ mcpm-tools mods source download [OPTIONS] [[SOURCE:]PROJECT[@VERSION|@file:FILE_
 | `-o`, `--output <FILE>` | Destination file path on the execution host (single target only; conflicts with `-O`). |
 | `-O`, `--output-dir <DIR>` | Destination directory on the execution host (conflicts with `-o`); defaults to `.` when neither `-o` nor `-O` is set. |
 | `-f`, `--force` | Replace existing destination files after verifying the downloaded bytes. |
+| `-n`, `--dry-run` | Resolve targets, run disambiguation, and check local destination collisions without creating missing directories or transferring bytes. |
 | `-H`, `--headers` | Print a TSV header row before the first completed record in Raw mode; ignored in Console. |
 
 ### Examples
 
 ```sh
 mcpm-tools mods source download sodium -g 1.21.1 -l fabric -O ./downloads
-mcpm-tools mods source download sodium@mc1.21.1-0.6.0-fabric -g 1.21.1 -l fabric -o ./sodium.jar
+mcpm-tools mods source download sodium@mc1.21.1-0.6.0-fabric -g 1.21.1 -l fabric -o ./sodium.jar -n
 mcpm-tools mods source download curseforge:238222@file:5846710 -O ./downloads
 printf '%s\n' sodium lithium | mcpm-tools mods source download -g 1.21.1 -l fabric -O ./downloads -H --raw
 ```
@@ -166,6 +167,7 @@ printf '%s\n' sodium lithium | mcpm-tools mods source download -g 1.21.1 -l fabr
 - **Target selection**: Without an `@` selector, the newest compatible publication is downloaded. Use `@<version>` (or `--mod-version`) to match an exact author-declared version, or `@file:<file_id>` (or `--file-id`) to pin a specific publication.
 - **Multi-source fallback**: Without `<source>:`, selected sources are tried in order and fallback continues if an earlier source does not have the project or has no matching file; an explicit `<source>:` locks that source and must belong to the active source selection.
 - **Ambiguous version matches**: When an exact version matches multiple files, Console prompts interactively to select one; Raw prints the candidate list to stderr and marks that target as failed.
+- **Dry run (`-n` / `--dry-run`)**: Runs full multi-source resolution, disambiguation, batch filename deduplication, and local destination collision checks (existing targets still fail without `-f`) without creating missing directories or transferring bytes, emitting planned file records.
 - **Integrity checks**: Downloaded bytes are verified on the execution host against upstream file size and SHA-1/SHA-512 checksums before writing to the destination path. Existing files fail unless `-f` is specified.
 - **Raw TSV columns**: Fixed as `input`, `source`, `project_id`, `project_name`, `version`, `file_id`, `filename`, `size`, `path`. Individual failures do not stop remaining targets; any failure exits with a nonzero status.
 

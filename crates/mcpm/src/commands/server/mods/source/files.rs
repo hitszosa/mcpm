@@ -1,14 +1,52 @@
 //! Sends registered server context to Host file browsing.
 
 use anyhow::Result;
-use clap::Args;
+use clap::{Args, builder::StyledStr};
+use mcpm_rich::rich;
 
-use crate::commands::source_support::files;
+use crate::{commands::source_support::files, help::Help};
+
+fn after_help() -> StyledStr {
+    let server = &crate::program::roots().server;
+    let mut help = Help::new();
+    help.section(
+        "Targets",
+        &rich!(
+            "
+            - Each target accepts `[<source>:]<project>`, where `<project>` is a platform project ID or exact slug; redirected stdin appends one target per line.
+            - Without `<source>:`, configured default sources are tried in order; an explicit `<source>:` locks that source (must be among the active sources).
+            - Minecraft version and loader default to the registered server (`-s`/`--server`); explicit filters override each default, and `--all-versions` disables automatic defaults without clearing explicit filters.
+            - With `--ssh` or a registered Remote workspace, server lookup and source requests run on the target host while the TUI stays local.
+            "
+        ),
+    )
+    .section("TUI Controls", &files::tui_controls_help())
+    .section(
+        "Examples",
+        &rich!(
+            "
+            - `{server} mods source files sodium -s ./my-server`
+            - `{server} mods source files 688231 --all-versions`
+            - `{server} mods source files create -N --columns id,filename,dependencies`
+            - `printf '%s\\n' modrinth:sodium curseforge:238222 | {server} mods source files -H`
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [TUI](primary) (terminal default for a single project): interactive file browser.
+            - [Console](primary) (`-N`/`--no-ui`, multiple projects, or explicit `-C`/`--columns`): formatted file list.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows (`-H`/`--headers` adds a header row).
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Args, Debug)]
-#[command(
-    after_help = format!("Modes: TUI (default in terminals), Console (--no-ui), Raw (--raw or redirected stdout); Remote supported through --ssh.\n\nEach target accepts [<source>:]<project>, where <project> is a remote project ID or exact slug; redirected stdin appends one per line.\nWithout --source/--sources, configured default sources are tried in order; explicit <source>: locks that source.\nWith --ssh, -s/--server and source requests run on the selected host; the UI remains local.\nMinecraft version and loader default to the registered server; explicit filters override each default.\nUse --all-versions to disable automatic defaults without clearing explicit filters. Multiple projects automatically use list output.\n\nExamples:\n  {server} mods source files sodium -s ./my-server\n  {server} mods source files 688231 --all-versions\n  {server} mods source files create -N --columns id,filename,dependencies\n  printf '%s\\n' modrinth:sodium curseforge:238222 | {server} mods source files -H", server = crate::program::roots().server)
-)]
+#[command(after_help = after_help())]
 pub(super) struct ServerFilesArgs {
     #[command(flatten)]
     server: super::CompatibilityArgs,

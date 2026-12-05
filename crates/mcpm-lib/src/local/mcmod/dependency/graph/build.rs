@@ -69,20 +69,42 @@ pub fn build_with_progress(
     directory: &ModDirectory,
     loaders: &[ModLoaderKind],
     options: &BuildOptions<'_>,
-    mut on_error: impl FnMut(anyhow::Error),
-    mut on_progress: impl FnMut(usize, usize) -> Result<()>,
+    on_error: impl FnMut(anyhow::Error),
+    on_progress: impl FnMut(usize, usize) -> Result<()>,
     checkpoint: impl Fn() -> Result<()>,
 ) -> Result<DependencyGraph> {
     checkpoint()?;
-    options.environment.mods_cache()?;
     let mut entries = directory.entries()?;
     entries.retain(|entry| options.include_disabled || entry.is_enabled());
+    let inspected = inspect_entries(
+        &entries,
+        loaders,
+        options,
+        on_error,
+        on_progress,
+        checkpoint,
+    )?;
+    Ok(graph_from_inspected(&inspected))
+}
+
+/// Inspects the supplied outer mod entries once (reusing any configured cache) and returns their
+/// metadata and identification diagnostics in input order.
+pub fn inspect_entries(
+    entries: &[ModEntry],
+    loaders: &[ModLoaderKind],
+    options: &BuildOptions<'_>,
+    mut on_error: impl FnMut(anyhow::Error),
+    mut on_progress: impl FnMut(usize, usize) -> Result<()>,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Vec<InspectedEntry>> {
+    checkpoint()?;
+    options.environment.mods_cache()?;
     let total = entries.len();
     tracing::debug!(
         total,
         include_disabled = options.include_disabled,
         parallelism = options.parallelism.max(1),
-        "Building dependency graph"
+        "Inspecting mod entries for dependency graph"
     );
     on_progress(0, total)?;
 
@@ -105,20 +127,31 @@ pub fn build_with_progress(
         },
     )?;
 
+    Ok(results
+        .into_iter()
+        .map(|result| result.expect("successful run delivers every inspection"))
+        .collect())
+}
+
+/// Assembles a [`DependencyGraph`] purely in memory from previously inspected entries.
+pub fn graph_from_inspected<'a>(
+    entries: impl IntoIterator<Item = &'a InspectedEntry>,
+) -> DependencyGraph {
     let mut graph = DependencyGraph::new();
-    for result in results {
-        let inspected = result.expect("successful run delivers every inspection");
+    for inspected in entries {
         for metadata in &inspected.metadata {
             graph.add_modfile(metadata);
         }
-        graph.identification_failures.extend(inspected.failures);
+        graph
+            .identification_failures
+            .extend(inspected.failures.iter().cloned());
     }
     graph.identification_failures.sort_by(|left, right| {
         left.path
             .cmp(&right.path)
             .then_with(|| left.loader.cmp(&right.loader))
     });
-    Ok(graph)
+    graph
 }
 
 // region: inspect_entry
@@ -148,14 +181,18 @@ fn inspect_entry(
         .sort_by(|left, right| left.loader.as_str().cmp(right.loader.as_str()));
     failures.sort_by(|left, right| left.loader.cmp(&right.loader));
     Ok(InspectedEntry {
+        entry: entry.clone(),
         metadata: file.metadata,
         failures,
     })
 }
 
-struct InspectedEntry {
-    metadata: Vec<ModMeta>,
-    failures: Vec<IdentificationFailure>,
+/// Inspected metadata and diagnostics for one outer mod entry.
+#[derive(Debug)]
+pub struct InspectedEntry {
+    pub entry: ModEntry,
+    pub metadata: Vec<ModMeta>,
+    pub failures: Vec<IdentificationFailure>,
 }
 
 // endregion

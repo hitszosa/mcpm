@@ -1,15 +1,21 @@
 //! Stash CLI routing and execution-location resolution; each leaf owns its arguments and presentation.
 
 use std::{
+    fmt::Write as _,
     io::{self, Write},
     path::PathBuf,
 };
 
 use anyhow::{Context as _, Result};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, builder::StyledStr};
 use mcpm_exec::service::Executor;
+use mcpm_rich::rich;
 
-use crate::{commands::execution::Runtime, ssh::SshArgs};
+use crate::{
+    commands::execution::Runtime,
+    help::{self, Help},
+    ssh::SshArgs,
+};
 
 mod columns;
 mod create;
@@ -48,16 +54,76 @@ pub(super) fn run(args: StashArgs, ssh: SshArgs) -> Result<()> {
     })
 }
 
+/// Canonical categorized subcommand layout for `stash`.
+pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+    ("Snapshots", &["create", "switch", "rename", "delete"]),
+    ("Inspection", &["status", "list", "info", "verify"]),
+    ("Other", &["help"]),
+];
+
+pub(super) fn configure(command: clap::Command) -> clap::Command {
+    let styles = crate::theme::get().clap_styles();
+    let grouped = help::grouped_subcommands(command.styles(styles.clone()), HELP_GROUPS);
+    let sections = grouped.get_after_help().cloned().unwrap_or_default();
+    let placeholder = styles.get_placeholder();
+    let mut template = StyledStr::new();
+    let _ = write!(
+        template,
+        "{{before-help}}{{about-with-newline}}\n{{usage-heading}} {{usage}} {}<COMMAND>{}\n\n",
+        placeholder.render(),
+        placeholder.render_reset()
+    );
+    let _ = write!(template, "{}", sections.ansi());
+    template.push_str("\n\n{all-args}{after-help}");
+    grouped.after_help(after_help()).help_template(template)
+}
+
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Scope",
+        &rich!(
+            "
+            - Snapshots include every regular file in `mods/`, including disabled mods and non-JAR files; empty directories are omitted.
+            - Keep `mods/` stable while creating or switching snapshots; [interrupted operations do not recover automatically](warning).
+            "
+        ),
+    );
+    help.section(
+        "Storage",
+        &rich!(
+            "Backup manifests reference file contents in the server-local stash cache; keep the stash directory together with its backups."
+        ),
+    );
+    help.section(
+        "Server Location",
+        &rich!(
+            "Explicit `--ssh` selects the remote host; otherwise workspace registration selects local or remote execution."
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (TSV; --raw or redirected stdout). Explicit --ssh selects the host; otherwise workspace registration selects Local or Remote execution. Snapshots include every regular file in mods/, including disabled mods and non-JAR files. Empty directories are omitted. Backup manifests reference contents in the server-local stash cache; keep the stash directory together with its backups. Keep mods stable during snapshot creation and switching. No automatic interruption recovery."
-)]
+#[command(defer(configure))]
 pub(super) struct StashArgs {
     /// Server directory on the owning host, or a registered Remote workspace.
-    #[arg(long, global = true, default_value = ".", value_name = "PATH")]
+    #[arg(
+        long,
+        global = true,
+        default_value = ".",
+        value_name = "PATH",
+        help_heading = "Stash options"
+    )]
     server: PathBuf,
     /// Include Raw TSV column headers; ignored in Console.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = "Stash options")]
     headers: bool,
     #[command(subcommand)]
     command: Command,

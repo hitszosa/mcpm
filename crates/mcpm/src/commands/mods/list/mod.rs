@@ -12,17 +12,35 @@ use crate::commands::supports::mods::{
     list::{self, ListDisplayArgs, ListLoadingArgs},
     loaders::LoaderArgs,
 };
+use crate::help::Help;
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Columns & Remote",
+        &rich!(
+            "
+            - Default columns are `index`, `name`, `modid`, `version`, `filename`, and `loaders`; add `status` or select subsets with `-C`, `--columns`, or `--column`.
+            - With `--ssh`, paths, cache reads, and source lookups run on the target host while the TUI stays local.
+            "
+        ),
+    )
+    .section("TUI Controls", &list::tui_controls_help())
+    .section("Modes", &list::modes_help());
+    help.finish()
+}
 
 #[derive(Args, Debug)]
 #[command(
     defer(|command| crate::help::grouped(command, &[
         "Global options",
-        "Mode options", "Loading options",
+        "Mode options",
+        "Loading options",
         "Filter",
         "Style options",
-        "Console-only options",
     ])),
-    after_help = format!("Modes:\n  TUI (default in a terminal): browse, search and inspect mods; identify outer JARs on configured sources (default from sources.toml; override with --source/--sources; default parallelism: 10).\n  Console (--no-ui): print a formatted list (ignores --source/--sources).\n  Raw (--raw or redirected stdout): tab-separated output (ignores --source/--sources).\n  Remote: supported through --ssh.\n\nTUI keys: Up/Down, PageUp/PageDown, Home/End; F opens Filter (@name, @modid, @file, @loaders; Esc/Q closes); Left/Right or Space expands/collapses one level; e expands all; Tab switches cards; c copies the selected Details field; Enter opens files for a matched source Details field, or toggles full details; i shows skipped files; q/Esc quits.")
+    after_help = after_help()
 )]
 pub(super) struct ListArgs {
     /// Mod files or directories; append paths from stdin, one per line. Defaults to . when empty.
@@ -32,7 +50,7 @@ pub(super) struct ListArgs {
     display: ListDisplayArgs,
     #[command(flatten)]
     loading: ListLoadingArgs,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Loading options")]
     cache: crate::commands::supports::mods::reuse::CacheArgs,
     #[command(flatten, next_help_heading = "Filter")]
     loaders: LoaderArgs,

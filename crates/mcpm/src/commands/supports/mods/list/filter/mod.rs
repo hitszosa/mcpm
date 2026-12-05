@@ -100,10 +100,12 @@ impl fmt::Display for Filter {
     }
 }
 
-const FIELDS: [Column; 4] = [
+const FIELDS: [Column; 6] = [
     Column::Name,
     Column::Modid,
+    Column::Version,
     Column::Filename,
+    Column::Status,
     Column::Loaders,
 ];
 
@@ -161,8 +163,8 @@ impl Expr {
 /// Semantic value ranges come from the row producer, never from parsing display decoration.
 #[derive(Debug)]
 struct Document {
-    text: [String; 5],
-    values: [Vec<Range<usize>>; 5],
+    text: [String; Column::COUNT],
+    values: [Vec<Range<usize>>; Column::COUNT],
 }
 
 impl Document {
@@ -185,7 +187,9 @@ Filter syntax:
   ~"pattern" / ~'pattern' Rust regex; case-insensitive by default.
   @name VALUE             Match Name only.
   @modid VALUE            Match Mod ID only.
+  @version VALUE          Match Version only.
   @file VALUE             Match the displayed file/archive path only.
+  @status VALUE           Match Status (enabled or disabled) only.
   @loaders VALUE          Match individual loader names, without brackets.
   @loaders (Forge | Fabric) Apply a field to an entire group.
   A B / A & B             AND (explicit & or implicit whitespace).
@@ -195,8 +199,8 @@ Filter syntax:
 A field applies to the next value or parenthesized group. Unqualified values
 inside that group inherit the field; an explicit inner field overrides it.
 @loaders Forge | Fabric scopes only Forge; use parentheses to scope both.
-Unscoped matchers search Name, Mod ID, File and Loaders, including hidden
-descendants; Index is excluded. Empty filters match everything. ="" matches
+Unscoped matchers search Name, Mod ID, Version, File, Status and Loaders,
+including hidden descendants; Index is excluded. Empty filters match everything. ="" matches
 an empty value. Regex searches substrings; use ^ and $ for whole values and
 (?-i) for case-sensitive matching. Rust regex does not support look-around
 or backreferences. Zero-width regex matches filter rows but highlight no text.

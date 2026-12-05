@@ -71,18 +71,18 @@ struct Shared {
 
 pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
     let Bootstrap {
-        input,
+        launch,
         record,
         shim_config,
         rcon_timeout_ms,
         restart_defaults,
     } = bootstrap;
-    let communication = input.communication.unwrap_or_default();
+    let communication = launch.communication;
     let rcon_timeout = rcon_timeout_ms
         .filter(|&ms| ms > 0)
         .map(Duration::from_millis)
         .unwrap_or(mcpm_lib::local::mc::server::DEFAULT_RCON_TIMEOUT);
-    let directory = run_directory(&input.server)?;
+    let directory = run_directory(&launch.server)?;
     // This shim owns one server. Relative paths stay valid if its folder is renamed.
     std::env::set_current_dir(&directory).context("failed to enter shim run directory")?;
     let directory = PathBuf::from(".");
@@ -98,10 +98,10 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
         }
     })?;
     // Only the owning shim reads properties, including strict initial RCON validation.
-    let plan = input.plan.decode()?;
+    let plan = launch.plan;
     let configuration = GenerationConfiguration::read(
         plan.directory(),
-        input.argument_port,
+        launch.argument_port,
         communication,
         Startup::Initial,
     )?;
@@ -114,7 +114,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             .map(|receipt| receipt.snapshot.reference.run_id.as_str()),
     )?;
     let _hint = RunHint::create(&record)?;
-    let policy = CompiledRestartPolicy::compile_with_defaults(&input.restart, &restart_defaults)
+    let policy = CompiledRestartPolicy::compile_with_defaults(&launch.restart, &restart_defaults)
         .context("invalid restart_on policy")?;
     let history = history::History::create_with_limits(
         &directory,
@@ -212,7 +212,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
                 cancelled: false,
             } if deadline <= Instant::now() => {
                 let Some((spawned, generation, rcon_ready)) =
-                    runtime.respawn(&plan, input.argument_port).await
+                    runtime.respawn(&plan, launch.argument_port).await
                 else {
                     break;
                 };

@@ -4,6 +4,9 @@ use std::ffi::OsString;
 
 use clap::{Args, ValueEnum};
 use mcpm_lib::local::mc::client::launch::{LaunchOptions, ProcessStream};
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum GameOutput {
@@ -21,20 +24,40 @@ enum Verify {
 #[derive(Args)]
 #[command(next_help_heading = "Process")]
 pub(super) struct ProcessArgs {
-    /// Child stdout/stderr handling; null suppresses game logs.
-    #[arg(long, value_enum, default_value = "inherit")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "inherit",
+        help = help::inline(&rich!(
+            "Child stdout/stderr handling; `null` suppresses game logs"
+        ))
+    )]
     game_output: GameOutput,
-    /// Clear inherited child environment before applying --env entries.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Clear inherited child environment before applying `--env` entries"
+        ))
+    )]
     clear_env: bool,
     /// Set a child environment variable; repeatable.
     #[arg(long, value_name = "KEY=VALUE", value_parser = assignment)]
     env: Vec<(OsString, OsString)>,
-    /// Remove a child environment variable; removals take precedence over --env.
-    #[arg(long, value_name = "KEY")]
+    #[arg(
+        long,
+        value_name = "KEY",
+        help = help::inline(&rich!(
+            "Remove a child environment variable; takes precedence over `--env`"
+        ))
+    )]
     unset_env: Vec<OsString>,
-    /// Optional resource checks before launch; strict hashes all, shallow checks sizes.
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        help = help::inline(&rich!(
+            "Pre-launch resource check (default: [none](primary) from `client.toml`): `default` uses check policies, `strict` hashes all, `shallow` checks sizes"
+        ))
+    )]
     verify: Option<Verify>,
 }
 

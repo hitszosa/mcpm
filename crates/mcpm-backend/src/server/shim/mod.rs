@@ -3,6 +3,9 @@
 use crate::operations::server::shim::*;
 use anyhow::{Context, Result, bail, ensure};
 use mcpm_exec::{endpoint::Endpoint, error::ErrorReport};
+use mcpm_lib::local::mc::server::{
+    config::ArgumentPort, launch::LaunchPlan, restart::RestartPolicy,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -87,9 +90,24 @@ struct Record {
     key: String,
     launch_request_id: String,
 }
+/// Host-internal prepared launch payload handed directly to `mcpmd shim` via [`Bootstrap`].
+///
+/// Callers must pass a canonicalized, workspace-validated `server` and a validated `launch_request_id`.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PreparedLaunch {
+    pub(crate) server: PathBuf,
+    pub(crate) plan: LaunchPlan,
+    #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
+    pub(crate) restart: RestartPolicy,
+    #[serde(default)]
+    pub(crate) argument_port: ArgumentPort,
+    pub(crate) communication: Communication,
+    pub(crate) launch_request_id: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Bootstrap {
-    input: LaunchInput,
+    launch: PreparedLaunch,
     record: Record,
     #[serde(default)]
     shim_config: crate::config::ShimConfig,
@@ -361,32 +379,18 @@ fn is_running(directory: &Path) -> Result<bool> {
     }
 }
 
-pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
-    let backend_config = crate::config::current();
-    let communication = input
-        .communication
-        .unwrap_or(backend_config.server.defaults.communication);
-    input.communication = Some(communication);
-    input.server = std::fs::canonicalize(&input.server).context("failed to resolve server root")?;
-    crate::workspace::require_current(&input.server)?;
-    ensure!(
-        !input.launch_request_id.is_empty() && input.launch_request_id.len() <= 128,
-        "invalid launch request id"
-    );
-    let mut decoded_plan = None;
-    // Check RCON configuration before creating `.mcpm/run`, truncating `shim.log`, or spawning a shim.
-    if communication == Communication::Rcon {
-        let plan = input.plan.decode()?;
-        let settings = mcpm_lib::local::mc::server::launch::rcon::Settings::from_plan(&plan)?;
-        ensure!(
-            settings.is_some(),
-            "rcon mode requires enabled RCON and credentials in Minecraft properties"
-        );
-        decoded_plan = Some(plan);
-    }
-    let server_lock = mcpm_lib::local::mc::server::config::ServerLock::acquire_write(&input.server)
-        .context("server is busy or another launch is being prepared")?;
-    let directory = run_directory(&input.server)?;
+/// Spawns an independent `mcpmd shim` for a validated [`PreparedLaunch`] under the server write lock.
+///
+/// Expects `prepared.server` to be canonicalized and workspace-validated, and `prepared.launch_request_id`
+/// to be validated by the calling operation.
+pub(crate) async fn spawn_prepared(
+    prepared: PreparedLaunch,
+    backend_config: &crate::config::BackendConfig,
+) -> Result<Launched> {
+    let server_lock =
+        mcpm_lib::local::mc::server::config::ServerLock::acquire_write(&prepared.server)
+            .context("server is busy or another launch is being prepared")?;
+    let directory = run_directory(&prepared.server)?;
     if let Some(record) = read_optional::<Record>(&directory.join("instance.json"))? {
         ensure!(record.version == 1, "unsupported shim discovery version");
         // A matching receipt proves this run ended, even after the folder was moved.
@@ -403,7 +407,7 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
                 Err(error) => return Err(error).context("failed to remove completed run hint"),
             }
             ensure!(
-                record.launch_request_id != input.launch_request_id,
+                record.launch_request_id != prepared.launch_request_id,
                 "this launch request already exited; a new request id is required"
             );
         } else {
@@ -417,13 +421,13 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
                     &record,
                     &Request::LaunchResult {
                         run_id: record.reference.run_id.clone(),
-                        request_id: input.launch_request_id.clone(),
+                        request_id: prepared.launch_request_id.clone(),
                     },
                 )
                 .await?,
             )
             .context("invalid existing launch result")?;
-            launched.reference.server = input.server;
+            launched.reference.server = prepared.server;
             return Ok(launched);
         }
     }
@@ -431,37 +435,33 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
         !is_running(&directory)?,
         "server shim is already running or its running lock is held"
     );
-    let plan = match decoded_plan {
-        Some(plan) => plan,
-        None => input.plan.decode()?,
-    };
     let current_revision = mcpm_lib::local::mc::server::config::read_revision_locked(
-        &input.server,
+        &prepared.server,
         &server_lock,
     )
     .context(
         "cannot launch server while configuration is unavailable or has an unfinished publication",
     )?;
     ensure!(
-        current_revision == *plan.revision(),
-        "server configuration changed after launch preparation; prepare a new launch plan"
+        current_revision == *prepared.plan.revision(),
+        "server configuration changed during launch preparation; retry launching"
     );
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut hash = blake3::Hasher::new();
     hash.update(b"mcpm.server.shim\0");
-    hash.update(input.server.as_os_str().as_encoded_bytes());
+    hash.update(prepared.server.as_os_str().as_encoded_bytes());
     let key = hash.finalize().to_hex()[..16].to_string();
     let record = Record {
         version: 1,
         reference: RunReference { run_id },
         key,
-        launch_request_id: input.launch_request_id.clone(),
+        launch_request_id: prepared.launch_request_id.clone(),
     };
     let rcon_timeout_ms = u64::try_from(backend_config.server.rcon.timeout.as_millis())
         .ok()
         .filter(|&ms| ms > 0);
     let bootstrap = Bootstrap {
-        input,
+        launch: prepared,
         record,
         shim_config: backend_config.shim,
         rcon_timeout_ms,
@@ -469,7 +469,7 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
     };
     let executable = daemon_executable()?;
     let diagnostic = private_file(&directory.join("shim.log"))?;
-    let mut command = tokio::process::Command::new(&executable);
+    let mut command = tokio::process::Command::new(executable);
     command
         .arg("shim")
         .stdin(Stdio::piped())
@@ -499,7 +499,7 @@ pub(crate) async fn launch(mut input: LaunchInput) -> Result<Launched> {
         let _ = child.wait().await;
     });
     result.map(|mut launched| {
-        launched.reference.server = bootstrap.input.server;
+        launched.reference.server = bootstrap.launch.server;
         launched
     })
 }

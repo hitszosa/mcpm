@@ -1,7 +1,7 @@
 //! Host-side Mod source download and server installation over provider-agnostic `Source` interfaces.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     str::FromStr,
@@ -18,7 +18,15 @@ use mcpm_lib::{
         self, Downloader, LocalDownloadError,
         sources::{OfficialEndpoints, OfficialSource},
     },
-    source::{FileId, FileQuery, FileRef, ProjectFile, Source, SourceId, validate_safe_filename},
+    local::{
+        mcmod::{ModDirectory, dependency::graph::build},
+        modloader::ModLoaderKind,
+        runtime::RuntimeEnvironment,
+    },
+    source::{
+        DependencyKind, DependencyTarget, FileDependency, FileId, FileQuery, FileRef, ProjectFile,
+        Source, SourceId, validate_safe_filename,
+    },
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -56,8 +64,16 @@ impl Operation for Download {
         };
         validate_items(&input.items, &planned_sources)?;
         let item_count = input.items.len();
-        let (destination, query) = tokio::task::spawn_blocking(move || {
-            resolve_target(input.target, item_count, input.query)
+        let dry_run = input.dry_run;
+        let resolve_config = backend_config.clone();
+        let (destination, query, server_context) = tokio::task::spawn_blocking(move || {
+            resolve_target(
+                input.target,
+                item_count,
+                input.query,
+                dry_run,
+                &resolve_config,
+            )
         })
         .await??;
         let downloader = build_downloader(&backend_config)?;
@@ -70,7 +86,9 @@ impl Operation for Download {
                 items,
                 query,
                 destination,
+                server_context,
                 overwrite,
+                dry_run,
                 &downloader,
                 &backend_config.sources,
                 &sender,
@@ -92,6 +110,8 @@ pub struct Input {
     pub target: Target,
     #[serde(default)]
     pub overwrite: bool,
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 /// One requested download: either an unresolved target spec or a pre-resolved publication.
@@ -228,7 +248,7 @@ impl From<TargetSpecError> for DownloadSpecError {
     }
 }
 
-/// Verified downloaded archive metadata emitted once per completed item.
+/// Verified downloaded (or dry-run planned) archive metadata emitted once per completed item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadedRecord {
     pub input: String,
@@ -240,6 +260,27 @@ pub struct DownloadedRecord {
     pub filename: String,
     pub size: u64,
     pub path: PathBuf,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Upstream required dependency declared by an installed/resolved file that was not requested in
+/// the same install batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredDependencyNotice {
+    pub source: SourceId,
+    pub project_id: String,
+    pub required_by: Vec<String>,
+}
+
+/// Enabled mod archive in `mods/` declaring the same top-level `(loader, modid)` as a newly
+/// installed mod file under a different filename.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateModIdNotice {
+    pub loader: String,
+    pub modid: String,
+    pub installed_filename: String,
+    pub existing_filenames: Vec<String>,
 }
 
 /// Streaming download events for CLI progress, ambiguity handling, and result presentation.
@@ -285,6 +326,10 @@ pub enum Event {
         index: usize,
         input: String,
         error: PortableError,
+    },
+    InstallNotices {
+        required_dependencies: Vec<RequiredDependencyNotice>,
+        duplicate_modids: Vec<DuplicateModIdNotice>,
     },
     Done {
         succeeded: usize,
@@ -369,11 +414,22 @@ impl ResolvedDestination {
     }
 }
 
+#[derive(Debug)]
+struct ServerInstallContext {
+    mods_dir: PathBuf,
+    loader: ModLoaderKind,
+    environment: RuntimeEnvironment,
+    parallelism: usize,
+}
+
 fn resolve_target(
     target: Target,
     item_count: usize,
     mut query: FileQuery,
-) -> Result<(ResolvedDestination, FileQuery)> {
+    dry_run: bool,
+    backend_config: &crate::config::BackendConfig,
+) -> Result<(ResolvedDestination, FileQuery, Option<ServerInstallContext>)> {
+    let mut server_context = None;
     let destination = match target {
         Target::File {
             output_file,
@@ -386,14 +442,14 @@ fn resolve_target(
             if let Some(context) = server {
                 context.apply(&mut query.game_versions, &mut query.loaders)?;
             }
-            ensure_output_file(&output_file)?;
+            ensure_output_file(&output_file, dry_run)?;
             ResolvedDestination::File(output_file)
         }
         Target::Directory { output_dir, server } => {
             if let Some(context) = server {
                 context.apply(&mut query.game_versions, &mut query.loaders)?;
             }
-            ensure_output_dir(&output_dir)?;
+            ensure_output_dir(&output_dir, dry_run)?;
             ResolvedDestination::Directory(output_dir)
         }
         Target::ServerMods {
@@ -419,11 +475,19 @@ fn resolve_target(
                     .push(server.metadata().minecraft_version.clone());
             }
             let dir = mods.directory().path().to_path_buf();
-            ensure_output_dir(&dir)?;
+            ensure_output_dir(&dir, dry_run)?;
+            let mut environment = backend_config.runtime_environment()?;
+            environment.cache.stash = server.runtime().cache.stash.clone();
+            server_context = Some(ServerInstallContext {
+                mods_dir: dir.clone(),
+                loader: loader.loader,
+                environment,
+                parallelism: backend_config.runtime.default_parallelism().get(),
+            });
             match filename {
                 Some(name) => {
                     let output_file = dir.join(name);
-                    ensure_output_file(&output_file)?;
+                    ensure_output_file(&output_file, dry_run)?;
                     ResolvedDestination::File(output_file)
                 }
                 None => ResolvedDestination::Directory(dir),
@@ -433,10 +497,10 @@ fn resolve_target(
     query.version = None;
     query.offset = 0;
     query.limit = 1;
-    Ok((destination, query))
+    Ok((destination, query, server_context))
 }
 
-fn ensure_output_file(path: &Path) -> Result<()> {
+fn ensure_output_file(path: &Path, dry_run: bool) -> Result<()> {
     let raw = path.as_os_str().as_encoded_bytes();
     let ends_like_dir = raw.ends_with(b"/")
         || raw.ends_with(b"\\")
@@ -463,12 +527,12 @@ fn ensure_output_file(path: &Path) -> Result<()> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        ensure_output_dir(parent)?;
+        ensure_output_dir(parent, dry_run)?;
     }
     Ok(())
 }
 
-fn ensure_output_dir(path: &Path) -> Result<()> {
+fn ensure_output_dir(path: &Path, dry_run: bool) -> Result<()> {
     ensure!(
         !path.as_os_str().is_empty(),
         "download output directory cannot be empty"
@@ -481,8 +545,34 @@ fn ensure_output_dir(path: &Path) -> Result<()> {
             );
             Ok(())
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(path)
-            .with_context(|| format!("failed to create download directory {path:?}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if dry_run {
+                for ancestor in path.ancestors().skip(1) {
+                    if ancestor.as_os_str().is_empty() {
+                        break;
+                    }
+                    match fs::metadata(ancestor) {
+                        Ok(metadata) => {
+                            ensure!(
+                                metadata.is_dir(),
+                                "download output ancestor is not a directory: {ancestor:?}"
+                            );
+                            break;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(err) => {
+                            return Err(err).with_context(|| {
+                                format!("failed to inspect download directory {ancestor:?}")
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            } else {
+                fs::create_dir_all(path)
+                    .with_context(|| format!("failed to create download directory {path:?}"))
+            }
+        }
         Err(error) => {
             Err(error).with_context(|| format!("failed to inspect download directory {path:?}"))
         }
@@ -507,7 +597,9 @@ async fn run_downloads(
     items: Vec<DownloadItem>,
     query: FileQuery,
     destination: ResolvedDestination,
+    server_context: Option<ServerInstallContext>,
     overwrite: bool,
+    dry_run: bool,
     downloader: &Downloader,
     http_config: &mcpm_lib::source::SourcesHttpConfig,
     sender: &StreamSender<Event>,
@@ -520,6 +612,23 @@ async fn run_downloads(
         .await?;
 
     let mut claimed_filenames = HashSet::new();
+    let mut completed_items = Vec::new();
+    let mut requested_projects: HashSet<(String, String)> = HashSet::new();
+    for item in &items {
+        match item {
+            DownloadItem::Spec(spec) => {
+                if let Some(source) = &spec.source {
+                    requested_projects.insert((source.clone(), spec.project.clone()));
+                }
+            }
+            DownloadItem::Resolved { file, .. } => {
+                requested_projects.insert((
+                    file.reference.project.source.0.clone(),
+                    file.reference.project.id.0.clone(),
+                ));
+            }
+        }
+    }
     let mut succeeded = 0usize;
     let mut failed = 0usize;
     let mut ambiguous = 0usize;
@@ -542,6 +651,7 @@ async fn run_downloads(
                     &query,
                     &destination,
                     overwrite,
+                    dry_run,
                     &mut claimed_filenames,
                     downloader,
                     http_config,
@@ -561,6 +671,7 @@ async fn run_downloads(
                 *file,
                 &destination,
                 overwrite,
+                dry_run,
                 &mut claimed_filenames,
                 downloader,
                 sender,
@@ -576,8 +687,14 @@ async fn run_downloads(
         };
 
         match outcome {
-            Ok(ItemOutcome::Completed(record)) => {
+            Ok(ItemOutcome::Completed(completed)) => {
                 succeeded += 1;
+                requested_projects.insert((
+                    completed.record.source.0.clone(),
+                    completed.record.reference.project.id.0.clone(),
+                ));
+                let record = completed.record.clone();
+                completed_items.push(completed);
                 sender.send(Event::ItemCompleted { index, record }).await?;
             }
             Ok(ItemOutcome::Ambiguous {
@@ -612,6 +729,34 @@ async fn run_downloads(
         }
     }
 
+    if let Some(server_ctx) = server_context
+        && succeeded > 0
+    {
+        let required_dependencies =
+            collect_required_dependency_notices(&completed_items, &requested_projects);
+        let duplicate_modids = if !dry_run {
+            let installed_filenames: Vec<String> = completed_items
+                .iter()
+                .map(|item| item.record.filename.clone())
+                .collect();
+            tokio::task::spawn_blocking(move || {
+                detect_duplicate_modids(&server_ctx, &installed_filenames)
+            })
+            .await
+            .context("post-install duplicate mod scan worker failed")??
+        } else {
+            Vec::new()
+        };
+        if !required_dependencies.is_empty() || !duplicate_modids.is_empty() {
+            sender
+                .send(Event::InstallNotices {
+                    required_dependencies,
+                    duplicate_modids,
+                })
+                .await?;
+        }
+    }
+
     sender
         .send(Event::Done {
             succeeded,
@@ -623,8 +768,14 @@ async fn run_downloads(
 }
 
 #[derive(Debug)]
+struct CompletedItem {
+    record: DownloadedRecord,
+    dependencies: Vec<FileDependency>,
+}
+
+#[derive(Debug)]
 enum ItemOutcome {
-    Completed(DownloadedRecord),
+    Completed(CompletedItem),
     Ambiguous {
         input: String,
         source: SourceId,
@@ -642,6 +793,7 @@ async fn download_spec_item(
     query: &FileQuery,
     destination: &ResolvedDestination,
     overwrite: bool,
+    dry_run: bool,
     claimed_filenames: &mut HashSet<String>,
     downloader: &Downloader,
     http_config: &mcpm_lib::source::SourcesHttpConfig,
@@ -674,6 +826,7 @@ async fn download_spec_item(
             query,
             destination,
             overwrite,
+            dry_run,
             claimed_filenames,
             downloader,
             sender,
@@ -709,6 +862,7 @@ async fn resolve_and_transfer(
     query: &FileQuery,
     destination: &ResolvedDestination,
     overwrite: bool,
+    dry_run: bool,
     claimed_filenames: &mut HashSet<String>,
     downloader: &Downloader,
     sender: &StreamSender<Event>,
@@ -753,6 +907,7 @@ async fn resolve_and_transfer(
             *file,
             destination,
             overwrite,
+            dry_run,
             claimed_filenames,
             downloader,
             sender,
@@ -770,10 +925,11 @@ async fn transfer_resolved_file(
     file: ProjectFile,
     destination: &ResolvedDestination,
     overwrite: bool,
+    dry_run: bool,
     claimed_filenames: &mut HashSet<String>,
     downloader: &Downloader,
     sender: &StreamSender<Event>,
-) -> std::result::Result<DownloadedRecord, TransferFailure> {
+) -> std::result::Result<CompletedItem, TransferFailure> {
     let request = file.download_request().map_err(TransferFailure::Source)?;
 
     let (filename, target_path, track_filename) = match destination {
@@ -797,6 +953,30 @@ async fn transfer_resolved_file(
             (filename, output_file.clone(), None)
         }
     };
+
+    let dependencies = file.dependencies;
+
+    if dry_run {
+        check_dry_run_destination(&target_path, overwrite).map_err(TransferFailure::Local)?;
+        if let Some(claimed) = track_filename {
+            claimed_filenames.insert(claimed);
+        }
+        return Ok(CompletedItem {
+            record: DownloadedRecord {
+                input: input.to_owned(),
+                source: file.reference.project.source.clone(),
+                reference: file.reference,
+                project_name,
+                name: file.name,
+                version: file.version,
+                filename,
+                size: file.size,
+                path: target_path,
+                dry_run: true,
+            },
+            dependencies,
+        });
+    }
 
     sender
         .send(Event::TransferStarted {
@@ -822,17 +1002,171 @@ async fn transfer_resolved_file(
     if let Some(claimed) = track_filename {
         claimed_filenames.insert(claimed);
     }
-    Ok(DownloadedRecord {
-        input: input.to_owned(),
-        source: file.reference.project.source.clone(),
-        reference: file.reference,
-        project_name,
-        name: file.name,
-        version: file.version,
-        filename,
-        size: outcome.size,
-        path: outcome.destination,
+    Ok(CompletedItem {
+        record: DownloadedRecord {
+            input: input.to_owned(),
+            source: file.reference.project.source.clone(),
+            reference: file.reference,
+            project_name,
+            name: file.name,
+            version: file.version,
+            filename,
+            size: outcome.size,
+            path: outcome.destination,
+            dry_run: false,
+        },
+        dependencies,
     })
+}
+
+fn check_dry_run_destination(target_path: &Path, overwrite: bool) -> Result<()> {
+    match fs::symlink_metadata(target_path) {
+        Ok(metadata) => {
+            ensure!(
+                !metadata.is_dir(),
+                "download output path is a directory: {target_path:?}"
+            );
+            if !overwrite {
+                return Err(anyhow!(
+                    "destination file already exists: {target_path:?}"
+                ));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).with_context(|| format!("failed to inspect destination path {target_path:?}"))
+        }
+    }
+}
+
+fn collect_required_dependency_notices(
+    completed: &[CompletedItem],
+    requested_projects: &HashSet<(String, String)>,
+) -> Vec<RequiredDependencyNotice> {
+    let mut grouped: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for item in completed {
+        let requester = item
+            .record
+            .project_name
+            .clone()
+            .unwrap_or_else(|| item.record.filename.clone());
+        for dependency in &item.dependencies {
+            if dependency.kind != DependencyKind::Required {
+                continue;
+            }
+            let (source_id, project_id) = match &dependency.target {
+                DependencyTarget::Project(project) => {
+                    (project.source.0.clone(), project.id.0.clone())
+                }
+                DependencyTarget::File(file_ref) => (
+                    file_ref.project.source.0.clone(),
+                    file_ref.project.id.0.clone(),
+                ),
+                DependencyTarget::Filename(_) => continue,
+            };
+            if requested_projects.contains(&(source_id.clone(), project_id.clone())) {
+                continue;
+            }
+            grouped
+                .entry((source_id, project_id))
+                .or_default()
+                .insert(requester.clone());
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|((source, project_id), required_by)| RequiredDependencyNotice {
+            source: SourceId(source),
+            project_id,
+            required_by: required_by.into_iter().collect(),
+        })
+        .collect()
+}
+
+fn detect_duplicate_modids(
+    context: &ServerInstallContext,
+    installed_filenames: &[String],
+) -> Result<Vec<DuplicateModIdNotice>> {
+    let mod_dir = ModDirectory::new(context.mods_dir.clone())
+        .with_context(|| format!("failed to open mod directory {:?}", context.mods_dir))?;
+    let enabled_entries: Vec<_> = mod_dir
+        .entries()?
+        .into_iter()
+        .filter(|entry| entry.is_enabled())
+        .collect();
+    if enabled_entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let options =
+        build::BuildOptions::new(&context.environment).with_parallelism(context.parallelism);
+    let inspected = build::inspect_entries(
+        &enabled_entries,
+        &[context.loader],
+        &options,
+        |error| {
+            tracing::debug!(
+                error = %format!("{error:#}"),
+                "Skipping mod identification error during post-install duplicate scan"
+            );
+        },
+        |_, _| Ok(()),
+        || Ok(()),
+    )?;
+
+    let mut providers_by_id: HashMap<(String, String), BTreeSet<String>> = HashMap::new();
+    let mut ids_by_file: HashMap<String, BTreeSet<(String, String)>> = HashMap::new();
+    for item in &inspected {
+        let filename = item.entry.filename().to_owned();
+        for metadata in &item.metadata {
+            let loader = metadata.loader.as_str().to_owned();
+            for info in &metadata.mods {
+                let key = (loader.clone(), info.modid.clone());
+                providers_by_id
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(filename.clone());
+                ids_by_file.entry(filename.clone()).or_default().insert(key);
+            }
+        }
+    }
+
+    let mut installed_set: BTreeSet<&str> = BTreeSet::new();
+    for filename in installed_filenames {
+        installed_set.insert(filename.as_str());
+    }
+
+    let mut notices = Vec::new();
+    for installed_filename in installed_set {
+        let Some(ids) = ids_by_file.get(installed_filename) else {
+            continue;
+        };
+        for (loader, modid) in ids {
+            let Some(providers) = providers_by_id.get(&(loader.clone(), modid.clone())) else {
+                continue;
+            };
+            let existing_filenames: Vec<String> = providers
+                .iter()
+                .filter(|other| other.as_str() != installed_filename)
+                .cloned()
+                .collect();
+            if !existing_filenames.is_empty() {
+                notices.push(DuplicateModIdNotice {
+                    loader: loader.clone(),
+                    modid: modid.clone(),
+                    installed_filename: installed_filename.to_owned(),
+                    existing_filenames,
+                });
+            }
+        }
+    }
+    notices.sort_by(|left, right| {
+        left.loader
+            .cmp(&right.loader)
+            .then_with(|| left.modid.cmp(&right.modid))
+            .then_with(|| left.installed_filename.cmp(&right.installed_filename))
+    });
+    Ok(notices)
 }
 
 enum FileLookup {
@@ -988,6 +1322,7 @@ async fn transfer_with_progress(
     }
 }
 
+#[derive(Debug)]
 enum TransferFailure {
     Source(anyhow::Error),
     Local(anyhow::Error),
@@ -1099,6 +1434,7 @@ mod tests {
             },
         )
         .unwrap();
+        let cfg = crate::config::BackendConfig::default();
         let err = resolve_target(
             Target::ServerMods {
                 server: vanilla.path().to_path_buf(),
@@ -1107,6 +1443,8 @@ mod tests {
             },
             1,
             FileQuery::default(),
+            false,
+            &cfg,
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("Vanilla"));
@@ -1124,7 +1462,7 @@ mod tests {
             },
         )
         .unwrap();
-        let (dest, query) = resolve_target(
+        let (dest, query, ctx) = resolve_target(
             Target::ServerMods {
                 server: fabric.path().to_path_buf(),
                 default_version: true,
@@ -1132,8 +1470,11 @@ mod tests {
             },
             2,
             FileQuery::default(),
+            false,
+            &cfg,
         )
         .unwrap();
+        assert!(ctx.is_some());
         assert_eq!(
             dest,
             ResolvedDestination::Directory(fabric.path().join("mods"))
@@ -1143,7 +1484,7 @@ mod tests {
         assert_eq!(query.game_versions, vec!["1.21.1"]);
 
         // --all-versions relaxes game_versions while keeping the server's declared loader.
-        let (dest, query) = resolve_target(
+        let (dest, query, _) = resolve_target(
             Target::ServerMods {
                 server: fabric.path().to_path_buf(),
                 default_version: false,
@@ -1151,6 +1492,8 @@ mod tests {
             },
             1,
             FileQuery::default(),
+            false,
+            &cfg,
         )
         .unwrap();
         assert_eq!(
@@ -1169,6 +1512,8 @@ mod tests {
                 },
                 2,
                 FileQuery::default(),
+                false,
+                &cfg,
             )
             .is_err()
         );
@@ -1181,19 +1526,23 @@ mod tests {
                 },
                 1,
                 FileQuery::default(),
+                false,
+                &cfg,
             )
             .is_err()
         );
 
         let out_root = tempfile::tempdir().unwrap();
         let nested_file = out_root.path().join("nested/mod.jar");
-        let (dest, _) = resolve_target(
+        let (dest, _, _) = resolve_target(
             Target::File {
                 output_file: nested_file.clone(),
                 server: None,
             },
             1,
             FileQuery::default(),
+            false,
+            &cfg,
         )
         .unwrap();
         assert_eq!(dest, ResolvedDestination::File(nested_file));
@@ -1207,6 +1556,8 @@ mod tests {
                 },
                 2,
                 FileQuery::default(),
+                false,
+                &cfg,
             )
             .is_err()
         );
@@ -1218,6 +1569,8 @@ mod tests {
                 },
                 1,
                 FileQuery::default(),
+                false,
+                &cfg,
             )
             .is_err()
         );
@@ -1232,6 +1585,8 @@ mod tests {
                 },
                 1,
                 FileQuery::default(),
+                false,
+                &cfg,
             )
             .is_err()
         );
@@ -1243,6 +1598,8 @@ mod tests {
                 },
                 1,
                 FileQuery::default(),
+                false,
+                &cfg,
             )
             .is_err()
         );
@@ -1425,6 +1782,7 @@ mod tests {
                 &FileQuery::default(),
                 &dest,
                 false,
+                false,
                 &mut claimed,
                 &downloader,
                 &mcpm_lib::source::SourcesHttpConfig::default(),
@@ -1484,6 +1842,7 @@ mod tests {
                 &FileQuery::default(),
                 &first_dir,
                 true,
+                false,
                 &mut claimed,
                 &downloader,
                 &sender,
@@ -1540,6 +1899,7 @@ mod tests {
                 &FileQuery::default(),
                 &dir_path,
                 false,
+                false,
                 &mut claimed,
                 &downloader,
                 &mcpm_lib::source::SourcesHttpConfig::default(),
@@ -1553,5 +1913,192 @@ mod tests {
         while let Some(event) = stream.next().await {
             event.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn dry_run_does_not_create_directories_and_still_checks_collisions() {
+        let cfg = crate::config::BackendConfig::default();
+        let root = tempfile::tempdir().unwrap();
+        let nonexistent_dir = root.path().join("does-not-exist/nested");
+        let (dest, _, _) = resolve_target(
+            Target::Directory {
+                output_dir: nonexistent_dir.clone(),
+                server: None,
+            },
+            1,
+            FileQuery::default(),
+            true,
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(dest, ResolvedDestination::Directory(nonexistent_dir.clone()));
+        assert!(
+            !nonexistent_dir.exists(),
+            "dry_run must not create missing directories"
+        );
+
+        // Collision on existing file fails under dry_run when overwrite == false, succeeds when true.
+        let existing_dir = tempfile::tempdir().unwrap();
+        fs::write(existing_dir.path().join("sodium.jar"), b"existing").unwrap();
+        let downloader = Downloader::new(
+            vec![Arc::new(OfficialSource::default())],
+            DownloadOptions::default(),
+        )
+        .unwrap();
+        let file = stub_file(
+            "modrinth",
+            "ver1",
+            Some("0.6.0"),
+            "sodium.jar",
+            Some("https://example.invalid/sodium.jar"),
+        );
+        let dir_dest = ResolvedDestination::Directory(existing_dir.path().to_path_buf());
+        let file_for_fail = file.clone();
+        let dest_for_fail = dir_dest.clone();
+        let dl_fail = Downloader::new(
+            vec![Arc::new(OfficialSource::default())],
+            DownloadOptions::default(),
+        )
+        .unwrap();
+        let mut fail_stream = StreamingOutput::new(move |sender| async move {
+            let mut claimed = HashSet::new();
+            let err = transfer_resolved_file(
+                0,
+                "sodium",
+                Some("Sodium".into()),
+                file_for_fail,
+                &dest_for_fail,
+                false,
+                true,
+                &mut claimed,
+                &dl_fail,
+                &sender,
+            )
+            .await;
+            assert!(matches!(err, Err(TransferFailure::Local(_))));
+            Ok(())
+        });
+        while let Some(event) = fail_stream.next().await {
+            event.unwrap();
+        }
+
+        let mut ok_stream = StreamingOutput::new(move |sender| async move {
+            let mut claimed = HashSet::new();
+            let completed = transfer_resolved_file(
+                0,
+                "sodium",
+                Some("Sodium".into()),
+                file,
+                &dir_dest,
+                true,
+                true,
+                &mut claimed,
+                &downloader,
+                &sender,
+            )
+            .await
+            .unwrap();
+            assert!(completed.record.dry_run);
+            assert_eq!(completed.record.filename, "sodium.jar");
+            Ok(())
+        });
+        while let Some(event) = ok_stream.next().await {
+            event.unwrap();
+        }
+        assert_eq!(
+            fs::read(existing_dir.path().join("sodium.jar")).unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn install_notices_extract_unrequested_required_deps_and_detect_duplicate_top_level_modids() {
+        use std::io::Write;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let mut file = stub_file(
+            "modrinth",
+            "ver1",
+            Some("1.0.0"),
+            "iris.jar",
+            Some("https://example.invalid/iris.jar"),
+        );
+        file.dependencies = vec![
+            FileDependency {
+                target: DependencyTarget::Project(ProjectRef {
+                    source: SourceId("modrinth".into()),
+                    id: mcpm_lib::source::ProjectId("AANobbMI".into()),
+                }),
+                kind: DependencyKind::Required,
+            },
+            FileDependency {
+                target: DependencyTarget::Project(ProjectRef {
+                    source: SourceId("modrinth".into()),
+                    id: mcpm_lib::source::ProjectId("P7dR8mSH".into()),
+                }),
+                kind: DependencyKind::Required,
+            },
+            FileDependency {
+                target: DependencyTarget::Project(ProjectRef {
+                    source: SourceId("modrinth".into()),
+                    id: mcpm_lib::source::ProjectId("opt-id".into()),
+                }),
+                kind: DependencyKind::Optional,
+            },
+        ];
+        let completed = vec![CompletedItem {
+            record: DownloadedRecord {
+                input: "iris".into(),
+                source: SourceId("modrinth".into()),
+                reference: file.reference.clone(),
+                project_name: Some("Iris".into()),
+                name: file.name.clone(),
+                version: file.version.clone(),
+                filename: file.filename.clone(),
+                size: file.size,
+                path: PathBuf::from("mods/iris.jar"),
+                dry_run: false,
+            },
+            dependencies: file.dependencies,
+        }];
+        let requested = HashSet::from([("modrinth".to_owned(), "AANobbMI".to_owned())]);
+        let reqs = collect_required_dependency_notices(&completed, &requested);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].source.0, "modrinth");
+        assert_eq!(reqs[0].project_id, "P7dR8mSH");
+        assert_eq!(reqs[0].required_by, vec!["Iris".to_owned()]);
+
+        // Post-install duplicate top-level (loader, modid) check ignores .jar.disabled.
+        let mods_dir = tempfile::tempdir().unwrap();
+        for (name, modid) in [
+            ("sodium-0.5.jar", "sodium"),
+            ("sodium-0.6.jar", "sodium"),
+            ("sodium-0.4.jar.disabled", "sodium"),
+        ] {
+            let f = fs::File::create(mods_dir.path().join(name)).unwrap();
+            let mut zip = ZipWriter::new(f);
+            zip.start_file("fabric.mod.json", SimpleFileOptions::default())
+                .unwrap();
+            let meta = serde_json::json!({
+                "schemaVersion": 1,
+                "id": modid,
+                "version": "1.0.0",
+                "name": "Sodium"
+            });
+            zip.write_all(meta.to_string().as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        let ctx = ServerInstallContext {
+            mods_dir: mods_dir.path().to_path_buf(),
+            loader: ModLoaderKind::Fabric,
+            environment: RuntimeEnvironment::new().with_mods_cache(None),
+            parallelism: 2,
+        };
+        let dups = detect_duplicate_modids(&ctx, &["sodium-0.6.jar".to_owned()]).unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_eq!(dups[0].loader, "fabric");
+        assert_eq!(dups[0].modid, "sodium");
+        assert_eq!(dups[0].installed_filename, "sodium-0.6.jar");
+        assert_eq!(dups[0].existing_filenames, vec!["sodium-0.5.jar".to_owned()]);
     }
 }

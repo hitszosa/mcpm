@@ -29,6 +29,10 @@ impl SelectionInput {
     pub fn into_selection(self) -> Result<Selection> {
         Ok(self.selection)
     }
+
+    pub fn is_all(&self) -> bool {
+        self.selection.all
+    }
 }
 
 #[derive(Serialize, Deserialize)]

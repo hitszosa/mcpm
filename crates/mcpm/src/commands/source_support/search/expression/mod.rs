@@ -113,4 +113,15 @@ pub(super) struct ParseError {
     pub(super) message: &'static str,
 }
 
-pub(super) const HELP: &str = "Search expression: keywords followed by @version VALUE and/or @loader VALUE.\nDifferent fields use AND; (A | B) matches either value within a field.\nUse * as a field value to remove its filter, including server defaults.\nFields override CLI options, which override server defaults.\nVersions and loaders match exactly; loader names ignore case.\nQuote a keyword phrase inside the expression to include syntax literally.\nEscape syntax characters with a backslash; quote backslashes as \\\\.\nUnknown/repeated fields are errors. Ranges, regex and general boolean operators are unsupported.\nCurseForge allows at most 4 versions and 5 loaders per search.\nExample: create @version (1.20.1 | 1.21.1) @loader (forge | neoforge)";
+pub(super) fn help_rich() -> mcpm_rich::Rich {
+    mcpm_rich::rich!(
+        "
+        - Form: keywords followed by `@version VALUE` and/or `@loader VALUE`. Quote the whole expression as one shell argument; omit `QUERY` to browse.
+        - Different fields use AND; `(A | B)` matches either value within a field. Use `*` as a field value to clear its filter, including server defaults.
+        - Fields override CLI options (`-g`, `-l`), which override server defaults. Versions and loaders match exactly; loader names ignore case.
+        - Quote a keyword phrase inside the expression to include syntax literally; escape syntax characters with `\\` and quote backslashes as `\\\\`.
+        - Unknown or repeated fields are errors; ranges, regex, and general boolean operators are unsupported. CurseForge allows at most 4 versions and 5 loaders per search.
+        - Example: `create @version (1.20.1 | 1.21.1) @loader (forge | neoforge)`
+        "
+    )
+}

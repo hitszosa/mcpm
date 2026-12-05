@@ -8,7 +8,7 @@ use clap::Args;
 pub(in crate::commands) struct LoadingArgs {
     /// Parallel file reads for --all and directory indexing by modid/name (local or remote).
     /// Multiple independent file inputs are processed sequentially; this option does not parallelize them.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
 }
 

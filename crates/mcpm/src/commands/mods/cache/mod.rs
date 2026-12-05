@@ -14,19 +14,50 @@ use crate::commands::supports::mods::{
         output::{DisplayArgs, Presentation},
     },
     loaders::LoaderArgs,
-    selection::ItemArgs,
+    selection::{self, ItemArgs},
 };
+use crate::help::Help;
 use mcpm_backend::operations::mods::loading::selection::SelectionInput;
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Selection",
+        &rich!(
+            "Positional inputs match filename, exact modid, then exact display name in `-d`/`--directory`. Redirected stdin appends one item per nonblank line (`--input` controls interpretation). Use `-a`/`--all` to select every outer JAR; passing no targets exits with an error."
+        ),
+    )
+    .section(
+        "Caching Behavior",
+        &rich!(
+            "
+            - Stores the full outer JAR even when a nested mod matches, deduplicated by BLAKE3. `--mode` defaults to `copy`; hard-link modes share write protection with the source.
+            - `--metas`/`--meta` select `meta` and `ident` (default: both); `--no-metas` imports content only. `--sources`/`--source` select providers (default: both); explicit selections replace defaults.
+            - `-f`/`--force` refreshes requested results even when cached entries exist. Completed writes are retained when later files fail, and any failure exits non-zero.
+            - With `--ssh`, mod paths, cache directories, and provider requests run on the target host.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): per-stage progress and a summary; `--details` adds per-file records.
+            - [Raw](primary) (`--raw` or redirected stdout): NDJSON, one JSON object per selected file.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console (default in a terminal), Raw (--raw or redirected stdout; one JSON object per selected file). Console shows progress and a summary by default; --details adds per-file details. Mod paths, cache paths and provider requests belong to the selected Host.\n\nITEM matches a filename, then exact modid, then exact name. Redirected stdin appends one item per line; --input controls stdin interpretation. --all cannot be combined with queries.\n\nStores the whole outer JAR even when a nested mod matches. Imports deduplicate by BLAKE3. The default mode copies; hard-link modes share content protection with the source. Existing objects are reused without replacing or linking the source.\n\nMissing/outdated metadata is identified on the cached bytes. --metas/--meta select meta and/or ident (default both); --no-metas imports content only. Explicit selections replace defaults. --sources/--source select providers (default both); explicit selections replace defaults. Console shows separate import, meta and ident progress. --force refreshes requested results. Valid source matches are reused independently; only missing sources are requested. A full cache hit needs no network or usable request credentials. Positive source matches are stored independently; unmatched provider responses are successful but not persisted. Successful local-format non-recognition is cached. Failed and partially failed files are counted separately and return a nonzero exit status. Completed writes and usable matches are retained."
-)]
+#[command(after_help = after_help())]
 pub(super) struct CacheArgs {
     #[command(flatten)]
     items: ItemArgs,
     /// Source directory for relative filenames, modid/name lookup and --all.
-    #[arg(long, value_name = "PATH", default_value = ".")]
+    #[arg(short = 'd', long, value_name = "PATH", default_value = ".")]
     directory: PathBuf,
     #[command(flatten)]
     writing: WriteArgs,
@@ -42,7 +73,9 @@ pub(super) struct CacheArgs {
 }
 
 pub(super) fn run(args: CacheArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
-    let selection = SelectionInput::from_selection(args.items.read()?)?;
+    let selected = args.items.read()?;
+    selection::ensure_non_empty(&selected)?;
+    let selection = SelectionInput::from_selection(selected)?;
     let mut scope = mcpm_backend::operations::mods::loading::ScopeInput::Directory {
         directory: args.directory,
         loaders: args.loaders.ids(),

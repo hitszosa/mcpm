@@ -7,37 +7,38 @@ use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::server::shim::{
     ExitReason, FullStatusOutput, KillResult, State,
 };
+use mcpm_rich::rich;
 
-use super::{
-    after_help::{Help, bold},
-    shim_support::{self, WaitOutcome, WaitTarget},
-};
+use super::shim_support::{self, WaitOutcome, WaitTarget};
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
     display::server::control as display,
+    help::Help,
     ssh::SshArgs,
 };
 
 fn after_help() -> StyledStr {
     let mut help = Help::new();
-    help.heading("Modes");
-    help.line(&format!(
-        "  {}: concise kill result on terminal stdout; idempotent notices on stderr.",
-        bold("Console")
-    ));
-    help.line(&format!(
-        "  {}: tab-separated `action\\tstate\\trun_id\\tdetail` with {} or redirected stdout.",
-        bold("Raw"),
-        bold("--raw")
-    ));
-    help.blank();
-    help.heading("Behavior");
-    help.line("  Immediately terminates Java or cancels a pending auto-restart.");
-    help.line(&format!(
-        "  Waits until the final exit receipt is published by default; pass {} to return immediately.",
-        bold("-W/--no-wait")
-    ));
-    help.line("  Idempotent: exits 0 if Java has already exited or there is no managed run.");
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Immediately force-kills Java or cancels a pending auto-restart.
+            - Waits until Java has exited by default; pass `-W`/`--no-wait` to return immediately after dispatch.
+            - Idempotent: exits `0` if Java has already exited or there is no managed run.
+            - `Ctrl+C` cancels waiting with exit code `130`.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary): concise kill result on terminal stdout; idempotent notices on stderr.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `action\\tstate\\trun_id\\tdetail`.
+            "
+        ),
+    );
     help.finish()
 }
 

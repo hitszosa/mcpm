@@ -7,41 +7,39 @@ use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::server::shim::{
     CommandStatus, CommandVisibility, ExitReason, FullStatusOutput, KillResult, State,
 };
+use mcpm_rich::rich;
 
-use super::{
-    after_help::{Help, bold},
-    shim_support::{self, WaitOutcome, WaitTarget, WaitTimeout},
-};
+use super::shim_support::{self, WaitOutcome, WaitTarget, WaitTimeout};
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
     display::server::control as display,
+    help::{self, Help},
     ssh::SshArgs,
 };
 
 fn after_help() -> StyledStr {
     let mut help = Help::new();
-    help.heading("Modes");
-    help.line(&format!(
-        "  {}: concise stop status on terminal stdout; idempotent notices on stderr.",
-        bold("Console")
-    ));
-    help.line(&format!(
-        "  {}: tab-separated `action\\tstate\\trun_id\\tdetail` with {} or redirected stdout.",
-        bold("Raw"),
-        bold("--raw")
-    ));
-    help.blank();
-    help.heading("Behavior");
-    help.line("  Sends `stop` to a running server, or cancels a pending auto-restart.");
-    help.line(&format!(
-        "  Waits until Java exits by default; pass {} to return immediately.",
-        bold("-W/--no-wait")
-    ));
-    help.line("  Idempotent: exits 0 if the server is already stopped or has no managed run.");
-    help.line(&format!(
-        "  Timeout only escalates to force-kill when {} is passed explicitly.",
-        bold("--kill-on-timeout")
-    ));
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Sends `stop` to a running server, or cancels a pending auto-restart.
+            - Waits until Java exits by default; pass `-W`/`--no-wait` to return immediately after dispatch.
+            - Idempotent: exits `0` if the server is already stopped or has no managed run.
+            - Exceeding `--timeout` fails without force-killing unless `--kill-on-timeout` is passed explicitly.
+            - `Ctrl+C` cancels waiting with exit code `130` without escalating to force-kill.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary): concise stop result on terminal stdout; idempotent notices on stderr.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `action\\tstate\\trun_id\\tdetail`.
+            "
+        ),
+    );
     help.finish()
 }
 
@@ -51,14 +49,30 @@ pub(super) struct StopArgs {
     /// Registered server directory or Remote workspace; defaults to the current directory.
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
-    /// Return after dispatching stop without waiting for Java to exit.
-    #[arg(short = 'W', long, conflicts_with_all = ["timeout", "kill_on_timeout"])]
+    #[arg(
+        short = 'W',
+        long,
+        conflicts_with_all = ["timeout", "kill_on_timeout"],
+        help = help::inline(&rich!(
+            "Return after dispatching `stop` without waiting for Java to exit"
+        ))
+    )]
     no_wait: bool,
-    /// Maximum wait duration before failing (e.g. 30s, 2m, 1m30s).
-    #[arg(short = 't', long, value_name = "DURATION", value_parser = shim_support::parse_duration)]
+    #[arg(
+        short = 't',
+        long,
+        value_name = "DURATION",
+        value_parser = shim_support::parse_duration,
+        help = help::inline(&rich!(
+            "Maximum wait duration before failing (e.g. `30s`, `2m`, `1m30s`, `500ms`)"
+        ))
+    )]
     timeout: Option<Duration>,
-    /// Escalate to force-kill if waiting exceeds --timeout.
-    #[arg(long, requires = "timeout")]
+    #[arg(
+        long,
+        requires = "timeout",
+        help = help::inline(&rich!("Escalate to force-kill if waiting exceeds `--timeout`"))
+    )]
     kill_on_timeout: bool,
 }
 

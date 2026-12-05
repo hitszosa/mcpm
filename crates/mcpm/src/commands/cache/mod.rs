@@ -10,9 +10,14 @@ use clap::{Args, Subcommand};
 use mcpm_backend::operations::cache::CacheInput;
 use mcpm_exec::service::Executor;
 use mcpm_lib::local::cache::mods::ModsCacheSelection;
+use mcpm_rich::rich;
 use tokio::sync::OnceCell;
 
-use crate::{commands::execution::Runtime, ssh::SshArgs};
+use crate::{
+    commands::execution::Runtime,
+    help::{self, Help},
+    ssh::SshArgs,
+};
 
 mod batch;
 mod columns;
@@ -27,19 +32,90 @@ mod refresh;
 mod remove;
 mod verify;
 
+/// Categorized subcommand layout for `cache --help`.
+pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+    ("Storage", &["init", "import", "export", "remove"]),
+    ("Inspection", &["list", "info"]),
+    ("Maintenance", &["refresh", "verify", "rebuild-index"]),
+];
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Cache Location & Remote",
+        &rich!(
+            "
+            - Default directory: `~/.mcpm/cache/mods` on the selected host (configurable in `backend/cache.toml`).
+            - `--ssh` runs cache operations, metadata refresh, and source requests on the remote host; `import` and `export` paths belong to the selected host.
+            - `import` stores content only; `list` and `info` read saved metadata without identifying or querying sources; `verify` checks content only; `export` never overwrites or creates parent directories. No automatic eviction is performed.
+            "
+        ),
+    );
+    help.section(
+        "Stash Protection",
+        &rich!(
+            "
+            - [Commands that modify a server stash cache are refused](warning), including `verify --autoremove`, because snapshots depend on their contents.
+            - Pass `--no-protect-stash` to bypass this guard; read-only `list`, `info`, `verify`, and `export` remain available.
+            - `remove --all` requires confirmation; pass `--yes` in Raw or non-interactive mode.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default) and [Raw](primary) (`--raw` or redirected stdout).
+            - Raw `list`, `info`, and storage operations emit TSV; `refresh` succeeds silently.
+            "
+        ),
+    );
+    help.finish()
+}
+
+pub(crate) fn configure(command: clap::Command) -> clap::Command {
+    let styles = crate::theme::get().clap_styles();
+    let placeholder = styles.get_placeholder();
+    let footer = after_help();
+    let template = format!(
+        "{{before-help}}{{about-with-newline}}\n{{usage-heading}} {{usage}} {}<COMMAND>{}{{after-help}}\n\n{{all-args}}\n\n{}",
+        placeholder.render(),
+        placeholder.render_reset(),
+        footer.ansi()
+    );
+    help::grouped_subcommands(command.styles(styles), HELP_GROUPS).help_template(template)
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (--raw or redirected stdout). Raw list, info and simple operations use TSV; refresh succeeds silently.\n\nDefault directory: ~/.mcpm/cache/mods on the selected host. --ssh selects remote cache management, including metadata refresh and provider requests. Import and export paths belong to the selected host, not the calling computer. Import stores content only; info/list read saved metadata without identifying or requesting providers. Verify checks content only. Exports never overwrite or create parent directories. No automatic eviction.\n\nCommands that modify a server stash cache are refused, including verify --autoremove. Do not manage stash caches manually: snapshots depend on their contents. --no-protect-stash bypasses this protection. Read-only list, info, verify and exports outside stash caches remain available. remove --all requires confirmation; use --yes in Raw or non-interactive mode."
-)]
+#[command(defer(configure))]
 pub(crate) struct CacheArgs {
-    /// Cache root; explicit directories must already be initialized.
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        help_heading = "Cache options",
+        help = help::inline(&rich!(
+            "Cache root (default: `~/.mcpm/cache/mods`); explicit directories must already be initialized"
+        ))
+    )]
     directory: Option<PathBuf>,
-    /// Allow modifying a server's stash cache; this can make stashes unusable.
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Cache options",
+        help = help::inline(&rich!(
+            "Allow modifying a server's stash cache ([can make stashes unusable](warning))"
+        ))
+    )]
     no_protect_stash: bool,
-    /// Include a header in Raw TSV output; ignored by Console and refresh.
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Cache options",
+        help = help::inline(&rich!(
+            "Include a header row in Raw TSV output; ignored by Console and `refresh`"
+        ))
+    )]
     headers: bool,
     #[command(subcommand)]
     command: Command,
@@ -48,6 +124,7 @@ pub(crate) struct CacheArgs {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Initialize a missing or empty cache directory (Console, Raw).
+    #[command(after_help = init::after_help())]
     Init,
     /// Import content without calculating meta or ident (Console, Raw).
     Import(import::ImportArgs),
@@ -64,6 +141,7 @@ enum Command {
     /// Remove selected or all cache-owned names; exported hard links remain (Console, Raw).
     Remove(remove::RemoveArgs),
     /// Rebuild the optional imohash lookup index (Console, Raw).
+    #[command(after_help = rebuild_index::after_help())]
     RebuildIndex,
 }
 

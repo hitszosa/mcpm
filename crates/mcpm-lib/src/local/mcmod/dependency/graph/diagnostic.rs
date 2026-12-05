@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use mcpm_exec::error::ErrorReport;
 
 /// A skipped identification failure, retained as snapshot diagnostics.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentificationFailure {
     pub path: PathBuf,

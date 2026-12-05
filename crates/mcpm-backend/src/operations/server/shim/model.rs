@@ -2,11 +2,8 @@
 
 use mcpm_exec::error::ErrorReport;
 use mcpm_lib::local::mc::server::{
-    authlib_injector::JarPolicy,
-    config::{ArgumentPort, ConfigurationOverrides},
-    launch::LaunchPlan,
-    properties::RconEndpointConfig,
-    restart::{ExitKind, RestartPolicy},
+    authlib_injector::JarPolicy, config::ConfigurationOverrides, properties::RconEndpointConfig,
+    restart::ExitKind,
 };
 pub use mcpm_lib::local::mc::{
     crash_report::{CrashReportAnalysis, CrashReportType},
@@ -15,54 +12,25 @@ pub use mcpm_lib::local::mc::{
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, num::NonZeroU16, path::PathBuf};
 
-/// Opaque on the client: native paths and environment are decoded only on their Host.
-#[derive(Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct EncodedPlan(Vec<u8>);
-impl EncodedPlan {
-    pub(crate) fn encode(plan: &LaunchPlan) -> anyhow::Result<Self> {
-        Ok(Self(serde_json::to_vec(plan)?))
-    }
-    pub(crate) fn decode(&self) -> anyhow::Result<LaunchPlan> {
-        Ok(serde_json::from_slice(&self.0)?)
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct PrepareInput {
-    pub server: PathBuf,
-    pub overrides: ConfigurationOverrides,
-    pub auth_jar_policy: Option<JarPolicy>,
-}
-#[derive(Serialize, Deserialize)]
-pub struct Prepared {
-    pub server: PathBuf,
-    pub plan: EncodedPlan,
-    #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
-    pub restart: RestartPolicy,
-    #[serde(default)]
-    pub argument_port: ArgumentPort,
-}
-#[derive(Serialize, Deserialize)]
-pub enum PrepareEvent {
-    Progress {
-        message: String,
-        bytes: Option<(u64, Option<u64>)>,
-    },
-    Prepared(Prepared),
-}
 #[derive(Serialize, Deserialize)]
 pub struct LaunchInput {
     pub server: PathBuf,
-    pub plan: EncodedPlan,
-    #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
-    pub restart: RestartPolicy,
-    #[serde(default)]
-    pub argument_port: ArgumentPort,
+    pub overrides: ConfigurationOverrides,
+    pub auth_jar_policy: Option<JarPolicy>,
     /// `None` resolves to Host `backend/server.toml` `[defaults].communication`.
     #[serde(default)]
     pub communication: Option<Communication>,
     pub launch_request_id: String,
+}
+#[derive(Serialize, Deserialize)]
+pub enum LaunchEvent {
+    Progress {
+        message: String,
+        bytes: Option<(u64, Option<u64>)>,
+    },
+    /// Preparation finished and validated; Host is entering the shim spawn window.
+    Starting,
+    Launched(Launched),
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Launched {

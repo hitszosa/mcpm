@@ -25,65 +25,94 @@ use crate::{
     display::{
         console::ConsoleWriter, rich::block, server::loader::LoaderProgress, style::OutputStyle,
     },
+    help::{self, Help},
     server::RemoteInfo,
     ssh::SshArgs,
     terminal,
 };
 
-/// Builds usage and behavior notes in reading order without exposing internal protocols.
+/// Builds eligibility, file-preservation, download source, and mode notes in reading order.
 fn after_help() -> clap::builder::StyledStr {
-    use super::after_help::{Help, bold};
-
     let mut help = Help::new();
-    help.heading("Eligibility");
-    help.blank();
-    help.line("  Converts an existing Vanilla server registered in .mcpm/server.json in place.");
-    help.line("  Modded, plugin-core, unrecognized, legacy (v1-v4), or currently running servers are rejected.");
-    help.line("  The server's launch.toml must use a -jar entry matching its registered version.");
-    help.blank();
-    help.heading("Files");
-    help.blank();
-    help.line("  Updates .mcpm/server.json, launch.toml, and required loader runtime files.");
-    help.line("  Preserves conf.toml byte-for-byte and never overwrites the original vanilla JAR.");
-    help.line(&format!(
-        "  Use {} to replace conflicting non-vanilla runtime files.",
-        bold("--force")
-    ));
-    help.blank();
-    help.heading("Sources");
-    help.blank();
-    help.line("  Metadata, installer JAR, and installer internal downloads follow --source in order.");
-    help.line("  Internal installer files automatically fall back to the next configured source on failure.");
-    help.blank();
-    help.heading("Modes");
-    help.blank();
-    help.line(&format!(
-        "  Console; Raw with {} or redirected stdout (6-column server snapshot).",
-        bold("--raw")
-    ));
+    help.section(
+        "Eligibility",
+        &rich!(
+            "
+            - Converts an existing registered [Vanilla](primary) server (`.mcpm/server.json`) in place to [forge](primary), [fabric](primary), or [neoforge](primary).
+            - Modded, plugin-core, unrecognized, legacy (`v1`–`v4`), or currently running servers are rejected.
+            - `launch.toml` must target the current host OS and use a `-jar` entry matching the registered Minecraft version.
+            - Standalone plugin cores (`paper`, `purpur`, `folia`, `leaves`) cannot be added in place; create a new server with `new --loader <core>`.
+            "
+        ),
+    );
+    help.section(
+        "Files",
+        &rich!(
+            "
+            - Updates `.mcpm/server.json`, `launch.toml`, and required loader runtime files.
+            - Preserves `conf.toml` byte-for-byte and never overwrites the original vanilla JAR.
+            - Use `--force` to replace conflicting non-vanilla runtime files.
+            "
+        ),
+    );
+    help.section(
+        "Sources",
+        &rich!(
+            "
+            - Metadata, installer JAR, and installer internal downloads follow `--source` in order.
+            - Internal installer files automatically fall back to the next configured source on failure.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            `mcpm add-loader fabric -s ./server`
+
+            `mcpm add-loader neoforge:21.1.72 -s ./server`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "Console; Raw with `--raw` or redirected stdout (tab-separated server snapshot)."
+        ),
+    );
     help.finish()
 }
 
 #[derive(Args, Debug)]
 #[command(after_help = after_help())]
 pub(super) struct AddLoaderArgs {
-    /// Target mod loader: <forge|fabric|neoforge>[:<version>].
-    #[arg(value_name = "LOADER[:VERSION]")]
+    #[arg(
+        value_name = "LOADER[:VERSION]",
+        help = help::inline(&rich!(
+            "Target mod loader: [forge](primary), [fabric](primary), or [neoforge](primary), with optional `:<version>`"
+        ))
+    )]
     loader: InstallerSpec,
     /// Registered Vanilla server directory; defaults to the current directory.
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     server: PathBuf,
-    /// Exact loader version to install; conflicts with inline <loader>:<version>.
-    #[arg(short = 'L', long, value_name = "VERSION")]
+    #[arg(
+        short = 'L',
+        long,
+        value_name = "VERSION",
+        help = help::inline(&rich!(
+            "Exact loader version to install; conflicts with inline `:<version>`"
+        ))
+    )]
     loader_version: Option<String>,
-    #[command(flatten)]
-    source: SourceArgs,
     /// Replace conflicting non-vanilla runtime files (never overwrites the original vanilla JAR).
     #[arg(short = 'f', long)]
     force: bool,
     /// Show the complete generated startup command.
     #[arg(long)]
     full_command: bool,
+    #[command(flatten, next_help_heading = "Download options")]
+    source: SourceArgs,
 }
 
 pub(super) fn run(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {

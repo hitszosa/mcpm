@@ -1,21 +1,30 @@
 //! Shared remote Mod download arguments, streaming execution, disambiguation, and presentation.
 
-use std::{collections::HashSet, io, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    io,
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
-use clap::Args;
+use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::mods::source::{
     Configuration,
-    download::{Download, DownloadItem, DownloadSpec, Event, FileSelector, Input, Target},
+    download::{
+        Download, DownloadItem, DownloadSpec, DuplicateModIdNotice, Event, FileSelector, Input,
+        RequiredDependencyNotice, Target,
+    },
     server::Context as ServerContext,
 };
 use mcpm_exec::service::Executor;
-use mcpm_lib::source::{FileQuery, validate_safe_filename};
+use mcpm_lib::source::{FileQuery, SourceId, validate_safe_filename};
+use mcpm_rich::rich;
 
 use super::{Channel, SourcesArgs};
 use crate::{
     commands::{execution::Runtime, stdin},
     display::style::text,
+    help::Help,
     progress::Progress,
     ssh::SshArgs,
     terminal,
@@ -33,22 +42,35 @@ pub(in crate::commands) struct CommonArgs {
         num_args = 0..
     )]
     projects: Vec<DownloadSpec>,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
     /// Exact author-declared mod version to match (single target only; conflicts with --file-id).
-    #[arg(long, value_name = "VERSION", conflicts_with = "file_id")]
+    #[arg(
+        long,
+        value_name = "VERSION",
+        conflicts_with = "file_id",
+        help_heading = "Query options"
+    )]
     mod_version: Option<String>,
     /// Exact platform file ID to download (single target only; conflicts with --mod-version).
-    #[arg(long, value_name = "FILE_ID", conflicts_with = "mod_version")]
+    #[arg(
+        long,
+        value_name = "FILE_ID",
+        conflicts_with = "mod_version",
+        help_heading = "Query options"
+    )]
     file_id: Option<String>,
     /// Filter files by release channel when no explicit file ID is specified.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, help_heading = "Query options")]
     release_type: Option<Channel>,
     /// Replace existing destination files after verifying the downloaded bytes.
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, help_heading = "Output options")]
     force: bool,
+    /// Resolve targets and validate destination collisions without creating directories or writing files.
+    #[arg(short = 'n', long, help_heading = "Output options")]
+    dry_run: bool,
     /// Print TSV column names before the first result in Raw mode; ignored in Console.
-    #[arg(short = 'H', long)]
+    #[arg(short = 'H', long, help_heading = "Output options")]
     headers: bool,
 }
 
@@ -57,6 +79,7 @@ struct PreparedCommon {
     sources: Vec<Configuration>,
     release_type: Option<Channel>,
     force: bool,
+    dry_run: bool,
     headers: bool,
 }
 
@@ -119,30 +142,92 @@ impl CommonArgs {
             sources,
             release_type: self.release_type,
             force: self.force,
+            dry_run: self.dry_run,
             headers: self.headers,
         })
     }
 }
 
+fn download_after_help() -> StyledStr {
+    let tools = &crate::program::roots().tools;
+    let mut help = Help::new();
+    help.section(
+        "Targets",
+        &rich!(
+            "
+            - Each target accepts `[<source>:]<project>[@<version> | @file:<file_id>]`, where `<project>` is a platform project ID or exact slug; redirected stdin appends one target per line.
+            - By default, selects the newest compatible file; pass `@<version>` (or `--mod-version`) for exact version matching, or `@file:<file_id>` (or `--file-id`) to pin a specific publication.
+            "
+        ),
+    )
+    .section(
+        "Behavior",
+        &rich!(
+            "
+            - Use `-o`/`--output` for a single explicit file path, or `-O`/`--output-dir` for a directory (defaults to `.`).
+            - Without `--source`/`--sources`, configured default sources are tried in order; downloaded bytes are verified against upstream size and SHA-1/SHA-512 checksums before saving.
+            - Pass `-n`/`--dry-run` to resolve targets and check filename collisions without creating directories or downloading bytes; supports remote execution via `--ssh`.
+            "
+        ),
+    )
+    .section(
+        "Examples",
+        &rich!(
+            "
+            - `{tools} mods source download sodium -g 1.21.1 -l fabric -O ./downloads`
+            - `{tools} mods source download sodium@mc1.21.1-0.6.0-fabric -g 1.21.1 -l fabric -o ./sodium.jar`
+            - `{tools} mods source download curseforge:238222@file:5846710 -O ./downloads -n`
+            - `printf '%s\\n' sodium lithium | {tools} mods source download -g 1.21.1 -l fabric -O ./downloads`
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): download progress, file details, interactive disambiguation when an exact version matches multiple files, and a summary.
+            - [Raw](primary) (`--raw` or redirected stdout): 9-column TSV (`input`, `source`, `project_id`, `project_name`, `version`, `file_id`, `filename`, `size`, `path`); `-H`/`--headers` prints column names. Ambiguous exact-version matches fail with a candidate list.
+            "
+        ),
+    );
+    help.finish()
+}
+
 /// File or directory download options shared by standalone and server `mods source download`.
 #[derive(Args, Debug)]
-#[command(
-    after_help = format!("Modes: Console and Raw (--raw or redirected stdout); Remote supported through --ssh.\n\nEach target accepts [<source>:]<project>[@<version> | @file:<file_id>], where <project> is a platform Project ID or exact slug. Redirected stdin appends one target per line.\nBy default the newest compatible file is downloaded. Specify @<version> (or --mod-version) for exact author-declared version matching, or @file:<file_id> (or --file-id) to pin an exact publication.\nWhen an exact mod version matches multiple files, Console prompts to select one and Raw lists the candidates and fails.\nUse -o/--output to save a single target to an explicit file path, or -O/--output-dir to download into a directory (defaults to .).\nWithout --source/--sources, configured default sources are tried in order; explicit <source>: targets must belong to the selected sources.\nFiles are verified against upstream size and SHA-1/SHA-512 checksums on the execution host before publication.\n\nExamples:\n  {tools} mods source download sodium --game-version 1.21.1 --loader fabric -O ./downloads\n  {tools} mods source download sodium@mc1.21.1-0.6.0-fabric --game-version 1.21.1 --loader fabric -o ./sodium.jar\n  {tools} mods source download curseforge:238222@file:5846710 -O ./downloads\n  printf '%s\\n' sodium lithium | {tools} mods source download --game-version 1.21.1 --loader fabric -O ./downloads", tools = crate::program::roots().tools)
-)]
+#[command(after_help = download_after_help())]
 pub(in crate::commands) struct DownloadArgs {
     #[command(flatten)]
     common: CommonArgs,
     /// Destination file path on the execution host (requires exactly one target).
-    #[arg(short = 'o', long, value_name = "FILE", conflicts_with = "output_dir")]
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "FILE",
+        conflicts_with = "output_dir",
+        help_heading = "Output options"
+    )]
     output: Option<PathBuf>,
     /// Destination directory on the execution host; defaults to . when neither -o nor -O is set.
-    #[arg(short = 'O', long, value_name = "DIR", conflicts_with = "output")]
+    #[arg(
+        short = 'O',
+        long,
+        value_name = "DIR",
+        conflicts_with = "output",
+        help_heading = "Output options"
+    )]
     output_dir: Option<PathBuf>,
     /// Filter files by Minecraft version when no explicit file ID is specified.
-    #[arg(short = 'g', long)]
+    #[arg(short = 'g', long, help_heading = "Query options")]
     game_version: Option<String>,
     /// Match any loader, e.g. forge,fabric; repeat or separate with commas.
-    #[arg(short = 'l', long, visible_alias = "loaders", value_delimiter = ',')]
+    #[arg(
+        short = 'l',
+        long,
+        visible_alias = "loaders",
+        value_delimiter = ',',
+        help_heading = "Query options"
+    )]
     loader: Vec<String>,
 }
 
@@ -289,6 +374,9 @@ struct PassSummary {
     failed: usize,
     ambiguous: Vec<selector::AmbiguousMatch>,
     downloaded_filenames: HashSet<String>,
+    completed_projects: HashSet<(String, String)>,
+    required_dependencies: Vec<RequiredDependencyNotice>,
+    duplicate_modids: Vec<DuplicateModIdNotice>,
 }
 
 async fn run_at(
@@ -299,7 +387,7 @@ async fn run_at(
     verb_past: &str,
     verb_noun: &str,
 ) -> Result<()> {
-    let mut presenter = output::Presentation::new(io::stdout(), common.headers);
+    let mut presenter = output::Presentation::new(io::stdout(), common.headers, common.dry_run);
     let first = run_pass(
         executor,
         Input {
@@ -308,6 +396,7 @@ async fn run_at(
             query: query.clone(),
             target: target.clone(),
             overwrite: common.force,
+            dry_run: common.dry_run,
         },
         &mut presenter,
     )
@@ -316,6 +405,9 @@ async fn run_at(
     let mut succeeded = first.succeeded;
     let mut failed = first.failed;
     let mut downloaded_filenames = first.downloaded_filenames;
+    let mut completed_projects = first.completed_projects;
+    let mut required_dependencies = first.required_dependencies;
+    let mut duplicate_modids = first.duplicate_modids;
 
     if !first.ambiguous.is_empty() {
         if !terminal::stdout_is_tty() {
@@ -369,19 +461,75 @@ async fn run_at(
                         query,
                         target,
                         overwrite: common.force,
+                        dry_run: common.dry_run,
                     },
                     &mut presenter,
                 )
                 .await?;
                 succeeded += second.succeeded;
                 failed += second.failed;
+                completed_projects.extend(second.completed_projects);
+                required_dependencies.extend(second.required_dependencies);
+                duplicate_modids.extend(second.duplicate_modids);
             }
         }
     }
 
-    presenter.finish(verb_past, succeeded, failed)?;
+    let merged_required = merge_required_notices(required_dependencies, &completed_projects);
+    let merged_duplicates = merge_duplicate_notices(duplicate_modids);
+    presenter.finish(verb_past, verb_noun, succeeded, failed)?;
+    output::write_install_notices(
+        &merged_required,
+        &merged_duplicates,
+        &mut io::stderr().lock(),
+    )?;
     ensure!(failed == 0, "{failed} mod {verb_noun}(s) failed");
     Ok(())
+}
+
+fn merge_required_notices(
+    notices: Vec<RequiredDependencyNotice>,
+    completed_projects: &HashSet<(String, String)>,
+) -> Vec<RequiredDependencyNotice> {
+    let mut grouped: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for notice in notices {
+        if completed_projects.contains(&(notice.source.0.clone(), notice.project_id.clone())) {
+            continue;
+        }
+        grouped
+            .entry((notice.source.0, notice.project_id))
+            .or_default()
+            .extend(notice.required_by);
+    }
+    grouped
+        .into_iter()
+        .map(|((source, project_id), required_by)| RequiredDependencyNotice {
+            source: SourceId(source),
+            project_id,
+            required_by: required_by.into_iter().collect(),
+        })
+        .collect()
+}
+
+fn merge_duplicate_notices(notices: Vec<DuplicateModIdNotice>) -> Vec<DuplicateModIdNotice> {
+    let mut grouped: BTreeMap<(String, String, String), BTreeSet<String>> = BTreeMap::new();
+    for notice in notices {
+        grouped
+            .entry((notice.loader, notice.modid, notice.installed_filename))
+            .or_default()
+            .extend(notice.existing_filenames);
+    }
+    grouped
+        .into_iter()
+        .map(
+            |((loader, modid, installed_filename), existing_filenames)| DuplicateModIdNotice {
+                loader,
+                modid,
+                installed_filename,
+                existing_filenames: existing_filenames.into_iter().collect(),
+            },
+        )
+        .collect()
 }
 
 async fn run_pass(
@@ -395,6 +543,9 @@ async fn run_pass(
     let mut item_total = total;
     let mut ambiguous = Vec::new();
     let mut downloaded_filenames = HashSet::new();
+    let mut completed_projects = HashSet::new();
+    let mut required_dependencies = Vec::new();
+    let mut duplicate_modids = Vec::new();
     let mut completion = None;
 
     while let Some(event) = stream.next().await {
@@ -445,6 +596,10 @@ async fn run_pass(
             }
             Event::ItemCompleted { record, .. } => {
                 downloaded_filenames.insert(record.filename.clone());
+                completed_projects.insert((
+                    record.source.0.clone(),
+                    record.reference.project.id.0.clone(),
+                ));
                 progress.suspend(|| presenter.record(&record))?;
             }
             Event::Ambiguous {
@@ -466,6 +621,13 @@ async fn run_pass(
             Event::ItemFailed { error, .. } => {
                 progress.report(error.as_inner());
             }
+            Event::InstallNotices {
+                required_dependencies: reqs,
+                duplicate_modids: dups,
+            } => {
+                required_dependencies.extend(reqs);
+                duplicate_modids.extend(dups);
+            }
             Event::Done {
                 succeeded, failed, ..
             } => {
@@ -482,5 +644,8 @@ async fn run_pass(
         failed,
         ambiguous,
         downloaded_filenames,
+        completed_projects,
+        required_dependencies,
+        duplicate_modids,
     })
 }

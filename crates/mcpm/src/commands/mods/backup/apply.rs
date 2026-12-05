@@ -3,16 +3,54 @@
 use std::{io, num::NonZeroUsize, path::PathBuf};
 
 use anyhow::{Context, Result};
-use clap::Args;
+use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::mods::backup::{Apply, ApplyInput, PublicationEvent};
+use mcpm_rich::rich;
 
 use super::DisplayArgs;
-use crate::{commands::cache_support::FileStrategy, display::backup::Presentation};
+use crate::{
+    commands::cache_support::FileStrategy,
+    display::backup::Presentation,
+    help::Help,
+};
+
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Verification & Fallback",
+        &rich!(
+            "
+            - Verifies the manifest checksum, file set, file sizes, and full BLAKE3 hashes before applying; empty directories are not restored.
+            - Uses `data/` files from the backup first. Only missing files fall back to `--cache-dir` (default: `~/.mcpm/cache/mods`); complete backups and empty manifests never open a cache.
+            - Corrupt, unreadable, or unexpected backup files are errors without cache fallback. Required cache files must already exist and pass verification; `apply` never initializes, repairs, or populates a cache.
+            "
+        ),
+    )
+    .section(
+        "Replacement & Transfer",
+        &rich!(
+            "
+            - `TARGET` must be absent or empty with an existing parent. `-f`/`--force` replaces a nonempty directory, removes extra files, and still runs full verification.
+            - Files are prepared and verified in a sibling staging directory before replacement; the previous directory is kept until publication succeeds, with rollback on ordinary publication failure.
+            - Backup, target, and fallback cache directories must not overlap; symbolic links and special backup files are rejected.
+            - `--mode` defaults to `copy` (writable files). `hard-link` shares write protection with the backup or cache source; `prefer-hard-link` falls back only when hard links are unsupported. `-p`/`--parallelism` limits concurrent files per stage (default: `10`).
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): per-stage progress and apply summary; `--details` adds per-file fields.
+            - [Raw](primary) (`--raw` or redirected stdout): single-row 9-column TSV (`operation`, `destination`, `files`, `size`, `actual_size`, `shared_size`, `checksum`, `copied`, `hard_linked`); `-H`/`--headers` prints column names.
+            "
+        ),
+    );
+    help.finish()
+}
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console and Raw (one TSV summary on success).\n\n- Verifies the manifest checksum, file set, sizes and complete BLAKE3 contents before applying. Empty directories are not restored.\n- Uses backup files first. Only missing files fall back to --cache-dir, defaulting to the global cache (~/.mcpm/cache/mods).\n- Corrupt, unreadable or invalid-type backup files and unexpected files are errors, without cache fallback. Required cache contents must exist and pass full verification.\n- Complete backups and empty manifests do not open or require a cache. Apply never initializes a cache, repairs the backup, searches other caches or the network, or populates cache contents.\n- TARGET must be absent or empty with an existing parent. --force replaces the entire directory, removes extra target files and never skips verification.\n- Files are prepared and verified in a sibling staging directory before replacement. The previous directory is retained until publication succeeds; ordinary publication failures attempt rollback.\n- Backup and target must not overlap. A fallback cache must not overlap either. Symbolic links and special backup files are rejected.\n- Copy is the default and creates writable files. Hard links share their backup or cache source's write protection; prefer-hard-link falls back only when hard links are unsupported."
-)]
+#[command(after_help = after_help())]
 pub(super) struct ApplyArgs {
     /// Existing backup directory containing manifest.mcbackup; missing data files use the cache.
     backup: PathBuf,
@@ -25,10 +63,10 @@ pub(super) struct ApplyArgs {
     #[arg(long, value_enum)]
     mode: Option<FileStrategy>,
     /// Replace the entire nonempty target directory after verification succeeds.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     force: bool,
     /// Maximum concurrent files in each stage; use 1 for sequential processing.
-    #[arg(long, value_name = "COUNT")]
+    #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
     display: DisplayArgs,

@@ -1,50 +1,41 @@
-//! Displays shared dependency and duplicate-Primary problem trees from the Host graph.
+//! Checks server mod dependencies and duplicate top-level mods against registered server metadata.
 
 use super::graph_input::ServerArgs;
 use crate::{
-    commands::{execution::Runtime, supports::mods::dep_graph},
-    display::{rich::line, style::OutputStyle},
+    commands::{
+        CommandOutcome,
+        execution::Runtime,
+        supports::mods::{
+            dep_graph::check::{self, CheckOptions},
+            reuse::QueryArgs,
+        },
+    },
     ssh::SshArgs,
 };
-use anyhow::{Context, Result};
-use clap::Args;
-use mcpm_backend::operations::mods::dep_graph::BuildInput;
+use anyhow::Result;
+use clap::{Args, builder::StyledStr};
 use mcpm_rich::rich;
-use std::io::{self, Write};
+
 #[derive(Args, Debug)]
-#[command(
-    after_help = "Modes: Console and Raw (--raw or redirected stdout). Checks dependency problems and multiple Primary candidates for the same loader/modid. Nested and external candidates do not count as duplicate Primary candidates. Server paths, loader metadata and graph construction resolve on the selected Local/Remote host; the same problem policy is used by dep-graph view --problem."
-)]
+#[command(after_help = help())]
 pub(super) struct CheckArgs {
     #[command(flatten)]
     server: ServerArgs,
+    #[command(flatten)]
+    cache: QueryArgs,
+    #[command(flatten)]
+    options: CheckOptions,
 }
-pub(super) fn run(args: CheckArgs, ssh: SshArgs) -> Result<()> {
+
+fn help() -> StyledStr {
+    check::after_help(rich!(
+        "Uses the registered server's loader, Minecraft version, and runtime components automatically. Supports remote servers via `--ssh` or a registered Remote workspace."
+    ))
+}
+
+pub(super) fn run(args: CheckArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     Runtime::new()?.block_on(async move {
-        let (executor, scope) = args.server.resolve(ssh).await?;
-        let graph = dep_graph::build_graph(
-            &executor,
-            BuildInput {
-                scope,
-                external: Vec::new(),
-                include_disabled: false,
-                parallelism: None,
-            },
-        )
-        .await?;
-        let mut output = io::stdout().lock();
-        if dep_graph::write_problems(&graph, &mut output)? == 0 {
-            let style = OutputStyle::new();
-            let result = if graph.identification_failures == 0 {
-                rich!("[Check passed. No problems found.](success)")
-            } else {
-                rich!("[Check incomplete. Some mod files could not be identified.](warning)")
-            };
-            writeln!(output, "{}", line(&result, &style))
-                .context("failed to write dependency check result")?;
-        }
-        output
-            .flush()
-            .context("failed to flush dependency check output")
+        let (executor, scope) = args.server.resolve(args.cache.no_cache, ssh).await?;
+        check::run(scope, args.options, &executor).await
     })
 }

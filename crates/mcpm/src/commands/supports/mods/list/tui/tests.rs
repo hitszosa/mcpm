@@ -598,23 +598,25 @@ fn dynamic_sources_control_detail_fields_and_preserve_selected_source_index() {
         Filter::default(),
         build_sources(&["modrinth"]),
     );
-    assert_eq!(single.detail_field_count(), BASE_DETAIL_COLUMNS.len() + 1);
+    let base = BASE_DETAIL_COLUMNS.len();
+    let base_row = base as u16;
+    assert_eq!(single.detail_field_count(), base + 1);
     assert!(matches!(
-        single.detail_field(BASE_DETAIL_COLUMNS.len()),
+        single.detail_field(base),
         DetailField::Source(0)
     ));
-    assert_eq!(single.detail_field_at(4), Some(4));
-    assert_eq!(single.detail_field_at(5), Some(4));
-    assert_eq!(single.detail_field_at(6), None);
+    assert_eq!(single.detail_field_at(base_row), Some(base));
+    assert_eq!(single.detail_field_at(base_row + 1), Some(base));
+    assert_eq!(single.detail_field_at(base_row + 2), None);
 
     let mut reversed = Browser::new(
         fixture(false).nodes,
         Filter::default(),
         build_sources(&["curseforge@CUSTOM-KEY", "modrinth"]),
     );
-    assert_eq!(reversed.detail_field_count(), BASE_DETAIL_COLUMNS.len() + 2);
-    assert_eq!(reversed.detail_field_at(4), Some(4));
-    assert_eq!(reversed.detail_field_at(6), Some(5));
+    assert_eq!(reversed.detail_field_count(), base + 2);
+    assert_eq!(reversed.detail_field_at(base_row), Some(base));
+    assert_eq!(reversed.detail_field_at(base_row + 2), Some(base + 1));
     let cf_match = FileMatch {
         reference: FileRef {
             project: ProjectRef {

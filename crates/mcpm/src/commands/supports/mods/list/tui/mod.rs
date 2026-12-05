@@ -669,9 +669,11 @@ impl DetailField {
         }
     }
 }
-const BASE_DETAIL_COLUMNS: [Column; 4] = [
+const BASE_DETAIL_COLUMNS: [Column; 6] = [
     Column::Name,
     Column::Modid,
+    Column::Version,
+    Column::Status,
     Column::Loaders,
     Column::Filename,
 ];

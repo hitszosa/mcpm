@@ -1,51 +1,64 @@
-//! Calls Host graph construction and writes the exported artifact on the caller.
+//! Dependency graph construction, TTY export guard, and Host build streaming.
 
-use super::selector::ExternalSelector;
-use crate::progress::Progress;
-use anyhow::{Context, Result};
-use clap::Args;
-use mcpm_backend::operations::mods::{
-    dep_graph::{
-        Build, BuildEvent, BuildInput, BuildOutput, ExternalInput, Identifier, write_export,
-    },
-    loading::ScopeInput,
-};
-use mcpm_exec::service::Executor;
 use std::{
     fs::File,
     io::{self, BufWriter, Write},
+    num::NonZeroUsize,
     path::PathBuf,
 };
 
+use anyhow::{Context, Result};
+use clap::{Args, builder::StyledStr};
+use mcpm_backend::operations::mods::{
+    dep_graph::{Build, BuildEvent, BuildInput, BuildOutput, write_export},
+    loading::ScopeInput,
+};
+use mcpm_exec::{error::TippedError, service::Executor};
+use mcpm_rich::{Rich, rich};
+use thiserror::Error;
+
+use crate::{help::Help, progress::Progress, terminal};
+
+use super::selector::{ExternalSelector, into_external_inputs};
+
 #[derive(Args, Debug)]
 pub(in crate::commands) struct BuildOptions {
-    /// Write JSON to this local file instead of stdout; overwrite an existing file.
+    /// Write graph JSON to this local file instead of stdout; overwrites an existing file.
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
-    /// Add an external candidate as loader:modid[:version]; repeat to add more.
+    /// Add an external component as loader:modid[:version]; repeat to add more.
     #[arg(long, value_name = "LOADER:MODID[:VERSION]")]
     external: Vec<ExternalSelector>,
+    /// Maximum number of mod files identified concurrently.
+    #[arg(short = 'p', long, value_name = "COUNT")]
+    parallelism: Option<NonZeroUsize>,
+    /// Include disabled .jar.disabled mod files when building the graph.
+    #[arg(long)]
+    include_disabled: bool,
 }
+
 impl BuildOptions {
+    /// Rejects dumping raw graph JSON directly to an interactive terminal before contacting the Host.
+    pub(in crate::commands) fn ensure_export_target(&self) -> Result<()> {
+        validate_export_target(self.output.is_some(), terminal::stdout_is_tty())
+    }
+
     pub(in crate::commands) async fn run(
         self,
         scope: ScopeInput,
         executor: &Executor,
     ) -> Result<()> {
+        self.ensure_export_target()?;
         let graph = build_graph(
             executor,
             BuildInput {
                 scope,
-                external: self
-                    .external
-                    .into_iter()
-                    .map(|candidate| ExternalInput {
-                        identifier: Identifier::from(&candidate.identifier),
-                        version: candidate.version,
-                    })
-                    .collect(),
-                include_disabled: false,
-                parallelism: None,
+                external: into_external_inputs(self.external),
+                include_disabled: self.include_disabled,
+                parallelism: self.parallelism.map(NonZeroUsize::get),
+                view: None,
+                include_snapshot: true,
+                include_problems: false,
             },
         )
         .await?;
@@ -69,6 +82,35 @@ impl BuildOptions {
         Ok(())
     }
 }
+
+pub(in crate::commands) fn after_help(scope_note: Rich) -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Output",
+        &rich!(
+            "Writes the dependency graph JSON to `-o <FILE>` when specified, or to stdout when redirected or when `--raw` is passed.\n\n\
+             When stdout is an interactive terminal and `-o` is omitted, the command stops before building the graph to avoid flooding the terminal."
+        ),
+    );
+    help.section("Behavior", &scope_note);
+    help.finish()
+}
+
+/// Validates whether exporting raw graph JSON to the chosen target is safe for the current terminal.
+pub(crate) fn validate_export_target(has_output_file: bool, stdout_is_tty: bool) -> Result<()> {
+    if !has_output_file && stdout_is_tty {
+        return Err(TippedError::new(
+            anyhow::Error::new(InteractiveStdoutBlocked),
+            Some(rich!(
+                "Pass `-o <FILE>` to write a file, pipe or redirect stdout, or pass `--raw` to print JSON to the terminal."
+            )),
+            None,
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub(in crate::commands) async fn build_graph(
     executor: &Executor,
     input: BuildInput,
@@ -90,3 +132,7 @@ pub(in crate::commands) async fn build_graph(
     }
     result.context("dependency graph build ended without a result")
 }
+
+#[derive(Debug, Error)]
+#[error("refusing to write dependency graph JSON directly to an interactive terminal")]
+struct InteractiveStdoutBlocked;

@@ -4,6 +4,7 @@ use crate::{
     commands::supports::mods::{
         inspect::{self, Display},
         loaders::LoaderArgs,
+        selection,
     },
     ssh::SshArgs,
 };
@@ -17,7 +18,7 @@ use mcpm_lib::local::cache::mods::ModsCacheSelection;
 use std::{num::NonZeroUsize, path::PathBuf};
 
 pub(super) fn run(
-    selection: Selection,
+    selected: Selection,
     directory: PathBuf,
     loaders: LoaderArgs,
     cache: Option<ModsCacheSelection>,
@@ -25,9 +26,7 @@ pub(super) fn run(
     display: Display<'_>,
     ssh: SshArgs,
 ) -> Result<()> {
-    if selection.is_empty() {
-        return inspect::prompt_for_input();
-    }
+    selection::ensure_non_empty(&selected)?;
     inspect::run(
         Input {
             scope: ScopeInput::Directory {
@@ -35,7 +34,7 @@ pub(super) fn run(
                 loaders: loaders.ids(),
                 cache,
             },
-            selection: SelectionInput::from_selection(selection)?,
+            selection: SelectionInput::from_selection(selected)?,
             parallelism,
         },
         display,

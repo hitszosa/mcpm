@@ -16,15 +16,15 @@
 
 [客户端列表](client/list.md) · [完整性检查](client/check.md) · [启动客户端](client/launch.md)
 
-[初始化服务端](../server/basics.md#mcpm-init) · [服务端信息](../server/basics.md#mcpm-info) · [服务端 Mod 来源](../server/mods-source.md)
+[初始化服务端](../server/basics.md#mcpm-init) · [服务端信息](../server/basics.md#mcpm-info) · [服务端 Mod 管理](../server/mods.md) · [服务端 Mod 来源](../server/mods-source.md)
 
-[Mod 命令](mod/README.md)：[list](mod/list.md) · [info](mod/info.md) · [cache](mod/cache.md) · [deps](mod/deps.md) · [dep-graph](mod/dep-graph.md)
+[Mod 命令](../mods/README.md)：[list](../mods/list.md) · [info](../mods/info.md) · [cache](../mods/cache.md) · [deps](../mods/deps.md) · [dep-graph](../mods/dep-graph.md)
 
 [自定义界面](customize.md) · [调试调色板](debug/palette.md)
 
 [持久远程会话](remote.md)
 
-[Mod 缓存管理](cache.md) · [Mod 文件备份](mod/backup.md)
+[Mod 缓存管理](cache.md) · [Mod 文件备份](../mods/backup.md)
 
 [English](../../docs/legacy/README.md)
 
@@ -138,4 +138,4 @@ mcpmc launch 1.18.1 --no-logging-config --log-level debug
 Remote 进程同样在远端用户的主目录保存日志。
 启动命令日志对身份 token 和已知凭据参数脱敏，不记录环境变量的值。
 
-[服务器 Mod 检查、列表与缓存](server/mods.md)
+[服务端 Mod 管理](../server/mods.md)

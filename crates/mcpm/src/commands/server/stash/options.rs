@@ -3,10 +3,17 @@
 use std::num::NonZeroUsize;
 
 use clap::Args;
+use mcpm_rich::rich;
+
+use crate::help;
 
 #[derive(Debug, Args)]
 pub(super) struct WorkArgs {
-    /// Maximum concurrent files per stage; positive (defaults to Host backend/runtime.toml).
-    #[arg(long)]
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Maximum concurrent files per stage; positive integer (defaults to host `backend/runtime.toml`)"
+        ))
+    )]
     pub parallelism: Option<NonZeroUsize>,
 }

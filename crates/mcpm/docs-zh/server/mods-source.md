@@ -108,13 +108,45 @@ mcpm mods source download curseforge:238222@file:5846710 -O ./downloads -f
 
 ### 行为说明
 
-- `mods source download` 将文件保存到 `-o` 指定的路径或 `-O` 指定的目录（默认当前目录 `.`），不会写入服务端的 `mods/` 目录。
-- 如需直接下载并安装到服务端的 `mods/` 目录（始终强制匹配服务端声明的 Loader，并支持 `--name` 自定义文件名），请使用 `mcpm mods install`：
+- `mods source download` 将文件保存到 `-o` 指定的路径或 `-O` 指定的目录（默认当前目录 `.`），支持 `-n` / `--dry-run` 预演，不会写入服务端的 `mods/` 目录。
+- 如需直接下载并安装到服务端的 `mods/` 目录，请使用下方的 `mcpm mods install`。
+
+---
+
+## `mcpm mods install`
+
+直接将兼容的远程 Mod 下载并安装到已登记服务端的 `mods/` 目录，始终按服务端声明的 Loader 筛选。
+
+```text
+mcpm mods install [OPTIONS] [[SOURCE:]PROJECT[@VERSION|@file:FILE_ID]]...
+```
+
+### 选项
+
+除[独立 `mods source download`](../mods/source.md#mcpm-tools-mods-source-download) 的来源、版本选择器、`-f`/`--force`、`-n`/`--dry-run` 与 `-H`/`--headers` 选项外，提供以下服务端安装选项：
+
+| 选项 | 说明 |
+| --- | --- |
+| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认 `.`。 |
+| `-g`, `--game-version <VERSION>` | 覆盖服务端的默认 Minecraft 版本筛选。 |
+| `--all-versions` | 取消自动带入的服务端 Minecraft 版本筛选，仍强制匹配服务端声明的 Loader。 |
+| `--name <FILENAME>` | 指定保存到 `mods/` 内的自定义文件名（仅限单目标）。 |
+
+### 示例
 
 ```sh
 mcpm mods install sodium lithium -s ./my-server
-mcpm mods install sodium@mc1.21.1-0.6.0-fabric --name sodium.jar
+mcpm mods install sodium@mc1.21.1-0.6.0-fabric --name sodium.jar -n
+mcpm mods install curseforge:238222 -s ./my-server -f
+printf '%s\n' sodium lithium | mcpm mods install -s ./my-server -H --raw
 ```
+
+### 行为说明
+
+- **预演模式（`-n` / `--dry-run`）**：完整执行多来源解析、版本消歧与本地同名冲突检查（未传 `-f` 时同名文件仍报错），保持磁盘目录与文件不变。
+- **装后必选前置提示**：若解析或安装的发布文件在上游声明了 `Required` 前置项目，且该项目未在同批次请求中，则在 stderr 提示 `<source>:<project_id>` 及需要它的 Mod。
+- **装后重复 Mod ID 警告**：实际落盘完成后，若服务端 `mods/` 目录中存在另一不同文件名的启用态 `.jar` 声明了相同的顶层 `(loader, modid)`，则在 stderr 输出冲突文件名警告，提醒清理旧版本文件。
+- 上述提示与警告仅写入 stderr，保持命令退出码与 stdout 数据不变。`install` 不会隐式删除目录中已有的旧版本文件。
 
 ---
 

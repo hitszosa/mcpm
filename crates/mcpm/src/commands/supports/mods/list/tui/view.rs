@@ -213,7 +213,7 @@ fn draw_filter(frame: &mut Frame, area: Rect, browser: &mut Browser) {
     let inner = block.inner(area);
     let line = if browser.query.is_empty() && !focused {
         Line::from(Span::styled(
-            "All names, IDs, files and loaders",
+            "All names, IDs, versions, files, statuses and loaders",
             style(Role::Muted),
         ))
     } else {
@@ -271,7 +271,9 @@ fn draw_table(frame: &mut Frame, area: Rect, browser: &mut Browser, columns: &[C
             Column::Index => 12,
             Column::Name => 28,
             Column::Modid => 20,
+            Column::Version => 14,
             Column::Filename => 28,
+            Column::Status => 10,
             Column::Loaders => 16,
         })
         .collect::<Vec<_>>();
@@ -610,11 +612,5 @@ fn field_text<'a>(query: &filter::Filter, column: Column, row: &'a Row) -> Match
 }
 
 pub(super) fn label(column: Column) -> &'static str {
-    match column {
-        Column::Index => "Index",
-        Column::Name => "Name",
-        Column::Modid => "Mod ID",
-        Column::Filename => "File",
-        Column::Loaders => "Loaders",
-    }
+    column.label()
 }

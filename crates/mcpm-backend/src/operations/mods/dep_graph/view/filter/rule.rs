@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use super::super::super::MatchState;
+use super::super::super::{MatchState, problems::is_problem_edge};
 use mcpm_lib::local::mcmod::dependency::{DependencyKind, DependencyMatch};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -29,22 +29,30 @@ impl Rule {
     }
 
     pub fn problem() -> Vec<Self> {
-        use DependencyKind::{Breaks, Conflicts, Required};
-        use MatchState::{Matched, Unknown, Unmatched};
-        vec![
-            Self {
-                kind: Required,
-                states: vec![Unmatched, Unknown],
-            },
-            Self {
-                kind: Breaks,
-                states: vec![Matched, Unknown],
-            },
-            Self {
-                kind: Conflicts,
-                states: vec![Matched, Unknown],
-            },
-        ]
+        const KINDS: [DependencyKind; 6] = [
+            DependencyKind::Required,
+            DependencyKind::Optional,
+            DependencyKind::Recommended,
+            DependencyKind::Suggested,
+            DependencyKind::Breaks,
+            DependencyKind::Conflicts,
+        ];
+        const STATES: [DependencyMatch; 3] = [
+            DependencyMatch::Matched,
+            DependencyMatch::Unmatched,
+            DependencyMatch::Unknown,
+        ];
+        KINDS
+            .into_iter()
+            .filter_map(|kind| {
+                let states: Vec<MatchState> = STATES
+                    .into_iter()
+                    .filter(|&state| is_problem_edge(kind, state))
+                    .map(MatchState::from)
+                    .collect();
+                (!states.is_empty()).then_some(Self { kind, states })
+            })
+            .collect()
     }
 }
 

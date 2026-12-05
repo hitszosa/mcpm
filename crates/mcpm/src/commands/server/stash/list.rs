@@ -3,10 +3,12 @@
 use std::io::Write;
 
 use anyhow::{Result, ensure};
+use clap::builder::StyledStr;
 use mcpm_backend::operations::server::stash::{List, ListInput};
+use mcpm_rich::rich;
 
 use super::{Context, columns, query};
-use crate::display::stash;
+use crate::{display::stash, help::Help};
 
 pub(super) async fn run(list: ListArgs, context: &Context, mut out: &mut impl Write) -> Result<()> {
     let columns = list.columns.selected(list.details)?;
@@ -50,10 +52,28 @@ pub(super) async fn run(list: ListArgs, context: &Context, mut out: &mut impl Wr
     Ok(())
 }
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Lists saved snapshots newest first without hashing `mods/` or inspecting backup manifests; `HEAD` marks the baseline only.
+            - Default columns: `name`, `time`, `head`. Available columns: `name`, `id`, `time`, `head`, `backup`.
+            - `--details` selects all lightweight columns unless columns are explicitly specified.
+            - Console prompts `Y/n` before displaying more than `80` entries by default (configurable in `frontend/cli.toml`).
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+    );
+    help.finish()
+}
+
 #[derive(Debug, clap::Args)]
-#[command(
-    after_help = "Modes: Console and Raw. Does not hash mods or inspect backup data. --details selects all lightweight fields unless columns are explicit. List columns: name,id,time,head,backup. Console asks Y/n before displaying more than 80 entries."
-)]
+#[command(after_help = after_help())]
 pub(super) struct ListArgs {
     #[command(flatten)]
     columns: columns::ListColumns,

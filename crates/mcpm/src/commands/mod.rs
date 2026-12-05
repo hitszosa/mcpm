@@ -70,7 +70,7 @@ pub(crate) fn run(
         Command::Customize(args) => customize::run(args),
         Command::CrashReport(args) => crash_report::run(args, ssh),
         Command::Debug(args) => debug::run(args, ssh, program),
-        Command::Mods(args) => mods::run(args, ssh),
+        Command::Mods(args) => return mods::run(args, ssh),
         Command::Client(args) => client::run(args),
         Command::Cache(args) => cache::run(args, ssh),
         Command::Server(args) => return server::run(args, ssh, program),

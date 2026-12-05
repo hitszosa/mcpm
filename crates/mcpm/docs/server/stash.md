@@ -370,4 +370,4 @@ mcpm stash verify --ids UUID1,UUID2 --parallelism 4
 - Committed files and HEAD changes are not rolled back when a connection drops.
 - Corrupt snapshot records, HEAD, or manifests are reported as errors; after a partial deletion, follow the error to inspect the current state.
 
-See [Mod file backups](../legacy/mod/backup.md) for backup format and integrity details.
+See [Mod file backups](../mods/backup.md) for backup format and integrity details.

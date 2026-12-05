@@ -8,15 +8,27 @@ use mcpm_lib::local::mcmod::{
 use super::style::OutputStyle;
 pub(crate) use super::style::text;
 
-pub(crate) fn format_kind(kind: DependencyKind, style: &OutputStyle) -> String {
-    let label = match kind {
+pub(crate) fn kind_name(kind: DependencyKind) -> &'static str {
+    match kind {
         DependencyKind::Required => "required",
         DependencyKind::Optional => "optional",
         DependencyKind::Recommended => "recommended",
         DependencyKind::Suggested => "suggested",
         DependencyKind::Breaks => "breaks",
         DependencyKind::Conflicts => "conflicts",
-    };
+    }
+}
+
+pub(crate) fn side_name(side: DependencySide) -> &'static str {
+    match side {
+        DependencySide::Client => "client",
+        DependencySide::Server => "server",
+        DependencySide::Both => "both",
+    }
+}
+
+pub(crate) fn format_kind(kind: DependencyKind, style: &OutputStyle) -> String {
+    let label = kind_name(kind);
     match kind {
         DependencyKind::Required => style.important(label),
         DependencyKind::Recommended => style.secondary(label),
@@ -40,14 +52,7 @@ pub(crate) fn format_details(dependency: &Dependency, style: &OutputStyle) -> St
     let mut value = style.important(format_version(&dependency.version_requirement));
     let mut rules = Vec::new();
     if let Some(side) = dependency.side {
-        rules.push(format!(
-            "side={}",
-            match side {
-                DependencySide::Client => "client",
-                DependencySide::Server => "server",
-                DependencySide::Both => "both",
-            }
-        ));
+        rules.push(format!("side={}", side_name(side)));
     }
     if let Some(ordering) = dependency.ordering {
         rules.push(format!(

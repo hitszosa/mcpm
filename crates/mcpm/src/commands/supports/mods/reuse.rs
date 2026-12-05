@@ -8,14 +8,18 @@ use mcpm_lib::local::cache::mods::ModsCacheSelection;
 #[derive(Debug, Args)]
 pub(in crate::commands) struct CacheArgs {
     /// Disable the default read-only cache and identify files directly.
-    #[arg(long, conflicts_with = "cache_dir", help_heading = "Loading options")]
+    #[arg(long, conflicts_with = "cache_dir")]
     no_cache: bool,
     /// Use this initialized cache instead of ~/.mcpm/cache/mods on the file host.
-    #[arg(long, value_name = "PATH", help_heading = "Loading options")]
+    #[arg(long, value_name = "PATH")]
     cache_dir: Option<PathBuf>,
 }
 
 impl CacheArgs {
+    pub fn is_explicit(&self) -> bool {
+        self.no_cache || self.cache_dir.is_some()
+    }
+
     pub fn selection(self) -> Option<ModsCacheSelection> {
         if self.no_cache {
             None
@@ -32,7 +36,7 @@ impl CacheArgs {
 #[derive(Debug, Args, Default)]
 pub(in crate::commands) struct QueryArgs {
     /// Identify files directly without querying the configured Mod cache.
-    #[arg(long, help_heading = "Loading options")]
+    #[arg(long)]
     pub no_cache: bool,
 }
 

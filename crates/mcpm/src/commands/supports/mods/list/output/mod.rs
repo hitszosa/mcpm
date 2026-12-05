@@ -16,8 +16,9 @@ pub(super) fn write_list(
     columns: &[Column],
     color: bool,
     width: Option<usize>,
+    headers: bool,
 ) -> io::Result<()> {
-    layout::write(output, rows, columns, color, width)
+    layout::write(output, rows, columns, color, width, headers)
 }
 
 fn paint(value: &Paint) -> Style {

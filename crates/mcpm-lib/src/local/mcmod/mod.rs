@@ -17,6 +17,7 @@ pub use opened::*;
 
 pub mod backup;
 pub mod dependency;
+pub mod file_ops;
 mod version_constraint;
 mod version_operator;
 
@@ -86,6 +87,12 @@ impl ModEntry {
     pub fn status(&self) -> ModStatus {
         self.name.status()
     }
+
+    /// Returns the filename with its suffix switched to `.jar` (`enabled = true`)
+    /// or `.jar.disabled` (`enabled = false`).
+    pub fn toggled_filename(&self, enabled: bool) -> ModEntryName {
+        self.name.toggled_filename(enabled)
+    }
 }
 
 /// A path parsing error encountered while constructing a [`ModEntry`].
@@ -110,7 +117,7 @@ pub enum ModEntryError {
 /// Mod filenames are expected to end in `.jar` for enabled mods or
 /// `.jar.disabled` for disabled mods. Construction validates the suffix and
 /// stores the complete filename.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModEntryName {
     filename: String,
 }
@@ -130,6 +137,11 @@ impl ModEntryName {
         }
 
         Ok(Self { filename })
+    }
+
+    /// Returns the complete filename, including its `.jar` or `.jar.disabled` suffix.
+    pub fn filename(&self) -> &str {
+        &self.filename
     }
 
     /// Returns the mod name with the `.jar` or `.jar.disabled` suffix removed.
@@ -162,6 +174,16 @@ impl ModEntryName {
         } else {
             unreachable!("mod entry filename must end with .jar or .jar.disabled")
         }
+    }
+
+    /// Returns a [`ModEntryName`] representing the same base name in the requested state.
+    pub fn toggled_filename(&self, enabled: bool) -> Self {
+        let filename = if enabled {
+            format!("{}.jar", self.name())
+        } else {
+            format!("{}.jar.disabled", self.name())
+        };
+        Self { filename }
     }
 }
 

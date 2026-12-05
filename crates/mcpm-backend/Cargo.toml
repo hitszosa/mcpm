@@ -22,6 +22,7 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 [dev-dependencies]
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+zip = { workspace = true, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

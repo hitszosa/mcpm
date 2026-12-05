@@ -8,7 +8,7 @@
 - `meta` and `ident` are metadata names, containing Loader declarations and source matches respectively.
 - `import` stores content only. It never calculates, refreshes or reads these metadata snapshots.
 - `mods info/list` and `mods source identify` query existing caches without writing. Use
-  [`mods cache`](mod/cache.md) or [`server mods cache`](server/mods.md) for selected-file caching.
+  [`mods cache`](../mods/cache.md) or [`server mods cache`](../server/mods.md#mcpm-mods-cache) for selected-file caching.
 - Management commands run locally and support Console and Raw. `--raw` or non-TTY stdout selects Raw.
 - Raw list, info and simple operation receipts use TSV. Refresh succeeds silently with exit code 0.
 

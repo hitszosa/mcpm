@@ -8,7 +8,7 @@
 - `meta`、`ident` 是两个 metadata 名字，分别保存 Loader 声明和来源匹配。
 - `import` 只存内容，不计算、刷新或读取这两个 metadata。
 - `mods info/list` 和 `mods source identify` 默认只读查询缓存；显式写入也可使用
-  [`mods cache`](mod/cache.md) 或 [`server mods cache`](server/mods.md#缓存)。
+  [`mods cache`](../mods/cache.md) 或 [`server mods cache`](../server/mods.md#mcpm-mods-cache)。
 - 缓存管理在本地执行。所有命令支持 Console、Raw；`--raw` 或非 TTY stdout 使用 Raw。
 - Raw 的 `list`、`info` 和简单操作结果采用 TSV；refresh 成功时无输出，退出码为 0。
 

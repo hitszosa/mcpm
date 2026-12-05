@@ -58,7 +58,7 @@
 - Console 为每个候选用其 `MinecraftServerMetadata` 生成手动初始化命令，沿用原始命令根、目标路径、显式 SSH 参数及写入选项。脚本名和标签使用 Normal，行号使用 Primary，主类、入口、参数和手动命令使用 Code。
 - 手动 `init` 直接构造 `LaunchConfig`，不走脚本识别或参数归类；`--conf` 沿用启动覆盖的语法和类型校验，用字段全路径或唯一快捷名解析。Host 在发布锁内把操作应用到默认配置，并在同一模板中写入最终值。
 - `config/publication.rs` 持有配置锁和恢复日志，统一协调登记及两份 TOML；`--force` 与 `--foverride-conf` 是独立覆盖意图。backend operation 在文件提交后发布 workspace 类型标记。
-- 后端 `launch/plan.rs` 是唯一启动计划生成与原生值 codec；backend `EncodedPlan` 在客户端保持不透明，只在原 Host 解码，避免跨平台客户端解释路径和环境。准备仍复用原配置和 authlib 入口，通过独立的 `server.launch.prepare` 发送有界合并的进度，再调用 `server.shim.launch`，不是把整个 launch 包成一次 operation。
+- 后端 `launch/plan.rs` 是唯一启动计划生成与原生值 codec；`LaunchPlan` 仅停留在所属 Host 及其同机 `mcpmd shim` 进程内，通过内部 `PreparedLaunch` 直接随 `Bootstrap` 帧传递，不经客户端传输也不做二次编码。`server.shim.launch` 单次流式执行配置/authlib 准备（发送有界合并进度并支持 `checkpoint` 取消）、RCON 校验、发送 `Starting` 进入拉起窗口并启动独立 shim。
 - `launch/process.rs` 的 `JavaProcess` 持有管道、临时参数文件和进程组/Windows Job，Drop 回收未退出子进程。没有旧的 foreground execute、终端转交、OS stop 信号或自动十秒强杀路径。
 - backend `operations/server/shim` 独占七个 shim operations：launch、inspect、status、command、commands、logs、kill；`server/shim` 拥有私有 IPC、实例锁/发现记录、按 Listener/command_id 去重、日志、状态和命令结果 Channel。所有同用户 Listener 均可提交，移除 acquire/release 和独占控制 token。mcpmd shim 是薄独立入口；Local 与 link/serve 路由共用 Host handlers，不修改 mcpm-exec。Java 退出后落下有界 receipt，读取最终状态不需要空 shim。
 - `server/properties.rs` 是 properties 的唯一 codec：只解码被消费字段，忽略无关值与注释的坏转义；RCON 禁用时不解释其余设置。`launch/rcon.rs` 使用 Rust `rcon` crate 负责认证、协议和完整响应；项目只处理配置、监听归属、超时及标准 codec 的分帧资源上限。连接/认证失败 fallback stdin，已发送命令失败不重放。kill 不等待命令锁。

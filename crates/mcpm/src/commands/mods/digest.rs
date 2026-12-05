@@ -3,18 +3,51 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
-use clap::Args;
+use clap::{Args, builder::StyledStr};
 use mcpm_backend::operations::mods::digest::DigestTarget;
+use mcpm_rich::rich;
 
 use crate::{
     commands::{execution::Runtime, stdin, supports::mods::digest},
+    help::Help,
     ssh::SshArgs,
 };
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Input",
+        &rich!(
+            "
+            - Supply file paths as arguments, one per nonblank stdin line, or both (at least one file is required).
+            - Paths are literal: spaces are preserved and stdin quotes are not interpreted. Duplicate paths share digest work while keeping their original output positions.
+            "
+        ),
+    )
+    .section(
+        "Behavior",
+        &rich!(
+            "
+            - Computes file size and `SHA-1` locally or on the host selected by `--ssh`, without uploading, parsing mod metadata, opening a cache, or querying remote sources.
+            - `--murmur2` also computes the CurseForge-compatible fingerprint; `-p`/`--parallelism` limits concurrent unique files (default: `10`).
+            - Prints results in input order and continues after individual failures; any failure exits non-zero with diagnostics on stderr.
+            "
+        ),
+    )
+    .section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary) (terminal default): prints file size and requested digests per file.
+            - [Raw](primary) (`--raw` or redirected stdout): 4-column TSV (`file`, `size`, `sha1`, `murmur2`); unrequested or unavailable fields are blank. `-H`/`--headers` prints column names.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, Args)]
-#[command(
-    after_help = "Modes: Console (default in a terminal), Raw (--raw or redirected stdout). Supply files as arguments, one per nonblank stdin line, or both; at least one file is required. Paths are literal: spaces are preserved and stdin quotes are not interpreted.\n\nFiles are read on the execution host selected by --ssh, or locally without --ssh. No upload, Mod parsing, cache access or source query is performed. Size and SHA-1 are always computed; --murmur2 adds the CurseForge-compatible fingerprint. Duplicate paths share digest work but retain their original output positions. Results are printed in input order, continuing after individual failures; any failure causes a nonzero exit. Raw TSV columns are file, size, sha1, murmur2; unrequested or unavailable values are blank."
-)]
+#[command(after_help = after_help())]
 pub(super) struct DigestArgs {
     /// Files; redirected stdin appends one literal file path per nonblank line.
     #[arg(value_name = "FILE", num_args = 0..)]

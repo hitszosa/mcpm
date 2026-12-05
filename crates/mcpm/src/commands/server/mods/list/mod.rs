@@ -11,17 +11,48 @@ use crate::{
         reuse::QueryArgs,
         selection::SelectionArgs,
     },
-    help,
+    help::{self, Help},
     ssh::SshArgs,
 };
+use mcpm_rich::rich;
+
+fn after_help() -> clap::builder::StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Selection & Remote",
+        &rich!(
+            "
+            - With no inputs, lists every mod in the server's `mods/` directory. Positional inputs and redirected stdin lines match filename, exact modid, then exact display name (`mods/` prefixes are accepted).
+            - Default columns are `index`, `name`, `modid`, `version`, `filename`, and `loaders`; add `status` or select subsets with `-C`, `--columns`, or `--column`.
+            - With `--ssh` or a registered Remote workspace, server lookup, selections, cache reads, and source requests run on the target host while the TUI stays local.
+            "
+        ),
+    )
+    .section("TUI Controls", &list::tui_controls_help())
+    .section("Modes", &list::modes_help());
+    help.finish()
+}
 
 #[derive(Args, Debug)]
 #[command(
-    defer(|command| help::grouped(command, &[
-        "Global options", "Mode options", "Loading options", "Input options", "Filter", "Style options",
-        "Console-only options",
-    ])),
-    after_help = "Remote supported through --ssh. Server paths, selections and source provider requests belong to the SSH host; presentation stays local.\n\nAdditional inputs are read from redirected stdin, one per line, using filename, modid, then name matching. Paths are relative to the server's mods directory; mods/ prefixes are also accepted. With no inputs, list all mods.\n\nModes:\n  TUI (default in a terminal): browse, search and inspect mods; identify outer JARs on configured sources (default from sources.toml; override with --source/--sources; default parallelism: 10).\n  Console (--no-ui): print a formatted list (ignores --source/--sources).\n  Raw (--raw or redirected stdout): tab-separated output (ignores --source/--sources)."
+    defer(|command| {
+        let command = command.mut_args(|arg| {
+            if matches!(arg.get_id().as_str(), "file" | "modid" | "name" | "all") {
+                arg.help_heading("Input options")
+            } else {
+                arg
+            }
+        });
+        help::grouped(command, &[
+            "Global options",
+            "Mode options",
+            "Loading options",
+            "Input options",
+            "Filter",
+            "Style options",
+        ])
+    }),
+    after_help = after_help()
 )]
 pub(super) struct ListArgs {
     /// Registered server directory; defaults to the current directory.
@@ -33,13 +64,13 @@ pub(super) struct ListArgs {
         help_heading = "Input options"
     )]
     path: PathBuf,
-    #[command(flatten, next_help_heading = "Input options")]
+    #[command(flatten)]
     selection: SelectionArgs,
     #[command(flatten)]
     display: ListDisplayArgs,
     #[command(flatten)]
     loading: ListLoadingArgs,
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Loading options")]
     cache: QueryArgs,
 }
 

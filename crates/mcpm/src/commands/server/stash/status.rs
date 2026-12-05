@@ -3,10 +3,15 @@
 use std::io::Write;
 
 use anyhow::{Context as _, Result};
+use clap::builder::StyledStr;
 use mcpm_backend::operations::server::stash::{Status, StatusEvent, StatusInput};
+use mcpm_rich::rich;
 
 use super::{Context, options::WorkArgs};
-use crate::display::stash::{self, FileProgress};
+use crate::{
+    display::stash::{self, FileProgress},
+    help::Help,
+};
 
 pub(super) async fn run(
     args: StatusArgs,
@@ -34,10 +39,31 @@ pub(super) async fn run(
     Ok(())
 }
 
+fn after_help() -> StyledStr {
+    let mut help = Help::new();
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Compares all regular files in `mods/` against `HEAD` without verifying saved backup data.
+            - `clean`, `modified` (added, removed, and changed paths), and `untracked` (no `HEAD` yet) all exit `0`.
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary): human-readable workspace state and changed paths.
+            - [Raw](primary) (`--raw` or redirected stdout): repeats workspace state and baseline fields per changed file; `clean` and `untracked` each emit one row.
+            "
+        ),
+    );
+    help.finish()
+}
+
 #[derive(Debug, clap::Args)]
-#[command(
-    after_help = "Modes: Console and Raw. Compares all regular files, without verifying backup data. Modified results include added, removed and changed paths. Raw repeats the workspace state and baseline fields per changed file; clean and untracked each emit one row."
-)]
+#[command(after_help = after_help())]
 pub(super) struct StatusArgs {
     #[command(flatten)]
     work: WorkArgs,

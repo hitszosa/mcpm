@@ -5,46 +5,49 @@ use std::{path::PathBuf, time::Duration};
 use anyhow::{Result, bail};
 use clap::{Args, ValueEnum, builder::StyledStr};
 use mcpm_backend::operations::server::shim::{FullStatusOutput, State};
+use mcpm_rich::rich;
 
-use super::{
-    after_help::{Help, bold},
-    shim_support::{self, WaitOutcome, WaitTarget},
-};
+use super::shim_support::{self, WaitOutcome, WaitTarget};
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
     display::server::{control as display, format_exit},
+    help::{self, Help},
     ssh::SshArgs,
 };
 
 fn after_help() -> StyledStr {
     let mut help = Help::new();
-    help.heading("Modes");
-    help.line(&format!(
-        "  {}: prints a concise status line once the target state is reached.",
-        bold("Console")
-    ));
-    help.line(&format!(
-        "  {}: tab-separated `reached\\t<target>\\t<run_id>\\t<detail>` with {} or redirected stdout.",
-        bold("Raw"),
-        bold("--raw")
-    ));
-    help.blank();
-    help.heading("Behavior");
-    help.line("  Read-only; waits for state transitions without client-side polling.");
-    help.line(&format!(
-        "  Waiting for {} or {} fails immediately if Java exits before reaching it.",
-        bold("done"),
-        bold("rcon")
-    ));
-    help.line(&format!(
-        "  Waiting for {} fails immediately when RCON is unavailable for the running server.",
-        bold("rcon")
-    ));
-    help.line(&format!(
-        "  Waiting for {} succeeds immediately if no managed run is active.",
-        bold("exited")
-    ));
-    help.line("  Ctrl+C cancels waiting with exit code 130 without affecting the server.");
+    help.section(
+        "Behavior",
+        &rich!(
+            "
+            - Read-only: waits for server state transitions without changing the server.
+            - Waiting for [done](primary) or [rcon](primary) fails immediately if there is no managed run or if Java exits before reaching the target state.
+            - Waiting for [rcon](primary) fails immediately when RCON is unavailable for the running server.
+            - Waiting for [exited](primary) succeeds immediately if Java has already exited or no managed run is active.
+            - `Ctrl+C` cancels waiting with exit code `130` without affecting the server.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            `mcpm wait -u done --timeout 2m`
+
+            `mcpm wait -u exited -s ./server`
+            "
+        ),
+    );
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Console](primary): concise status line once the target state is reached.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `reached\\t<target>\\t<run_id>\\t<detail>`.
+            "
+        ),
+    );
     help.finish()
 }
 
@@ -57,8 +60,15 @@ pub(super) struct WaitArgs {
     /// Target server state to wait for.
     #[arg(short = 'u', long, value_enum, value_name = "STATE")]
     until: WaitCondition,
-    /// Maximum wait duration before failing (e.g. 60s, 2m, 1m30s).
-    #[arg(short = 't', long, value_name = "DURATION", value_parser = shim_support::parse_duration)]
+    #[arg(
+        short = 't',
+        long,
+        value_name = "DURATION",
+        value_parser = shim_support::parse_duration,
+        help = help::inline(&rich!(
+            "Maximum wait duration before failing (e.g. `60s`, `2m`, `1m30s`, `500ms`)"
+        ))
+    )]
     timeout: Option<Duration>,
 }
 
