@@ -399,3 +399,94 @@ fn skipped_mutations_preserve_unaffected_saved_state() {
         );
     }
 }
+
+#[test]
+fn versioned_java_executables_match_while_non_java_tools_and_child_scripts_do_not() {
+    use mcpm_lib::local::{loader::LoaderKind, mc::server::identify::identify};
+
+    for (extension, executable, script) in [
+        (
+            "sh",
+            "/opt/java21",
+            "/opt/java21 @server.args \"$@\"\nfor i in 1 2; do\necho $i\ndone\n",
+        ),
+        ("sh", "java-21", "java-21 @server.args\n"),
+        ("sh", "java_21", "java_21 @server.args\n"),
+        ("sh", "jdk17", "jdk17 @server.args\n"),
+        (
+            "sh",
+            "/opt/jdk-21.0.2+13",
+            "/opt/jdk-21.0.2+13 @server.args\n",
+        ),
+        ("sh", "jre8", "jre8 @server.args\n"),
+        ("sh", "openjdk21", "openjdk21 @server.args\n"),
+        ("sh", "openjdk-17", "openjdk-17 @server.args\n"),
+        ("sh", "openjre_21", "openjre_21 @server.args\n"),
+        ("sh", "java1.8.0_392", "java1.8.0_392 @server.args\n"),
+        ("sh", "java8u402-b08", "java8u402-b08 @server.args\n"),
+        (
+            "bat",
+            r"C:\Java\javaw.exe",
+            "\"C:\\Java\\javaw.exe\" @server.args %*\r\n",
+        ),
+    ] {
+        let candidates = script_candidates(script, extension)
+            .unwrap_or_else(|error| panic!("{executable}: {error:#}"));
+        assert_eq!(candidates.len(), 1, "{executable}");
+        assert_eq!(candidates[0].launch.executable, executable, "{executable}");
+    }
+
+    let ignored_lines = [
+        "javac",
+        "javac21",
+        "javadoc",
+        "javap",
+        "javah",
+        "javaws",
+        "java_home",
+        "java-config",
+        "openjdk-install",
+        "zulu21",
+        "temurin-21",
+        "java21.",
+        "java--21",
+        "java-",
+    ]
+    .into_iter()
+    .map(|tool| format!("{tool} @server.args"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let candidates = script_candidates(
+        &format!("{ignored_lines}\n/opt/java21 @server.args\n"),
+        "sh",
+    )
+    .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].launch.executable, "/opt/java21");
+
+    let root = TempDir::new().unwrap();
+    fs::write(
+        root.path().join("server.args"),
+        "cpw.mods.bootstraplauncher.BootstrapLauncher --launchTarget neoforgeserver \
+         --fml.neoForgeVersion 21.1.233 --fml.mcVersion 1.21.1",
+    )
+    .unwrap();
+    fs::write(root.path().join("run.sh"), "./java21.sh\n").unwrap();
+    fs::write(
+        root.path().join("java21.sh"),
+        "/opt/java21 @server.args --from-child\n",
+    )
+    .unwrap();
+    let candidates = identify(root.path(), "run.sh", LoaderKind::ALL).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].launch.executable, "/opt/java21");
+    assert_eq!(
+        candidates[0]
+            .launch
+            .command
+            .application
+            .last()
+            .map(String::as_str),
+        Some("--from-child")
+    );
+}

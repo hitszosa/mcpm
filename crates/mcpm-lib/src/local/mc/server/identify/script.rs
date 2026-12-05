@@ -237,17 +237,50 @@ fn blocked_by_state(
     .ok()?;
     words
         .first()
-        .is_some_and(|word| is_java(word, syntax))
+        .is_some_and(|word| is_java(word))
         .then(|| origin.clone())
 }
 
-fn is_java(command: &str, syntax: Syntax) -> bool {
-    let binary = command.rsplit(['/', '\\']).next().unwrap();
-    if syntax == Syntax::Batch {
-        binary.eq_ignore_ascii_case("java") || binary.eq_ignore_ascii_case("java.exe")
-    } else {
-        matches!(binary, "java" | "java.exe")
+/// Match core Java runtime executable basenames with an optional version suffix and `.exe`.
+fn is_java(command: &str) -> bool {
+    const PREFIXES: [&str; 6] = ["openjdk", "openjre", "javaw", "java", "jdk", "jre"];
+
+    let binary = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let lower = binary.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let Some(rest) = PREFIXES.iter().find_map(|prefix| stem.strip_prefix(prefix)) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
     }
+    if let Some(after_sep) = rest.strip_prefix('-').or_else(|| rest.strip_prefix('_')) {
+        return is_version_suffix(after_sep);
+    }
+    is_version_suffix(rest)
+}
+
+fn is_version_suffix(suffix: &str) -> bool {
+    let is_digits =
+        |segment: &str| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit());
+
+    if !suffix.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut segments = suffix.split(['.', '_', '-', '+']);
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    let first_ok = is_digits(first)
+        || first
+            .split_once('u')
+            .is_some_and(|(major, update)| is_digits(major) && is_digits(update));
+    if !first_ok {
+        return false;
+    }
+    segments.all(|segment| {
+        is_digits(segment) || segment.strip_prefix(['u', 'b']).is_some_and(is_digits)
+    })
 }
 
 fn statement(
@@ -360,7 +393,6 @@ fn statement(
         return Ok(false);
     }
     let raw_head = line.split_whitespace().next().unwrap_or("");
-    let binary = raw_head.rsplit(['/', '\\']).next().unwrap_or(raw_head);
     let extension = Path::new(raw_head)
         .extension()
         .and_then(|value| value.to_str())
@@ -368,7 +400,7 @@ fn statement(
     if raw_head
         .chars()
         .all(|ch| ch.is_ascii_alphanumeric() || "_./\\-".contains(ch))
-        && !matches!(binary.to_ascii_lowercase().as_str(), "java" | "java.exe")
+        && !is_java(raw_head)
         && !matches!(
             head,
             "exec"
@@ -469,7 +501,7 @@ fn statement(
     if matches!(command.as_str(), "exit" | "return") {
         return Ok(true);
     }
-    if is_java(&command, syntax) {
+    if is_java(&command) {
         ensure!(state.cwd_lost_at.is_none(), UnknownWorkingDirectory);
         evidence.launches.push(java::parse(
             state.cwd.clone(),
