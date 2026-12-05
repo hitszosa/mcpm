@@ -17,6 +17,7 @@ pub struct CommandDescription {
     pub directory: PathBuf,
     pub arguments: Vec<String>,
     pub windows: bool,
+    pub warnings: Vec<config::JvmOverrideWarning>,
 }
 
 /// Missing configuration has no startup command; existing invalid configuration remains an error.
@@ -40,12 +41,14 @@ pub fn describe_with_java(root: &Path, default_java: &str) -> Result<Option<Comm
         .unwrap_or_else(|| default_java.to_owned());
     let directory = root.join(launch.process.working_directory.as_deref().unwrap_or("."));
     let windows = launch.platform.unwrap_or_else(Platform::current) == Platform::Windows;
+    let warnings = config::detect_jvm_overrides(&launch, &conf);
     let command = compose_command(&root, launch, conf)?;
     Ok(Some(CommandDescription {
         executable,
         directory,
         windows,
         arguments: command.arguments(),
+        warnings,
     }))
 }
 

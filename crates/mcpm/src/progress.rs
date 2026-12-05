@@ -112,6 +112,11 @@ impl Progress {
         self.bar.inc(1);
     }
 
+    /// Prints a line above active progress bars without disrupting redraws.
+    pub(crate) fn println(&self, line: &str) {
+        let _ = self.display.println(line);
+    }
+
     pub(crate) fn suspend<T>(&self, output: impl FnOnce() -> T) -> T {
         self.display.suspend(output)
     }

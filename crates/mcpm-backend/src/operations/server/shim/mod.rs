@@ -133,6 +133,9 @@ impl Operation for Launch {
                     "rcon mode requires enabled RCON and credentials in Minecraft properties"
                 );
             }
+            for warning in prepared.warnings {
+                sender.send(LaunchEvent::Warning(warning)).await?;
+            }
             sender.send(LaunchEvent::Starting).await?;
             let launched = shim::spawn_prepared(
                 PreparedLaunch {

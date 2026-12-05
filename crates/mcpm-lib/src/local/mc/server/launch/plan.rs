@@ -93,6 +93,7 @@ pub struct PreparedLaunch {
     pub plan: LaunchPlan,
     pub restart: RestartPolicy,
     pub argument_port: ArgumentPort,
+    pub warnings: Vec<config::JvmOverrideWarning>,
 }
 
 /// Observes preparation through a caller-owned callback without changing plan ownership.
@@ -169,6 +170,7 @@ pub async fn prepare_launch_with_defaults(
         java_defaults.effective_executable(conf.java.executable.as_deref()),
         &environment,
     )?;
+    let warnings = config::detect_jvm_overrides(&launch, &conf);
     let jvm = super::description::base_jvm(&mut launch, &conf)?;
     let managed = conf
         .authlib_injector
@@ -248,6 +250,7 @@ pub async fn prepare_launch_with_defaults(
         },
         restart,
         argument_port,
+        warnings,
     })
 }
 

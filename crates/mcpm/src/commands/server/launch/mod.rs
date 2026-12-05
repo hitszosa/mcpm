@@ -413,6 +413,9 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                     Some(Ok(shim::LaunchEvent::Progress { message, bytes })) => {
                         progress.host_event(&message, bytes);
                     }
+                    Some(Ok(shim::LaunchEvent::Warning(warning))) => {
+                        progress.warning(&warning);
+                    }
                     Some(Ok(shim::LaunchEvent::Starting)) => {
                         starting = true;
                         progress.starting();
@@ -448,7 +451,15 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             .attachment
             .input_height
             .unwrap_or(crate::config::get().server.attach.input_height);
-        super::attach::flow(executor, launched.reference, Some(launched.initial_cursor), None, args.attachment.no_ui, input_height).await
+        super::attach::flow(
+            executor,
+            launched.reference,
+            Some(launched.initial_cursor),
+            None,
+            args.attachment.no_ui,
+            input_height,
+        )
+        .await
     })
 }
 

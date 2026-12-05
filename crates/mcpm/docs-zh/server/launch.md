@@ -160,6 +160,8 @@ nogui = true
 - 入口支持 `class`、`jar` 和 `module`。
 - `server.port` 和 `server.world` 只生成启动参数，不修改 `server.properties`；服务端决定是否接受这些参数。
 - 内存和 GC 设置中的显式 `auto` 会返回错误；省略这些字段时由 JVM 决定。
+- JVM 参数按固定顺序传给 Java：`launch.toml` 的 `jvm.extraArguments`、`conf.toml` 的结构化 `[jvm]` 字段、`conf.toml` 的 `jvm.extraArguments`（含 `-E`），以及 `[authlib-injector]`。
+- 当 `launch.toml` 或 `conf.toml` 的 `jvm.extraArguments` 与已生效的 `conf.toml` 结构化字段指向同一 JVM 设置时，`launch` 会在 stderr 输出不阻塞启动的警告，并仍按原顺序把全部参数交给 Java。
 
 ### 启动进度
 

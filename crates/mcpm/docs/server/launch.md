@@ -160,6 +160,8 @@ After changing the start script, run `mcpm init --force` to regenerate the launc
 - Entry points support `class`, `jar`, and `module`.
 - `server.port` and `server.world` only produce launch arguments. They do not modify `server.properties`; the server decides whether to accept them.
 - An explicit `auto` value for memory or GC returns an error. Omitting these fields lets the JVM decide.
+- JVM arguments are passed in order: `launch.toml` `jvm.extraArguments`, structured `conf.toml` `[jvm]` fields, `conf.toml` `jvm.extraArguments` (including `-E`), and `[authlib-injector]`.
+- If an option in `launch.toml` or `conf.toml` `jvm.extraArguments` targets the same setting as an active structured `conf.toml` field, `launch` prints a non-blocking warning to stderr and still passes all arguments in order to Java.
 
 ### Startup progress
 
