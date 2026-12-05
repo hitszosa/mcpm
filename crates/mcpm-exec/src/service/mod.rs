@@ -85,11 +85,11 @@ impl Executor {
         }
     }
 
-    /// Subscribes to remote diagnostics without opening another client connection.
+    /// Subscribes to remote diagnostics and broadcasts without opening another client connection.
     pub async fn subscribe_logs(
         &self,
         level: String,
-    ) -> Result<Option<operation::StreamingOutput<control::LogRecord>>> {
+    ) -> Result<Option<operation::StreamingOutput<control::LogEvent>>> {
         match &self.inner {
             Inner::Local => Ok(None),
             Inner::Remote(session) => Ok(Some(

@@ -40,6 +40,28 @@ pub struct LogRecord {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BroadcastLevel {
+    Notice,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroadcastRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    pub level: BroadcastLevel,
+    pub message: mcpm_rich::Rich,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LogEvent {
+    Log(LogRecord),
+    Broadcast(BroadcastRecord),
+}
+
 /// Startup warnings followed by one terminal response on the inherited readiness pipe.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Ready {
@@ -72,4 +94,4 @@ control!(Hello, "link.hello", (), HelloInfo);
 control!(DaemonHello, "mcpmd.hello", (), HelloInfo);
 control!(Status, "link.status", (), LinkStatus);
 control!(Stop, "link.stop", StopInput, ());
-control!(Logs, "mcpmd.logs", LogInput, StreamingOutput<LogRecord>);
+control!(Logs, "mcpmd.logs", LogInput, StreamingOutput<LogEvent>);

@@ -5,7 +5,7 @@ use std::{process::ExitCode, time::SystemTime};
 use clap::ColorChoice;
 
 use crate::{
-    build_info, cli, commands, config, diagnostics, display, logging,
+    broadcast, build_info, cli, commands, config, diagnostics, display, logging,
     program::{CommandRoots, Program},
     terminal, theme,
 };
@@ -41,6 +41,7 @@ pub fn run(program: Program) -> ExitCode {
         let remote_logs = cli.remote_logs || frontend.cli.logging.remote_logs;
         logging::init(console_level, file_level, &logs_dir, started, remote_logs)?;
         theme::init()?;
+        broadcast::init();
         if build_info::is_unofficial_release() {
             let mut stderr = std::io::stderr().lock();
             let _ = display::build_info::unofficial_warning(

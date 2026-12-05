@@ -5,6 +5,7 @@
 
 use std::io::{self, Write};
 
+use mcpm_exec::service::control::BroadcastLevel;
 use mcpm_rich::{Block, Rich, Role, Span};
 
 use super::{
@@ -27,6 +28,20 @@ pub(crate) fn block(
     style: &OutputStyle,
 ) -> io::Result<()> {
     layout(out, value, None, 0, style)
+}
+
+/// Broadcast notice or warning prefixed with a styled label at the writer's current indentation.
+pub(crate) fn broadcast(
+    out: &mut ConsoleWriter<'_>,
+    level: BroadcastLevel,
+    message: &Rich,
+    style: &OutputStyle,
+) -> io::Result<()> {
+    let label = match level {
+        BroadcastLevel::Notice => style.primary("Notice:"),
+        BroadcastLevel::Warning => style.warning("Warning:"),
+    };
+    layout(out, message, Some(&label), 0, style)
 }
 
 /// One unwrapped line for prompts and status lines; blocks and list items join with a space.
