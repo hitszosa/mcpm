@@ -1,37 +1,46 @@
-//! Shared download-source selection and second-based timeout arguments.
+//! Shared mirror-order and second-based network timeout CLI arguments.
 
 use std::str::FromStr;
 
 use anyhow::{Result, anyhow, ensure};
 use clap::Args;
-use mcpm_backend::config::DownloadOverrides;
-use mcpm_lib::download::DownloadConfig;
+use mcpm_backend::config::MirrorOverrides;
 
-#[derive(Args, Debug, Default)]
-pub(crate) struct SourceArgs {
-    /// Ordered download sources, comma-separated; overrides Host backend/download.toml when set.
+/// Per-invocation mirror routing and timeout overrides layered on top of Host `backend/download.toml`.
+#[derive(Args, Debug, Default, Clone)]
+pub(crate) struct MirrorArgs {
+    /// Ordered mirrors/sources, comma-separated; replaces Host backend/download.toml when set.
     #[arg(
-        long = "source",
+        long = "mirrors",
         value_delimiter = ',',
-        value_name = "SOURCE1,SOURCE2,..."
+        value_name = "MIRROR1,MIRROR2,...",
+        help_heading = "Mirror options"
     )]
-    sources: Option<Vec<String>>,
+    mirrors: Option<Vec<String>>,
     /// Positive seconds: CONNECT or CONNECT:READ. With CONNECT alone, READ is three times CONNECT.
-    #[arg(long = "source-timeout", value_name = "CONNECT[:READ]")]
-    timeout: Option<SourceTimeout>,
+    #[arg(
+        long = "mirror-timeout",
+        value_name = "CONNECT[:READ]",
+        help_heading = "Mirror options"
+    )]
+    timeout: Option<MirrorTimeout>,
 }
 
-impl SourceArgs {
-    /// Explicit CLI overrides to layer on top of the Host's `backend/download.toml` and `mirrors.toml`.
-    pub(crate) fn download_overrides(&self) -> Result<DownloadOverrides> {
-        let sources = self.sources.as_ref().map(|values| {
+impl MirrorArgs {
+    /// Converts explicit CLI flags into pure [`MirrorOverrides`] data for Host execution.
+    pub(crate) fn mirror_overrides(&self) -> Result<MirrorOverrides> {
+        let mirrors = self.mirrors.as_ref().map(|values| {
             values
                 .iter()
                 .map(|value| value.trim().to_owned())
                 .collect::<Vec<_>>()
         });
-        if let Some(list) = &sources {
-            ensure!(!list.is_empty(), "--source must not be empty");
+        if let Some(list) = &mirrors {
+            ensure!(!list.is_empty(), "--mirrors must not be empty");
+            ensure!(
+                list.iter().all(|item| !item.is_empty()),
+                "--mirrors entries must not be empty"
+            );
         }
         let (connect_timeout_ms, read_timeout_ms) = match &self.timeout {
             Some(value) => (
@@ -50,33 +59,21 @@ impl SourceArgs {
             ),
             None => (None, None),
         };
-        Ok(DownloadOverrides {
-            sources,
+        Ok(MirrorOverrides {
+            mirrors,
             connect_timeout_ms,
             read_timeout_ms,
         })
     }
-
-    /// Resolves a [`DownloadConfig`] for frontend-side requests (such as EULA preview).
-    /// Local targets layer CLI overrides on top of local `backend/{download,mirrors}.toml`;
-    /// remote targets stay isolated from local `backend/*.toml` and layer on defaults.
-    pub(crate) fn download_config(&self, remote: bool) -> Result<DownloadConfig> {
-        let overrides = self.download_overrides()?;
-        if remote {
-            mcpm_backend::config::BackendConfig::default().download_config(&overrides)
-        } else {
-            crate::config::load_local_backend()?.download_config(&overrides)
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
-struct SourceTimeout {
+struct MirrorTimeout {
     connect: u64,
     read: u64,
 }
 
-impl FromStr for SourceTimeout {
+impl FromStr for MirrorTimeout {
     type Err = String;
 
     fn from_str(input: &str) -> std::result::Result<Self, Self::Err> {
@@ -107,4 +104,3 @@ impl FromStr for SourceTimeout {
         parse().map_err(|error| error.to_string())
     }
 }
-

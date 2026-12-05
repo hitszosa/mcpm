@@ -20,18 +20,14 @@ use anyhow::{Context, Result, bail};
 use mcpm_exec::operation::{Operation, StreamSender, StreamingOutput};
 use mcpm_lib::{
     download::{
-        self, DownloadConfig, Downloader,
+        self, Downloader,
         loader::{self, InstallerKind},
-        sources,
     },
-    local::{
-        codec::Codec,
-        mc::server::{
-            MinecraftServer, MinecraftServerError, config, launch,
-            loader_install::{
-                self, InjectorEvent, InjectorPlan, InstallEvent, InstallRequest, InstallerFailed,
-                MirrorAgentSpec, PendingPublication, PreflightSnapshot, StagingDir,
-            },
+    local::mc::server::{
+        MinecraftServer, MinecraftServerError, config, launch,
+        loader_install::{
+            self, InjectorEvent, InjectorPlan, InstallEvent, InstallRequest, InstallerFailed,
+            MirrorAgentSpec, PendingPublication, PreflightSnapshot, StagingDir,
         },
     },
 };
@@ -53,11 +49,7 @@ impl Operation for AddLoader {
     async fn run(input: AddLoaderInput) -> Result<Self::Output> {
         let backend_config = crate::config::current();
         Ok(StreamingOutput::new(move |sender| async move {
-            let download_config = match input.download_config {
-                Some(bytes) => DownloadConfig::decode(&bytes)?,
-                None => backend_config.download_config(&input.download_overrides)?,
-            };
-            let downloader = sources::downloader(&download_config)?;
+            let downloader = backend_config.build_downloader(&input.mirror_overrides)?;
             let server_info = install_on_existing_server(
                 input.path,
                 input.family,
@@ -86,10 +78,8 @@ pub struct AddLoaderInput {
     pub family: InstallerKind,
     #[serde(default)]
     pub loader_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub download_config: Option<Vec<u8>>,
     #[serde(default)]
-    pub download_overrides: crate::config::DownloadOverrides,
+    pub mirror_overrides: crate::config::MirrorOverrides,
     #[serde(default)]
     pub force: bool,
 }
@@ -866,8 +856,7 @@ mod tests {
             path: modded.path().to_path_buf(),
             family: InstallerKind::Fabric,
             loader_version: None,
-            download_config: Some(DownloadConfig::default().encode().unwrap()),
-            download_overrides: Default::default(),
+            mirror_overrides: Default::default(),
             force: false,
         })
         .await

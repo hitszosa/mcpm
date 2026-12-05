@@ -6,8 +6,9 @@ use std::{future::Future, pin::Pin, time::Duration};
 use super::super::config;
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use mcpm_backend::operations::mods::source::{
-    Configuration, Description, server::Context as ServerContext,
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::source::{Configuration, Description, server::Context as ServerContext},
 };
 use mcpm_exec::service::Executor;
 use mcpm_lib::source::{FileQuery, SearchPage, SearchQuery, SourceId};
@@ -353,6 +354,7 @@ pub(super) struct RunConfig<'a> {
     pub(super) query: SearchQuery,
     pub(super) server: Option<&'a ServerContext>,
     pub(super) query_server: Option<ServerContext>,
+    pub(super) mirror_overrides: MirrorOverrides,
 }
 
 type VersionsFuture<'a> = Pin<Box<dyn Future<Output = Result<Vec<String>>> + 'a>>;
@@ -369,6 +371,7 @@ pub(super) fn run(
         query,
         server,
         query_server,
+        mirror_overrides,
     } = config;
     let mut screen = Screen::new().context("failed to open search results")?;
     let initial_active = initial
@@ -399,9 +402,10 @@ pub(super) fn run(
             let index = browser.active;
             browser.sessions[index].completion.loading();
             let source = browser.sessions[index].configuration.clone();
+            let overrides = mirror_overrides.clone();
             versions_request = Some((
                 index,
-                Box::pin(async move { config::versions(executor, &source).await }),
+                Box::pin(async move { config::versions(executor, &source, &overrides).await }),
             ));
         }
         if let Some((index, pending)) = versions_request.as_mut() {
@@ -470,7 +474,13 @@ pub(super) fn run(
                     .collect();
                 match request::wait(
                     runtime,
-                    config::search(executor, &all_sources, &pending, pending_server.as_ref()),
+                    config::search(
+                        executor,
+                        &all_sources,
+                        &pending,
+                        pending_server.as_ref(),
+                        &mirror_overrides,
+                    ),
                     "Searching projects...",
                     |loading| view::render(&mut screen, &mut browser, loading),
                 ) {
@@ -511,6 +521,7 @@ pub(super) fn run(
                             &reference,
                             &files_query,
                             session_server.as_ref(),
+                            &mirror_overrides,
                         ),
                         "Fetching files...",
                         |loading| view::render(&mut screen, &mut browser, loading),
@@ -527,6 +538,7 @@ pub(super) fn run(
                                 vec![(name, reference, files)],
                                 None,
                                 session_server.as_ref(),
+                                &mirror_overrides,
                             );
                             screen = Screen::new().context("failed to restore search results")?;
                             if result.as_ref().err().is_some_and(request::is_interrupted) {
@@ -562,7 +574,13 @@ pub(super) fn run(
             let session_server = browser.sessions[active].query_server.clone();
             match request::wait(
                 runtime,
-                config::search_one(executor, &source, &pending, session_server.as_ref()),
+                config::search_one(
+                    executor,
+                    &source,
+                    &pending,
+                    session_server.as_ref(),
+                    &mirror_overrides,
+                ),
                 "Searching projects...",
                 |loading| view::render(&mut screen, &mut browser, loading),
             ) {

@@ -5,10 +5,13 @@ use super::{
     output::Presentation,
 };
 use anyhow::Result;
-use mcpm_backend::operations::mods::{
-    cache::{Cache, IdentificationOptions, Input},
-    loading::{ScopeInput, selection::SelectionInput},
-    source::Configuration,
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::{
+        cache::{Cache, IdentificationOptions, Input},
+        loading::{ScopeInput, selection::SelectionInput},
+        source::Configuration,
+    },
 };
 use mcpm_exec::service::Executor;
 
@@ -18,12 +21,14 @@ pub(super) async fn run(
     selection: SelectionInput,
     writing: WriteArgs,
     specifications: &[Configuration],
+    mirror_overrides: MirrorOverrides,
     output: &mut Presentation,
 ) -> Result<()> {
     let enabled = writing.selected_metas()?.contains(&Meta::Ident);
     let identification = enabled.then(|| IdentificationOptions {
         sources: specifications.to_vec(),
         force: writing.force(),
+        mirror_overrides,
     });
     let mut stream = executor
         .call::<Cache>(Input {

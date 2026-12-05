@@ -58,6 +58,13 @@ See [Temporary overrides](#temporary-overrides) for syntax.
 
 See [Authentication](#authentication) for configuration details.
 
+#### Mirrors
+
+| Option | Description |
+| --- | --- |
+| `--mirrors <MIRROR1,MIRROR2,...>` | Ordered mirrors/sources used when downloading managed `authlib-injector` artifacts (for example `bmclapi,mcim,official` or `official`). Replaces the Host's `backend/download.toml` order for this launch. |
+| `--mirror-timeout <CONNECT[:READ]>` | Positive integer seconds for managed `authlib-injector` downloads. `CONNECT` alone sets `READ` to `3 * CONNECT`. |
+
 #### Runtime and interface
 
 | Option | Description |

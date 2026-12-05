@@ -14,6 +14,7 @@ pub(in crate::commands) async fn run(
     selection: mcpm_backend::operations::mods::loading::selection::SelectionInput,
     writing: args::WriteArgs,
     specifications: &[mcpm_backend::operations::mods::source::Configuration],
+    mirror_overrides: mcpm_backend::config::MirrorOverrides,
     mut output: output::Presentation,
 ) -> anyhow::Result<()> {
     identification::run(
@@ -22,6 +23,7 @@ pub(in crate::commands) async fn run(
         selection,
         writing,
         specifications,
+        mirror_overrides,
         &mut output,
     )
     .await?;

@@ -2,6 +2,7 @@
 
 use super::input::FileArgs;
 use crate::{
+    cli::mirror::MirrorArgs,
     commands::source_support::SourcesArgs,
     commands::supports::mods::{
         cache::{
@@ -59,6 +60,8 @@ pub(super) struct CacheArgs {
     #[command(flatten)]
     sources: SourcesArgs,
     #[command(flatten)]
+    mirror: MirrorArgs,
+    #[command(flatten)]
     display: DisplayArgs,
 }
 
@@ -66,6 +69,7 @@ pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
     let (path, selected) = args.files.read()?;
     selection::ensure_non_empty(&selected)?;
     let specifications = args.sources.selected()?;
+    let mirror_overrides = args.mirror.mirror_overrides()?;
     crate::commands::execution::Runtime::new()?.block_on(async {
         let mut scope = mcpm_backend::operations::mods::loading::ScopeInput::Server {
             path,
@@ -83,6 +87,7 @@ pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
             selection,
             args.writing,
             &specifications,
+            mirror_overrides,
             output,
         )
         .await

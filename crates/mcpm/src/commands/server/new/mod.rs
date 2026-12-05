@@ -9,11 +9,12 @@ use clap::Args;
 use mcpm_backend::operations::server::new::{
     New, NewEvent, NewInput, NewTarget, Prepared, RconOptions,
 };
+use mcpm_lib::download::eula::EulaPreview;
 use mcpm_rich::rich;
 
 use super::loader_spec::NewLoaderSpec;
 use crate::{
-    cli::source::SourceArgs,
+    cli::mirror::MirrorArgs,
     commands::{CommandOutcome, execution::Runtime},
     display::server::loader::LoaderProgress,
     help::{self, Help},
@@ -120,8 +121,8 @@ pub(super) struct NewArgs {
         ))
     )]
     eula: bool,
-    #[command(flatten, next_help_heading = "Download options")]
-    source: SourceArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     #[arg(
         short = 'R',
         long,
@@ -176,24 +177,28 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
         }
         NewTarget::Core(request) => format!("Creating {} server...", request.core.name()),
     };
-    let overrides = args.source.download_overrides()?;
+    let mirror_overrides = args.mirror.mirror_overrides()?;
+    if args.eula {
+        eula::ensure_interactive()?;
+    }
     let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
     let path = path.context("server creation requires a path")?;
-    let prepared = prepare(
+    let (prepared, eula_preview) = prepare(
         &executor,
         NewInput::Prepare {
             path: path.clone(),
             version: args.version,
-            download_config: None,
-            download_overrides: overrides,
+            mirror_overrides,
+            fetch_eula: args.eula,
             rcon_requested: args.rcon_port.is_some() || args.rcon_password.is_some(),
             target: target.clone(),
         },
     )
     .await?;
     let accepted = if args.eula {
-        let eula_config = args.source.download_config(remote.is_some())?;
-        if !eula::accept(&eula_config).await? {
+        let preview =
+            eula_preview.context("server preparation completed without an EULA preview")?;
+        if !eula::confirm(&preview)? {
             return Ok(CommandOutcome::Completed);
         }
         true
@@ -267,7 +272,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                         progress.phase(&message);
                     }
                     NewEvent::Installed(installed) => result = Some(*installed),
-                    NewEvent::Prepared(_) => {
+                    NewEvent::Prepared { .. } => {
                         bail!("server installation returned an unexpected preparation result")
                     }
                 }
@@ -294,7 +299,10 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
 }
 
 /// Resolve and freeze exact Minecraft (and optional loader) artifacts before EULA consent.
-async fn prepare(executor: &mcpm_exec::service::Executor, input: NewInput) -> Result<Prepared> {
+async fn prepare(
+    executor: &mcpm_exec::service::Executor,
+    input: NewInput,
+) -> Result<(Prepared, Option<EulaPreview>)> {
     let mut progress = LoaderProgress::new(
         "Checking Minecraft version...",
         "Resolving server version",
@@ -310,7 +318,10 @@ async fn prepare(executor: &mcpm_exec::service::Executor, input: NewInput) -> Re
             NewEvent::Notice(notice) => {
                 progress.notice(&notice);
             }
-            NewEvent::Prepared(value) => prepared = Some(*value),
+            NewEvent::Prepared {
+                prepared: value,
+                eula,
+            } => prepared = Some((*value, eula)),
             NewEvent::Installed(_) => bail!("server preparation unexpectedly installed a server"),
         }
     }

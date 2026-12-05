@@ -1,12 +1,18 @@
 //! Operation-local lazy providers; all verified hits are collected before any miss is requested.
 
 use super::{PreparedIdentification, QueryResult, SourceResolution, SourceResult};
-use crate::operations::mods::source::{
-    Configuration, Description, build_source_with_config, join_ordered,
+use crate::{
+    config::MirrorOverrides,
+    operations::mods::source::{
+        Configuration, Description, build_source_from_downloader, join_ordered,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use mcpm_exec::error::PortableError;
-use mcpm_lib::source::{Source, SourceId, SourcesHttpConfig, SummaryRequirements};
+use mcpm_lib::{
+    download::Downloader,
+    source::{Source, SourceId, SummaryRequirements},
+};
 use std::{collections::HashSet, sync::Arc};
 use tokio::sync::OnceCell;
 
@@ -16,15 +22,23 @@ pub(crate) struct Sources {
     sources: Vec<PlannedSource>,
     cache_ids: Vec<String>,
     requirements: SummaryRequirements,
-    http_config: SourcesHttpConfig,
+    downloader: Downloader,
 }
 impl Sources {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(configurations: Vec<Configuration>) -> Result<Self> {
+        Self::new_with_overrides(configurations, &MirrorOverrides::default())
+    }
+
+    pub(crate) fn new_with_overrides(
+        configurations: Vec<Configuration>,
+        mirror_overrides: &MirrorOverrides,
+    ) -> Result<Self> {
         ensure!(
             !configurations.is_empty(),
             "select at least one identification source"
         );
-        let http_config = crate::config::current().sources.clone();
+        let downloader = crate::config::current().build_downloader(mirror_overrides)?;
         let mut known = HashSet::new();
         let mut sources = Vec::with_capacity(configurations.len());
         for configuration in configurations {
@@ -62,7 +76,7 @@ impl Sources {
             sources,
             cache_ids,
             requirements,
-            http_config,
+            downloader,
         })
     }
     pub(crate) fn requirements(&self) -> SummaryRequirements {
@@ -111,7 +125,7 @@ impl Sources {
             .zip(&mut results)
             .filter(|(_, result)| !matches!(result.resolution, SourceResolution::Cached(_)))
             .map(|(source, result)| async {
-                let outcome = source.identify(prepared, &self.http_config).await;
+                let outcome = source.identify(prepared, &self.downloader).await;
                 let failed = outcome.is_err();
                 result.resolution = match outcome {
                     Ok(file) => SourceResolution::Queried(file),
@@ -142,13 +156,13 @@ impl PlannedSource {
     async fn identify(
         &self,
         prepared: &PreparedIdentification,
-        http_config: &SourcesHttpConfig,
+        downloader: &Downloader,
     ) -> Result<Option<mcpm_lib::source::FileMatch>, Arc<PortableError>> {
         let description = self.description.as_ref().map_err(Arc::clone)?;
         let client = self
             .client
             .get_or_init(|| async {
-                build_source_with_config(&self.configuration, http_config)
+                build_source_from_downloader(&self.configuration, downloader)
                     .map_err(|error| Arc::new(PortableError::from(error)))
             })
             .await

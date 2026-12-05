@@ -58,6 +58,13 @@ mcpm launch [OPTIONS]
 
 认证配置见[认证](#认证)。
 
+#### 镜像选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `--mirrors <MIRROR1,MIRROR2,...>` | 下载托管 `authlib-injector` 时按顺序尝试的镜像/下载源（例如 `bmclapi,mcim,official` 或 `official`），覆盖本次启动中 Host 的 `backend/download.toml` 默认顺序。 |
+| `--mirror-timeout <CONNECT[:READ]>` | 托管 `authlib-injector` 下载的连接与读取超时（正整数秒）；仅填 `CONNECT` 时 `READ` 为其 3 倍。 |
+
 #### 运行与界面
 
 | 选项 | 说明 |

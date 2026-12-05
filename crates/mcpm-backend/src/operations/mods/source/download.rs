@@ -5,7 +5,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     str::FromStr,
-    sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -14,10 +13,7 @@ use mcpm_exec::{
     operation::{Operation, StreamSender, StreamingOutput},
 };
 use mcpm_lib::{
-    download::{
-        self, Downloader, LocalDownloadError,
-        sources::{OfficialEndpoints, OfficialSource},
-    },
+    download::{self, Downloader, LocalDownloadError},
     local::{
         mcmod::{ModDirectory, dependency::graph::build},
         modloader::ModLoaderKind,
@@ -30,10 +26,10 @@ use mcpm_lib::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::{OnceCell, watch};
+use tokio::sync::{OnceCell, mpsc, watch};
 
 use super::{
-    Configuration, TargetSpecError, build_source_with_config, combine_source_errors,
+    Configuration, TargetSpecError, build_source_from_downloader, combine_source_errors,
     ensure_selected_source, server,
     target::{parse_prefix, validate_project, validate_segment},
     validate_unique_sources,
@@ -76,7 +72,7 @@ impl Operation for Download {
             )
         })
         .await??;
-        let downloader = build_downloader(&backend_config)?;
+        let downloader = backend_config.build_downloader(&input.mirror_overrides)?;
         let items = input.items;
         let overwrite = input.overwrite;
 
@@ -90,7 +86,6 @@ impl Operation for Download {
                 overwrite,
                 dry_run,
                 &downloader,
-                &backend_config.sources,
                 &sender,
             )
             .await
@@ -112,6 +107,8 @@ pub struct Input {
     pub overwrite: bool,
     #[serde(default)]
     pub dry_run: bool,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
 }
 
 /// One requested download: either an unresolved target spec or a pre-resolved publication.
@@ -301,6 +298,13 @@ pub enum Event {
         filename: String,
         total: Option<u64>,
     },
+    TransferAttempt {
+        index: usize,
+        source: String,
+        mirror: String,
+        filename: String,
+        total: Option<u64>,
+    },
     TransferProgress {
         index: usize,
         received: u64,
@@ -345,14 +349,11 @@ struct PlannedSource {
 }
 
 impl PlannedSource {
-    async fn client(
-        &self,
-        http_config: &mcpm_lib::source::SourcesHttpConfig,
-    ) -> Result<&dyn Source> {
+    async fn client(&self, downloader: &Downloader) -> Result<&dyn Source> {
         let client = self
             .client
             .get_or_try_init(|| async {
-                build_source_with_config(&self.configuration, http_config)
+                build_source_from_downloader(&self.configuration, downloader)
             })
             .await?;
         Ok(client.as_ref())
@@ -579,18 +580,6 @@ fn ensure_output_dir(path: &Path, dry_run: bool) -> Result<()> {
     }
 }
 
-fn build_downloader(backend_config: &crate::config::BackendConfig) -> Result<Downloader> {
-    let options = backend_config
-        .download_config(&crate::config::DownloadOverrides::default())?
-        .options();
-    Downloader::with_metadata(
-        vec![Arc::new(OfficialSource::default())],
-        options,
-        Some(backend_config.sources.effective_user_agent()),
-        OfficialEndpoints::default(),
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn run_downloads(
     sources: Vec<PlannedSource>,
@@ -601,7 +590,6 @@ async fn run_downloads(
     overwrite: bool,
     dry_run: bool,
     downloader: &Downloader,
-    http_config: &mcpm_lib::source::SourcesHttpConfig,
     sender: &StreamSender<Event>,
 ) -> Result<()> {
     sender
@@ -654,7 +642,6 @@ async fn run_downloads(
                     dry_run,
                     &mut claimed_filenames,
                     downloader,
-                    http_config,
                     sender,
                 )
                 .await
@@ -796,7 +783,6 @@ async fn download_spec_item(
     dry_run: bool,
     claimed_filenames: &mut HashSet<String>,
     downloader: &Downloader,
-    http_config: &mcpm_lib::source::SourcesHttpConfig,
     sender: &StreamSender<Event>,
 ) -> Result<ItemOutcome> {
     let mut errors = Vec::new();
@@ -809,7 +795,7 @@ async fn download_spec_item(
                 source: planned.id.0.clone(),
             })
             .await?;
-        let source = match planned.client(http_config).await {
+        let source = match planned.client(downloader).await {
             Ok(client) => client,
             Err(error) => {
                 errors.push(error.context(format!(
@@ -990,6 +976,7 @@ async fn transfer_resolved_file(
 
     let outcome = transfer_with_progress(
         index,
+        &file.reference.project.source.0,
         &filename,
         downloader,
         &request,
@@ -1246,14 +1233,15 @@ async fn lookup_files(
     }
 }
 
-#[derive(Clone)]
-enum TransferNotice {
-    Bytes { received: u64, total: Option<u64> },
+enum DiscreteTransferNotice {
+    AttemptStarted { mirror: String },
     Verifying,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn transfer_with_progress(
     index: usize,
+    source_id: &str,
     filename: &str,
     downloader: &Downloader,
     request: &download::DownloadRequest,
@@ -1261,20 +1249,29 @@ async fn transfer_with_progress(
     overwrite: bool,
     sender: &StreamSender<Event>,
 ) -> std::result::Result<download::DownloadOutcome, TransferFailure> {
-    let (updates, mut receiver) = watch::channel::<Option<TransferNotice>>(None);
+    let (discrete_tx, mut discrete_rx) = mpsc::unbounded_channel::<DiscreteTransferNotice>();
+    let (bytes_tx, mut bytes_rx) = watch::channel::<Option<(u64, Option<u64>)>>(None);
     let checkpoint = sender.clone();
     let observe = move |event: download::Event<'_>| {
         checkpoint.checkpoint()?;
         match event {
+            download::Event::AttemptStarted { source, .. } => {
+                bytes_tx.send_replace(None);
+                let _ = discrete_tx.send(DiscreteTransferNotice::AttemptStarted {
+                    mirror: source.to_owned(),
+                });
+            }
             download::Event::Bytes { received, total } => {
-                updates.send_replace(Some(TransferNotice::Bytes { received, total }));
+                bytes_tx.send_replace(Some((received, total)));
             }
             download::Event::Verifying => {
-                updates.send_replace(Some(TransferNotice::Verifying));
+                bytes_tx.send_replace(None);
+                let _ = discrete_tx.send(DiscreteTransferNotice::Verifying);
             }
-            download::Event::AttemptStarted { .. }
-            | download::Event::AttemptFailed { .. }
-            | download::Event::Completed { .. } => {}
+            download::Event::AttemptFailed { .. } => {
+                bytes_tx.send_replace(None);
+            }
+            download::Event::Completed { .. } => {}
         }
         Ok(())
     };
@@ -1283,26 +1280,39 @@ async fn transfer_with_progress(
     tokio::pin!(future);
     let result = loop {
         tokio::select! {
+            biased;
             outcome = &mut future => break outcome,
-            changed = receiver.changed() => {
+            Some(notice) = discrete_rx.recv() => {
+                let event = match notice {
+                    DiscreteTransferNotice::AttemptStarted { mirror } => Event::TransferAttempt {
+                        index,
+                        source: source_id.to_owned(),
+                        mirror,
+                        filename: filename.to_owned(),
+                        total: request.size(),
+                    },
+                    DiscreteTransferNotice::Verifying => Event::Verifying {
+                        index,
+                        filename: filename.to_owned(),
+                    },
+                };
+                sender
+                    .send(event)
+                    .await
+                    .map_err(|error| TransferFailure::Local(error.into()))?;
+            }
+            changed = bytes_rx.changed() => {
                 if changed.is_err() {
                     continue;
                 }
-                let notice = receiver.borrow_and_update().clone();
-                if let Some(notice) = notice {
-                    let event = match notice {
-                        TransferNotice::Bytes { received, total } => Event::TransferProgress {
+                let latest = *bytes_rx.borrow_and_update();
+                if let Some((received, total)) = latest {
+                    sender
+                        .send(Event::TransferProgress {
                             index,
                             received,
                             total,
-                        },
-                        TransferNotice::Verifying => Event::Verifying {
-                            index,
-                            filename: filename.to_owned(),
-                        },
-                    };
-                    sender
-                        .send(event)
+                        })
                         .await
                         .map_err(|error| TransferFailure::Local(error.into()))?;
                 }
@@ -1338,10 +1348,12 @@ impl TransferFailure {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use async_trait::async_trait;
     use mcpm_lib::{
-        download::DownloadOptions,
+        download::{DownloadOptions, sources::OfficialSource},
         local::{
             loader::LoaderKind,
             mc::server::{MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader},
@@ -1785,7 +1797,6 @@ mod tests {
                 false,
                 &mut claimed,
                 &downloader,
-                &mcpm_lib::source::SourcesHttpConfig::default(),
                 &sender,
             )
             .await
@@ -1902,7 +1913,6 @@ mod tests {
                 false,
                 &mut claimed,
                 &downloader,
-                &mcpm_lib::source::SourcesHttpConfig::default(),
                 &sender,
             )
             .await

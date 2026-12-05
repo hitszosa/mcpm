@@ -1,7 +1,7 @@
 //! Host source refresh event consumption; credentials and all provider requests go to Host.
 
 use super::Presentation;
-use crate::{commands::source_support::SourcesArgs, help::Help};
+use crate::{cli::mirror::MirrorArgs, commands::source_support::SourcesArgs, help::Help};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use mcpm_backend::operations::{
@@ -63,6 +63,8 @@ fn after_help() -> clap::builder::StyledStr {
 pub(super) struct IdentArgs {
     #[command(flatten)]
     sources: SourcesArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
 }
 
 pub(super) async fn run(
@@ -73,15 +75,18 @@ pub(super) async fn run(
     context: &super::super::Context,
     output: &mut Presentation<'_>,
 ) -> Result<()> {
+    let sources = args.sources.selected()?;
+    let mirror_overrides = args.mirror.mirror_overrides()?;
     let mut stream = context
         .executor()
         .await?
         .call::<Ident>(IdentInput {
             cache: context.cache.clone(),
             selection,
-            sources: args.sources.selected()?,
+            sources,
             force,
             parallelism,
+            mirror_overrides,
         })
         .await?;
     let mut done = None;

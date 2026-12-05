@@ -6,14 +6,15 @@
 
 | 输入 | 结果 |
 | --- | --- |
-| `NewInput::Prepare { path, version, download_config, download_overrides, rcon_requested, target }` | 只读校验目录、目标版本/构建与 RCON 参数，不写磁盘，返回 `Prepared`。 |
+| `NewInput::Prepare { path, version, mirror_overrides, fetch_eula, rcon_requested, target }` | 只读校验目录、目标版本/构建与 RCON 参数，不写磁盘（`fetch_eula = true` 时同时由 Host 直连拉取 EULA 预览），返回 `NewEvent::Prepared { prepared, eula }`。 |
 | `NewInput::Install { prepared, accept_eula, no_git, git, rcon }` | 安装已冻结的准备工件，返回 `Installed { server, git, java_major, rcon, loader_error }`。 |
 
 - `target: NewTarget` 为互斥枚举，从类型层面杜绝非法组合：
   - `NewTarget::Vanilla { loader: Option<LoaderRequest> }`：Mojang 原版服务端，可选附加基于安装器的 Mod 加载器（`forge`、`fabric`、`neoforge`）。
   - `NewTarget::Core(CoreRequest)`：独立服务端核心（`CoreKind::{Paper, Purpur, Folia, Leaves}`）及可选构建号。
-- `download_config` 使用 `DownloadConfig` codec 编码（省略时由 Host 结合 `BackendConfig` 与 `download_overrides` 解析）。
-- `Prepared` 冻结解析后的 `download_config` 与不透明 `PreparedArtifact`（`Vanilla { release, loader }` 或 `Core { release, rcon_supported, java_major }`），供 `Install` 按已确认工件直接安装而不再重新查询目录。
+- `mirror_overrides`（`MirrorOverrides`）叠加在 Host 的 `BackendConfig`（`backend/download.toml` 与 `backend/mirrors.toml`）之上，提供单次镜像顺序与连接/读取超时覆盖。
+- 当 `fetch_eula` 为 `true` 时，`Prepare` 阶段由 Host 构造仅直连官方的 `Downloader`（沿用本次超时与 `user_agent`）拉取 EULA，并在 `NewEvent::Prepared` 中返回 `eula: Some(EulaPreview)`。
+- `Prepared` 冻结解析后的 `download_config` 与不透明 `PreparedArtifact`（`Vanilla { release, loader }` 或 `Core { release, rcon_supported, java_major }`），供 `Install` 按已确认工件与镜像配置直接安装而不再重新查询目录。
 
 ## 创建行为
 

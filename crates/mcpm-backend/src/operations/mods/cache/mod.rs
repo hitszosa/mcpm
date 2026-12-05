@@ -295,7 +295,9 @@ impl Operation for Cache {
         let identification = input.identification;
         let sources = identification
             .as_ref()
-            .map(|options| Sources::new(options.sources.clone()))
+            .map(|options| {
+                Sources::new_with_overrides(options.sources.clone(), &options.mirror_overrides)
+            })
             .transpose()?
             .map(Arc::new);
         let parallelism = input

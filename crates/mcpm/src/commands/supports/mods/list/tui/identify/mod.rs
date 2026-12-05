@@ -2,11 +2,14 @@
 
 use crate::commands::source_support::identify::Location;
 use anyhow::Result;
-use mcpm_backend::operations::mods::{
-    identification::{QueryResult, SourceResolution},
-    source::{
-        Configuration, Description,
-        identify::{Event, Identify, Input, Target},
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::{
+        identification::{QueryResult, SourceResolution},
+        source::{
+            Configuration, Description,
+            identify::{Event, Identify, Input, Target},
+        },
     },
 };
 use mcpm_lib::source::{FileMatch, MatchedFileRole};
@@ -139,6 +142,7 @@ pub(super) fn start(
     paths: Vec<PathBuf>,
     sources: Vec<Configuration>,
     parallelism: Option<usize>,
+    mirror_overrides: MirrorOverrides,
     location: Location<'_>,
 ) -> Result<Receiver<Update>> {
     let (sender, receiver) = channel();
@@ -155,6 +159,7 @@ pub(super) fn start(
         sources,
         force: false,
         parallelism,
+        mirror_overrides,
     };
     tokio::spawn(
         async move {

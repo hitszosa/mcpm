@@ -20,6 +20,8 @@ pub struct LaunchInput {
     /// `None` resolves to Host `backend/server.toml` `[defaults].communication`.
     #[serde(default)]
     pub communication: Option<Communication>,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
     pub launch_request_id: String,
 }
 #[derive(Serialize, Deserialize)]

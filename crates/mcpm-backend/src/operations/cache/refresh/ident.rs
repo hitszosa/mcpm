@@ -27,6 +27,8 @@ pub struct IdentInput {
     /// `None` resolves to Host `backend/runtime.toml` `[execution].parallelism`.
     #[serde(default)]
     pub parallelism: Option<usize>,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum IdentEvent {
@@ -76,7 +78,10 @@ impl Operation for Ident {
     type Output = StreamingOutput<IdentEvent>;
     async fn run(input: IdentInput) -> Result<Self::Output> {
         let backend_config = crate::config::current();
-        let sources = Arc::new(Sources::new(input.sources)?);
+        let sources = Arc::new(Sources::new_with_overrides(
+            input.sources,
+            &input.mirror_overrides,
+        )?);
         let original = input.cache.clone();
         let open_config = backend_config.clone();
         let (cache, ids) = tokio::task::spawn_blocking(move || -> Result<_> {

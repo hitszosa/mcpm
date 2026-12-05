@@ -6,14 +6,15 @@
 
 | Input | Result |
 | --- | --- |
-| `NewInput::Prepare { path, version, download_config, download_overrides, rcon_requested, target }` | Validates the directory, target version/build, and RCON eligibility without writing to disk; returns `Prepared`. |
+| `NewInput::Prepare { path, version, mirror_overrides, fetch_eula, rcon_requested, target }` | Validates the directory, target version/build, and RCON eligibility without writing to disk (and optionally fetches a live EULA preview directly from Mojang); returns `NewEvent::Prepared { prepared, eula }`. |
 | `NewInput::Install { prepared, accept_eula, no_git, git, rcon }` | Installs the frozen prepared artifact; returns `Installed { server, git, java_major, rcon, loader_error }`. |
 
 - `target: NewTarget` is a mutually exclusive enum preventing invalid combinations:
   - `NewTarget::Vanilla { loader: Option<LoaderRequest> }` — Mojang Vanilla server, optionally followed by an installer-based mod loader (`forge`, `fabric`, `neoforge`).
   - `NewTarget::Core(CoreRequest)` — Standalone server core (`CoreKind::{Paper, Purpur, Folia, Leaves}`) with an optional build number.
-- `download_config` uses the `DownloadConfig` codec (when omitted, resolved on the Host from `BackendConfig` plus `download_overrides`).
-- `Prepared` freezes the resolved `download_config` and opaque `PreparedArtifact` (`Vanilla { release, loader }` or `Core { release, rcon_supported, java_major }`) so `Install` operates on the exact artifact confirmed by the caller without re-querying catalogs.
+- `mirror_overrides` (`MirrorOverrides`) applies per-invocation mirror order and connect/read timeout overrides on top of Host `BackendConfig` (`backend/download.toml` and `backend/mirrors.toml`).
+- When `fetch_eula` is `true`, `Prepare` fetches the official EULA preview on the Host using an official-only `Downloader` with the effective timeouts and user agent, returning it as `eula: Some(EulaPreview)` inside `NewEvent::Prepared`.
+- `Prepared` freezes the resolved `download_config` and opaque `PreparedArtifact` (`Vanilla { release, loader }` or `Core { release, rcon_supported, java_major }`) so `Install` operates on the exact artifact and mirror configuration confirmed by the caller without re-querying catalogs.
 
 ## Creation behavior
 

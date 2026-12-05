@@ -9,9 +9,12 @@ use super::{
 use crate::commands::{execution::Runtime, source_support::identify::Location};
 use anyhow::{Context, Result};
 use crossterm::event;
-use mcpm_backend::operations::mods::{
-    identification::{CacheCoverage, QueryResult, QuerySummary},
-    source::{Configuration, Description},
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::{
+        identification::{CacheCoverage, QueryResult, QuerySummary},
+        source::{Configuration, Description},
+    },
 };
 use mcpm_lib::source::FileRef;
 use ratatui::widgets::TableState;
@@ -49,6 +52,7 @@ pub(super) fn run(
     options: RowOptions<'_>,
     source_loaders: &[String],
     sources: Vec<(Configuration, Description)>,
+    mirror_overrides: MirrorOverrides,
     identify_parallelism: Option<usize>,
     filter: Filter,
     summary: Summary<'_>,
@@ -81,6 +85,7 @@ pub(super) fn run(
             .collect(),
         source_configs,
         identify_parallelism,
+        mirror_overrides.clone(),
         summary.location,
     )?;
     let mut screen = screen::Screen::new().context("failed to open mod list TUI")?;
@@ -149,6 +154,7 @@ pub(super) fn run(
             &browser.sources[source_index].configuration,
             &reference,
             source_loaders,
+            &mirror_overrides,
         );
         if result.as_ref().err().is_some_and(|error| {
             error

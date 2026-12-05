@@ -9,8 +9,7 @@ Host-side streaming operation that installs `forge`, `fabric`, or `neoforge` in 
 | `path` | `PathBuf` | Server directory on the owning Host. |
 | `family` | `InstallerKind` | `forge`, `fabric`, or `neoforge`. |
 | `loader_version` | `Option<String>` | Exact loader version; `None` selects the recommended or latest version for the server's Minecraft version. |
-| `download_config` | `Option<Vec<u8>>` | `DownloadConfig` encoded by its library codec; when omitted, resolved from Host `BackendConfig` + `download_overrides`. |
-| `download_overrides` | `DownloadOverrides` | Per-invocation download source and timeout overrides applied on top of Host `BackendConfig` when `download_config` is `None`. |
+| `mirror_overrides` | `MirrorOverrides` | Per-invocation mirror order and connect/read timeout overrides applied on top of Host `BackendConfig`. |
 | `force` | `bool` | Allows overwriting conflicting non-vanilla runtime files. |
 
 Returns `StreamingOutput<AddLoaderEvent>`:

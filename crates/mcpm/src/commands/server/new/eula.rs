@@ -1,7 +1,7 @@
-//! Terminal-only consent after fetching the current official EULA directly from Mojang.
+//! Terminal-only rendering and consent prompt for a Host-fetched Minecraft EULA preview.
 
 use anyhow::{Context, Result, ensure};
-use mcpm_lib::download::{DownloadConfig, eula, sources};
+use mcpm_lib::download::eula::EulaPreview;
 use mcpm_rich::rich;
 
 use crate::{
@@ -10,22 +10,24 @@ use crate::{
         rich::{Choice, line, panel, prompt},
         style::OutputStyle,
     },
-    progress::Progress,
     terminal,
 };
 
-pub(super) async fn accept(config: &DownloadConfig) -> Result<bool> {
+/// Validates interactive TTY availability before asking the Host to fetch the live EULA.
+pub(super) fn ensure_interactive() -> Result<()> {
     ensure!(
         terminal::stdout_is_tty() && terminal::stderr_is_tty(),
         "--eula requires an interactive terminal; omit --eula to install without accepting the EULA"
     );
-    let progress = Progress::new("Fetching Minecraft EULA...", "Fetching EULA");
-    let official = DownloadConfig::new(vec!["official".into()], config.options())?;
-    let preview = eula::fetch(&sources::downloader(&official)?).await?;
-    drop(progress);
+    Ok(())
+}
+
+/// Renders the Host-fetched EULA preview panel on stderr and asks for explicit `y`/`yes` consent.
+pub(super) fn confirm(preview: &EulaPreview) -> Result<bool> {
+    ensure_interactive()?;
     let term = console::Term::stderr();
     let style = OutputStyle::stderr();
-    let url = preview.url;
+    let url = &preview.url;
     let mut content = rich!("`{url}`");
     for value in &preview.lines {
         let body = &value.text;

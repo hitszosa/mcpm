@@ -230,7 +230,19 @@ All `mods source` commands share `--source` and `--sources`:
 
 - When neither `--source` nor `--sources` is passed, the default list is read from `~/.mcpm/frontend/sources.toml` (or `$MCPM_CONFIG_DIR/frontend/sources.toml`), defaulting to `["modrinth", "curseforge"]`.
 - Duplicate canonical providers (such as specifying both `curseforge` and `curseforge@KEY`, or repeating `modrinth`) are rejected before any network request runs. Credential values are redacted from error messages and logs.
-- `mods list` also accepts `--source` and `--sources` to customize embedded source lookups in TUI mode. In Console (`--no-ui`) and Raw modes, source options are ignored completely without validation or network access.
+- `mods list` also accepts `--source` and `--sources` (plus `--mirrors` and `--mirror-timeout`) to customize embedded source lookups in TUI mode. In Console (`--no-ui`) and Raw modes, source and mirror options are ignored completely without validation or network access.
+
+### Mirror routing and timeouts
+
+All networked mod and cache commands (`mods source {search,files,download,identify}`, `mods install`, `mods list` TUI, `mods cache`, and `cache refresh ident`) also accept Host mirror options orthogonally to `--source` / `--sources`:
+
+| Option | Description |
+| --- | --- |
+| `--mirrors <MIRROR1,MIRROR2,...>` | Ordered mirrors/sources tried on the execution Host for Mod API queries and file downloads (for example `bmclapi,mcim,official` or `official`). Replaces the Host's `backend/download.toml` order for this invocation. |
+| `--mirror-timeout <CONNECT[:READ]>` | Positive integer seconds for connect and per-read timeouts. `CONNECT` alone sets `READ` to `3 * CONNECT`. |
+
+- Credentials and API keys (such as `curseforge@KEY` or `frontend/sources.toml` `curseforge.api_key`) are never sent to third-party mirrors; they are only attached to direct official upstream requests.
+- When a third-party mirror with a configured attribution notice handles a request, mcpm prints its notice once per process on stderr without interfering with stdout or TUI layouts.
 
 Example `~/.mcpm/frontend/sources.toml`:
 

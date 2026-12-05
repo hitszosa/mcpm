@@ -2,6 +2,7 @@
 name = "mcpm-backend"
 version.workspace = true
 edition.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
@@ -9,11 +10,11 @@ blake3 = { workspace = true }
 mcpm-exec = { workspace = true }
 mcpm-lib = { workspace = true }
 mcpm-rich = { workspace = true }
-reqwest = { workspace = true, features = ["rustls-tls"] }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
+toml_edit = { workspace = true }
 tokio = { workspace = true, features = ["rt", "fs", "io-util", "io-std", "net", "time", "sync", "process"] }
 tempfile = { workspace = true }
 tracing = { workspace = true }
