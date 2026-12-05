@@ -1,12 +1,16 @@
 //! Ratatui inline viewport and standard widgets; never enters the alternate screen.
 
 use crate::{theme::widgets::style, widgets::browser::panel};
+use crossterm::{
+    queue,
+    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
+};
 use kacco_rich::Role;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
-    backend::{Backend, CrosstermBackend},
-    buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
+    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
+    buffer::{Buffer, Cell},
+    layout::{Constraint, Layout, Position, Rect, Size},
     style::Modifier,
     text::{Line, Span},
     widgets::{Block, Borders, Gauge, Padding, Paragraph, Widget, Wrap},
@@ -14,6 +18,8 @@ use ratatui::{
 use std::{
     collections::VecDeque,
     io::{self, Write},
+    ops::Range,
+    sync::{Arc, Mutex},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -41,19 +47,21 @@ pub(super) struct DrawFrame<'a> {
 }
 
 pub(super) struct Screen {
-    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: Terminal<AttachBackend>,
+    frame: FrameStdout,
     height: u16,
     restart_rows: u16,
     suggestion_rows: u16,
     speed_rows: u16,
     raw: bool,
-    output: VecDeque<Vec<ratatui::buffer::Cell>>,
+    output: VecDeque<Vec<Cell>>,
     // Rows before this boundary belong to output printed before this attachment.
     history_end: u16,
 }
 impl Screen {
     pub fn new(height: u16, speed: Vec<Line<'static>>) -> io::Result<Self> {
-        let mut backend = CrosstermBackend::new(io::stdout());
+        let frame = FrameStdout::new();
+        let mut backend = AttachBackend::new(frame.clone())?;
         let size = backend.size()?;
         let position = backend.get_cursor_position()?;
         let height = height.min(size.height).max(1);
@@ -73,6 +81,7 @@ impl Screen {
                     viewport: Viewport::Inline(viewport_height),
                 },
             )?,
+            frame,
             height,
             restart_rows: 0,
             suggestion_rows: 0,
@@ -81,29 +90,52 @@ impl Screen {
             output: VecDeque::new(),
             history_end: top,
         };
-        screen.terminal.clear()?;
+        let area = screen.terminal.get_frame().area();
+        screen
+            .terminal
+            .backend_mut()
+            .set_cursor_position((0, area.y))?;
+        screen
+            .terminal
+            .backend_mut()
+            .clear_region(ClearType::AfterCursor)?;
         crossterm::terminal::enable_raw_mode()?;
         screen.raw = true;
         Ok(screen)
     }
-    /// Caller pauses the keyboard reader while Ratatui queries the cursor position.
+    pub fn has_terminal_resized(&self) -> bool {
+        self.terminal.backend().has_resized()
+    }
+    /// Caller pauses the keyboard reader while Ratatui queries the cursor position on terminal resize.
+    pub fn sync_terminal_size(&mut self) -> io::Result<()> {
+        let size = self.terminal.backend_mut().refresh_size()?;
+        self.terminal.autoresize()?;
+        self.height = self.height.min(size.height.max(1));
+        Ok(())
+    }
     pub fn resize(&mut self, grow: bool) -> io::Result<()> {
         let size = self.terminal.size()?;
-        let target = if grow {
+        self.height = if grow {
             self.height.saturating_add(1)
         } else {
             self.height.saturating_sub(1)
         }
         .max(3)
         .min(size.height.max(1));
-        self.height = target;
-        self.resize_viewport(
-            target
-                .saturating_add(self.restart_rows)
-                .saturating_add(self.suggestion_rows)
-                .saturating_add(self.speed_rows)
-                .min(size.height.max(1)),
-        )
+        Ok(())
+    }
+    fn with_sync_frame(
+        &mut self,
+        render: impl FnOnce(&mut Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.frame.begin_sync()?;
+        match render(self) {
+            Ok(()) => self.frame.end_sync(),
+            Err(error) => {
+                self.frame.discard_deferred();
+                Err(error)
+            }
+        }
     }
     fn resize_viewport(&mut self, target: u16) -> io::Result<()> {
         let size = self.terminal.size()?;
@@ -111,15 +143,21 @@ impl Screen {
             return Ok(());
         }
         let previous = self.terminal.get_frame().area();
-        self.terminal.clear()?;
         let top = size.height.saturating_sub(target);
         let visible = self.output.len().min(top as usize) as u16;
         let start = top - visible;
         self.history_end = self.history_end.min(previous.y);
+        self.terminal.backend_mut().hide_cursor()?;
         // The cache owns only our output. Preserve unknown terminal rows by scrolling
         // them upward before a larger viewport or replay would occupy their cells.
         let preserve = self.history_end.saturating_sub(start);
         if preserve > 0 {
+            self.terminal
+                .backend_mut()
+                .set_cursor_position((0, previous.y))?;
+            self.terminal
+                .backend_mut()
+                .clear_region(ClearType::AfterCursor)?;
             self.terminal
                 .backend_mut()
                 .set_cursor_position((0, size.height.saturating_sub(1)))?;
@@ -133,25 +171,27 @@ impl Screen {
                 restored[(x as u16, y as u16)] = cell.clone();
             }
         }
-        for y in self.history_end..top {
-            self.terminal.backend_mut().set_cursor_position((0, y))?;
-            self.terminal
-                .backend_mut()
-                .clear_region(ratatui::backend::ClearType::UntilNewLine)?;
-        }
-        self.terminal
-            .backend_mut()
-            .draw(Buffer::empty(restored.area).diff(&restored).into_iter())?;
+        paint_history_rows(
+            self.terminal.backend_mut(),
+            self.history_end,
+            top,
+            size.width,
+            &restored,
+        )?;
         self.terminal.backend_mut().set_cursor_position((0, top))?;
+        let backend = AttachBackend::with_known_state(self.frame.clone(), size, Position::new(0, top));
         self.terminal = Terminal::with_options(
-            CrosstermBackend::new(io::stdout()),
+            backend,
             TerminalOptions {
                 viewport: Viewport::Inline(target),
             },
         )?;
         // Growing the viewport claims rows previously occupied by logs. A fresh
         // Terminal assumes blank cells, so explicitly clear the newly owned area.
-        self.terminal.clear()?;
+        self.terminal.backend_mut().set_cursor_position((0, top))?;
+        self.terminal
+            .backend_mut()
+            .clear_region(ClearType::AfterCursor)?;
         Ok(())
     }
     fn insert_before(
@@ -160,17 +200,18 @@ impl Screen {
         render: impl FnOnce(&mut Buffer),
     ) -> io::Result<()> {
         let limit = self.terminal.size()?.height as usize;
-        let output = &mut self.output;
         let previous_top = self.terminal.get_frame().area().y;
-        self.terminal.insert_before(height, |buffer| {
-            render(buffer);
-            remember(output, buffer, limit);
+        self.with_sync_frame(|screen| {
+            let output = &mut screen.output;
+            screen.terminal.insert_before(height, |buffer| {
+                render(buffer);
+                remember(output, buffer, limit);
+            })
         })?;
         self.scrolled_output(height, previous_top);
         Ok(())
     }
     pub fn line(&mut self, line: Line<'_>) -> io::Result<()> {
-        self.terminal.autoresize()?;
         let width = self.terminal.size()?.width.max(1);
         let paragraph = Paragraph::new(line).wrap(Wrap { trim: false });
         let height = paragraph.line_count(width).max(1).min(u16::MAX as usize) as u16;
@@ -194,7 +235,6 @@ impl Screen {
         first: bool,
         last: bool,
     ) -> io::Result<()> {
-        self.terminal.autoresize()?;
         let width = self.terminal.size()?.width.max(1);
         let (widget, height, _) = response(label, name, origin, text, width, first, last);
         self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
@@ -205,13 +245,11 @@ impl Screen {
         role: Role,
         lines: Vec<Line<'_>>,
     ) -> io::Result<()> {
-        self.terminal.autoresize()?;
         let width = self.terminal.size()?.width.max(1);
         let (widget, height) = exit_report_widget(title, role, lines, width);
         self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
     }
     pub fn restart_report(&mut self, attempt: u32, lines: Vec<Line<'_>>) -> io::Result<()> {
-        self.terminal.autoresize()?;
         let width = self.terminal.size()?.width.max(1);
         let (widget, height) = restart_report_widget(attempt, lines, width);
         self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
@@ -239,7 +277,6 @@ impl Screen {
             suggestions,
             speed,
         } = frame_data;
-        self.terminal.autoresize()?;
         let size = self.terminal.size()?;
         let speed = Paragraph::new(speed)
             .style(style(Role::Muted))
@@ -265,35 +302,44 @@ impl Screen {
             _ => 0,
         };
         let available = after_speed.saturating_sub(self.restart_rows);
-        let mut row_height = 0usize;
-        let mut selected_start = 0usize;
-        let mut selected_end = 0usize;
-        for (index, line) in suggestions.rows.iter().enumerate() {
-            let height = Paragraph::new(line.clone())
-                .wrap(Wrap { trim: false })
-                .line_count(content_width);
-            if suggestions.selected == Some(index) {
-                selected_start = row_height;
-                selected_end = row_height.saturating_add(height);
-            }
-            row_height = row_height.saturating_add(height);
-        }
-        self.suggestion_rows = if row_height == 0 || available < 2 {
+        self.suggestion_rows = if suggestions.panel_rows == 0 || available < 2 {
             0
         } else {
-            row_height.saturating_add(1).min(available as usize) as u16
+            suggestions
+                .panel_rows
+                .saturating_add(1)
+                .min(available as usize) as u16
         };
-        let scroll = selected_end
-            .saturating_sub(self.suggestion_rows.saturating_sub(1) as usize)
-            .min(selected_start)
-            .min(u16::MAX as usize) as u16;
-        self.resize_viewport(
-            self.height
-                .saturating_add(self.restart_rows)
-                .saturating_add(self.suggestion_rows)
-                .saturating_add(self.speed_rows)
-                .min(size.height.max(1)),
-        )?;
+        let scroll = if self.suggestion_rows > 1
+            && let Some(selected_index) = suggestions.selected
+        {
+            let mut row_height = 0usize;
+            let mut selected_start = 0usize;
+            let mut selected_end = 0usize;
+            for (index, line) in suggestions.rows.iter().enumerate() {
+                let height = Paragraph::new(line.clone())
+                    .wrap(Wrap { trim: false })
+                    .line_count(content_width);
+                if index == selected_index {
+                    selected_start = row_height;
+                    selected_end = row_height.saturating_add(height);
+                    break;
+                }
+                row_height = row_height.saturating_add(height);
+            }
+            selected_end
+                .saturating_sub(self.suggestion_rows.saturating_sub(1) as usize)
+                .min(selected_start)
+                .min(u16::MAX as usize) as u16
+        } else {
+            0
+        };
+        let target_viewport = self
+            .height
+            .saturating_add(self.restart_rows)
+            .saturating_add(self.suggestion_rows)
+            .saturating_add(self.speed_rows)
+            .min(size.height.max(1));
         let leading_spaces = draft.len() - draft.trim_start_matches(' ').len();
         let diagnostic = suggestions.diagnostic.as_ref();
         let leading_warning = "Leading spaces: Minecraft may not recognize this command";
@@ -346,97 +392,108 @@ impl Screen {
             spans.push(Span::raw(&draft[leading_spaces..]));
         }
         let content = Line::from(spans);
-        self.terminal.draw(|frame| {
-            let [restart_area, hints, input, footer, traffic] = Layout::vertical([
-                Constraint::Length(self.restart_rows),
-                Constraint::Length(self.suggestion_rows),
-                Constraint::Min(1),
-                Constraint::Length(1),
-                Constraint::Length(self.speed_rows),
-            ])
-            .areas(frame.area());
-            if let Some(view) = restart
-                && restart_area.height > 0
-            {
-                let gauge = Gauge::default()
-                    .use_unicode(true)
-                    .gauge_style(style(Role::Primary))
-                    .ratio(view.ratio.clamp(0.0, 1.0))
-                    .label(view.countdown_label);
-                if restart_area.height >= 3 {
-                    let block = restart_block(view.attempt);
-                    let inner = block.inner(restart_area);
-                    frame.render_widget(block, restart_area);
-                    if inner.height >= 2 {
-                        let [info_area, gauge_area] = Layout::vertical([
-                            Constraint::Min(1),
-                            Constraint::Length(1),
-                        ])
-                        .areas(inner);
-                        frame.render_widget(
-                            Paragraph::new(view.lines).wrap(Wrap { trim: false }),
-                            info_area,
-                        );
-                        frame.render_widget(gauge, gauge_area);
-                    } else if inner.height == 1 {
-                        frame.render_widget(gauge, inner);
+        self.with_sync_frame(|screen| {
+            screen.resize_viewport(target_viewport)?;
+            let restart_rows = screen.restart_rows;
+            let suggestion_rows = screen.suggestion_rows;
+            let speed_rows = screen.speed_rows;
+            screen.terminal.draw(|frame| {
+                let [restart_area, hints, input, footer, traffic] = Layout::vertical([
+                    Constraint::Length(restart_rows),
+                    Constraint::Length(suggestion_rows),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Length(speed_rows),
+                ])
+                .areas(frame.area());
+                if let Some(view) = restart
+                    && restart_area.height > 0
+                {
+                    let gauge = Gauge::default()
+                        .use_unicode(true)
+                        .gauge_style(style(Role::Primary))
+                        .ratio(view.ratio.clamp(0.0, 1.0))
+                        .label(view.countdown_label);
+                    if restart_area.height >= 3 {
+                        let block = restart_block(view.attempt);
+                        let inner = block.inner(restart_area);
+                        frame.render_widget(block, restart_area);
+                        if inner.height >= 2 {
+                            let [info_area, gauge_area] = Layout::vertical([
+                                Constraint::Min(1),
+                                Constraint::Length(1),
+                            ])
+                            .areas(inner);
+                            frame.render_widget(
+                                Paragraph::new(view.lines).wrap(Wrap { trim: false }),
+                                info_area,
+                            );
+                            frame.render_widget(gauge, gauge_area);
+                        } else if inner.height == 1 {
+                            frame.render_widget(gauge, inner);
+                        }
+                    } else {
+                        frame.render_widget(gauge, restart_area);
                     }
-                } else {
-                    frame.render_widget(gauge, restart_area);
                 }
-            }
-            let hint_frame = Block::new()
-                .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
-                .border_style(style(Role::Muted))
-                .title(Line::styled(suggestions.title, style(Role::Muted)))
-                .padding(Padding::horizontal(1));
-            frame.render_widget(
-                Paragraph::new(suggestions.rows)
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll, 0))
-                    .block(hint_frame),
-                hints,
-            );
-            let width = input.width.saturating_sub(4) as usize;
-            let cursor_width = UnicodeWidthStr::width(&draft[..cursor]);
-            let horizontal = cursor_width.saturating_sub(width.saturating_sub(1));
-            let mut input_block = panel(title, true).padding(Padding::horizontal(1));
-            if confirming {
-                input_block = input_block.border_style(style(Role::Warning));
-            }
-            frame.render_widget(
-                Paragraph::new(content)
-                    .block(input_block)
-                    .scroll((0, horizontal.min(u16::MAX as usize) as u16)),
-                input,
-            );
-            let footer_widget = if partial.is_empty() {
-                Paragraph::new(status)
-            } else {
-                Paragraph::new(partial).style(style(Role::Muted))
-            };
-            frame.render_widget(footer_widget, footer);
-            frame.render_widget(speed, traffic);
-            if input.width > 4 && input.height > 1 {
-                frame.set_cursor_position((
-                    input.x
-                        + 2
-                        + cursor_width
-                            .saturating_sub(horizontal)
-                            .min(width.saturating_sub(1)) as u16,
-                    input.y + 1,
-                ));
-            }
-        })?;
-        Ok(())
+                if hints.height > 0 {
+                    let hint_frame = Block::new()
+                        .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
+                        .border_style(style(Role::Muted))
+                        .title(Line::styled(suggestions.title, style(Role::Muted)))
+                        .padding(Padding::horizontal(1));
+                    frame.render_widget(
+                        Paragraph::new(suggestions.rows)
+                            .wrap(Wrap { trim: false })
+                            .scroll((scroll, 0))
+                            .block(hint_frame),
+                        hints,
+                    );
+                }
+                let width = input.width.saturating_sub(4) as usize;
+                let cursor_width = UnicodeWidthStr::width(&draft[..cursor]);
+                let horizontal = cursor_width.saturating_sub(width.saturating_sub(1));
+                let mut input_block = panel(title, true).padding(Padding::horizontal(1));
+                if confirming {
+                    input_block = input_block.border_style(style(Role::Warning));
+                }
+                frame.render_widget(
+                    Paragraph::new(content)
+                        .block(input_block)
+                        .scroll((0, horizontal.min(u16::MAX as usize) as u16)),
+                    input,
+                );
+                let footer_widget = if partial.is_empty() {
+                    Paragraph::new(status)
+                } else {
+                    Paragraph::new(partial).style(style(Role::Muted))
+                };
+                frame.render_widget(footer_widget, footer);
+                frame.render_widget(speed, traffic);
+                if input.width > 4 && input.height > 1 {
+                    frame.set_cursor_position((
+                        input.x
+                            + 2
+                            + cursor_width
+                                .saturating_sub(horizontal)
+                                .min(width.saturating_sub(1)) as u16,
+                        input.y + 1,
+                    ));
+                }
+            })?;
+            Ok(())
+        })
     }
 }
 impl Drop for Screen {
     fn drop(&mut self) {
-        let _ = self.terminal.clear();
         let area = self.terminal.get_frame().area();
-        let _ = self.terminal.backend_mut().set_cursor_position((0, area.y));
+        self.frame.discard_deferred();
+        let backend = self.terminal.backend_mut();
+        let _ = backend.set_cursor_position((0, area.y));
+        let _ = backend.clear_region(ClearType::AfterCursor);
         let _ = self.terminal.show_cursor();
+        let _ = self.terminal.backend_mut().flush();
         if self.raw {
             let _ = crossterm::terminal::disable_raw_mode();
         }
@@ -660,11 +717,235 @@ pub(crate) const fn modifier_name() -> &'static str {
     }
 }
 
-fn remember(output: &mut VecDeque<Vec<ratatui::buffer::Cell>>, buffer: &Buffer, limit: usize) {
+fn remember(output: &mut VecDeque<Vec<Cell>>, buffer: &Buffer, limit: usize) {
     for row in buffer.content.chunks(buffer.area.width.max(1) as usize) {
         output.push_back(row.to_vec());
         while output.len() > limit {
             output.pop_front();
         }
+    }
+}
+
+fn paint_history_rows(
+    backend: &mut AttachBackend,
+    history_end: u16,
+    top: u16,
+    width: u16,
+    restored: &Buffer,
+) -> io::Result<()> {
+    let default_cell = Cell::default();
+    for y in history_end..top {
+        if y < restored.area.top() || y >= restored.area.bottom() {
+            backend.set_cursor_position((0, y))?;
+            backend.clear_region(ClearType::UntilNewLine)?;
+            continue;
+        }
+        let mut row_end = 0u16;
+        let mut x = 0u16;
+        while x < width {
+            let cell = &restored[(x, y)];
+            let cell_width = UnicodeWidthStr::width(cell.symbol()).max(1) as u16;
+            if x.saturating_add(cell_width) > width {
+                break;
+            }
+            if cell != &default_cell {
+                row_end = x.saturating_add(cell_width);
+            }
+            x = x.saturating_add(cell_width);
+        }
+        if row_end > 0 {
+            let mut cells = Vec::with_capacity(row_end as usize);
+            let mut x = 0u16;
+            while x < row_end {
+                let cell = &restored[(x, y)];
+                let cell_width = UnicodeWidthStr::width(cell.symbol()).max(1) as u16;
+                if x.saturating_add(cell_width) > width {
+                    break;
+                }
+                cells.push((x, y, cell));
+                x = x.saturating_add(cell_width);
+            }
+            backend.draw(cells.into_iter())?;
+        }
+        if row_end < width {
+            backend.set_cursor_position((row_end, y))?;
+            backend.clear_region(ClearType::UntilNewLine)?;
+        }
+    }
+    Ok(())
+}
+
+struct FrameBuffer {
+    buffer: Vec<u8>,
+    deferred: bool,
+}
+
+/// Shared stdout buffer so synchronized frames flush in a single write syscall even across
+/// inline viewport recreation.
+#[derive(Clone)]
+struct FrameStdout {
+    inner: Arc<Mutex<FrameBuffer>>,
+}
+
+impl FrameStdout {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(FrameBuffer {
+                buffer: Vec::with_capacity(8192),
+                deferred: false,
+            })),
+        }
+    }
+
+    fn begin_sync(&self) -> io::Result<()> {
+        let mut state = self.inner.lock().unwrap();
+        state.deferred = true;
+        queue!(state.buffer, BeginSynchronizedUpdate)
+    }
+
+    fn end_sync(&self) -> io::Result<()> {
+        let mut state = self.inner.lock().unwrap();
+        queue!(state.buffer, EndSynchronizedUpdate)?;
+        state.deferred = false;
+        flush_buffer(&mut state.buffer)
+    }
+
+    fn discard_deferred(&self) {
+        let mut state = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.deferred {
+            state.buffer.clear();
+            state.deferred = false;
+        }
+    }
+}
+
+fn flush_buffer(buffer: &mut Vec<u8>) -> io::Result<()> {
+    if buffer.is_empty() {
+        return Ok(());
+    }
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    let result = lock.write_all(buffer).and_then(|()| lock.flush());
+    buffer.clear();
+    result
+}
+
+impl Write for FrameStdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.lock().unwrap().buffer.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut state = self.inner.lock().unwrap();
+        if state.deferred {
+            Ok(())
+        } else {
+            flush_buffer(&mut state.buffer)
+        }
+    }
+}
+
+/// Crossterm backend wrapper that buffers frames, caches terminal size until explicitly synced,
+/// and avoids redundant DSR cursor queries when the cursor was just positioned by `Screen`.
+struct AttachBackend {
+    inner: CrosstermBackend<FrameStdout>,
+    cached_size: Size,
+    override_cursor: Option<Position>,
+}
+
+impl AttachBackend {
+    fn new(writer: FrameStdout) -> io::Result<Self> {
+        let inner = CrosstermBackend::new(writer);
+        let cached_size = inner.size()?;
+        Ok(Self {
+            inner,
+            cached_size,
+            override_cursor: None,
+        })
+    }
+
+    fn with_known_state(writer: FrameStdout, size: Size, cursor: Position) -> Self {
+        Self {
+            inner: CrosstermBackend::new(writer),
+            cached_size: size,
+            override_cursor: Some(cursor),
+        }
+    }
+
+    fn has_resized(&self) -> bool {
+        self.inner
+            .size()
+            .is_ok_and(|size| size != self.cached_size)
+    }
+
+    fn refresh_size(&mut self) -> io::Result<Size> {
+        self.cached_size = self.inner.size()?;
+        Ok(self.cached_size)
+    }
+}
+
+impl Backend for AttachBackend {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        self.inner.draw(content)
+    }
+
+    fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        self.inner.append_lines(n)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.inner.hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.inner.show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        if let Some(position) = self.override_cursor.take() {
+            return Ok(position);
+        }
+        self.inner.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        self.inner.set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.inner.clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        self.inner.clear_region(clear_type)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        Ok(self.cached_size)
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        self.inner.window_size()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Backend::flush(&mut self.inner)
+    }
+
+    fn scroll_region_up(&mut self, region: Range<u16>, amount: u16) -> io::Result<()> {
+        self.inner.scroll_region_up(region, amount)
+    }
+
+    fn scroll_region_down(&mut self, region: Range<u16>, amount: u16) -> io::Result<()> {
+        self.inner.scroll_region_down(region, amount)
     }
 }

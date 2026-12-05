@@ -283,6 +283,17 @@ impl Display {
         }
         Ok(())
     }
+    pub fn has_terminal_resized(&self) -> bool {
+        self.screen
+            .as_ref()
+            .is_some_and(inline::Screen::has_terminal_resized)
+    }
+    pub fn sync_terminal_size(&mut self) -> Result<()> {
+        if let Some(screen) = &mut self.screen {
+            screen.sync_terminal_size()?;
+        }
+        Ok(())
+    }
     pub fn builtin_hints(
         &mut self,
         definitions: impl Iterator<Item = (&'static str, &'static str)>,

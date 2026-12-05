@@ -303,7 +303,7 @@ pub(super) async fn flow(
     let mut restart_redraw = tokio::time::interval(Duration::from_millis(50));
     restart_redraw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     {
-        let _keyboard = reader.pause();
+        sync_terminal_size(&mut display, &reader)?;
         if let State::Restarting {
             previous_exit,
             rule,
@@ -368,7 +368,7 @@ pub(super) async fn flow(
             && commands_finished
             && let Some(exit) = display.state.exit_reason().cloned()
         {
-            let _keyboard = reader.pause();
+            sync_terminal_size(&mut display, &reader)?;
             if exit_reported_for_generation {
                 display.notice("restart", "Auto-restart stopped; exiting")?;
             } else {
@@ -382,7 +382,7 @@ pub(super) async fn flow(
             },
             _ = restart_redraw.tick(), if matches!(display.state, State::Restarting { .. }) => {},
             diagnostic = display.diagnostics.recv(), if diagnostics_open => {
-                let _keyboard = reader.pause();
+                sync_terminal_size(&mut display, &reader)?;
                 match diagnostic {
                     Some((bytes, dropped)) => display.diagnostic(&bytes, dropped)?,
                     None => diagnostics_open = false,
@@ -400,7 +400,7 @@ pub(super) async fn flow(
                 }
             }
             command = commands.join_next(), if !commands.is_empty() => {
-                let _keyboard = reader.pause();
+                sync_terminal_size(&mut display, &reader)?;
                 match command.context("console command disappeared")? {
                     Ok((id, Ok(result))) => {
                         if result.status != CommandStatus::Accepted {
@@ -413,7 +413,7 @@ pub(super) async fn flow(
                 }
             }
             action = actions.join_next(), if !actions.is_empty() => {
-                let _keyboard = reader.pause();
+                sync_terminal_size(&mut display, &reader)?;
                 match action.context("control action disappeared")? {
                     Ok((id, Ok(Action::Command(result)))) => {
                         if result.status != CommandStatus::Accepted {
@@ -429,7 +429,7 @@ pub(super) async fn flow(
                 }
             }
             event = events.recv() => {
-                let _keyboard = reader.pause();
+                sync_terminal_size(&mut display, &reader)?;
                 match event {
                 Some(Update::History(lines)) => {
                     if !lines.is_empty() { display.history_divider()?; }
@@ -524,131 +524,153 @@ pub(super) async fn flow(
                 }
             },
             input = reader.events.recv(), if !detaching => {
-                let mut submitted_line: Option<(String, bool)> = None;
-                match input {
-                    None | Some(Input::Eof) => {
-                        display.clear_confirmation();
-                        detaching = true;
-                    }
-                    Some(Input::Error(error)) => return Err(error).context("attach input failed; Java was not stopped automatically"),
-                    Some(Input::Line(text)) => submitted_line = Some((text, false)),
-                    Some(Input::Key(key)) if key.code == KeyCode::Enter && key.kind == KeyEventKind::Repeat => {},
-                    Some(Input::Key(key)) if key.kind != KeyEventKind::Release => {
-                        let is_plain_enter = key.code == KeyCode::Enter
-                            && key.kind == KeyEventKind::Press
-                            && !key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER);
-                        if !is_plain_enter {
+                // Coalesce immediately queued key events before redrawing so slow TTYs skip stale frames.
+                let mut current = input;
+                let mut processed = 0usize;
+                loop {
+                    let mut submitted_line: Option<(String, bool)> = None;
+                    match current {
+                        None | Some(Input::Eof) => {
                             display.clear_confirmation();
+                            detaching = true;
                         }
-                        if key.modifiers.contains(KeyModifiers::ALT) && matches!(key.code, KeyCode::Up | KeyCode::Down) {
-                            let _keyboard = reader.pause();
-                            display.resize_input(key.code == KeyCode::Up)?;
-                        } else if key.modifiers.contains(KeyModifiers::CONTROL) {
-                            match key.code {
-                                KeyCode::Char('d') => detaching = true,
-                                KeyCode::Char('c') => spawn_interrupt(&mut actions, &mut submitted, executor.clone(), reference.clone(), listener_id.clone()),
-                                _ => {},
+                        Some(Input::Error(error)) => return Err(error).context("attach input failed; Java was not stopped automatically"),
+                        Some(Input::Line(text)) => submitted_line = Some((text, false)),
+                        Some(Input::Key(key)) if key.code == KeyCode::Enter && key.kind == KeyEventKind::Repeat => {},
+                        Some(Input::Key(key)) if key.kind != KeyEventKind::Release => {
+                            let is_plain_enter = key.code == KeyCode::Enter
+                                && key.kind == KeyEventKind::Press
+                                && !key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER);
+                            if !is_plain_enter {
+                                display.clear_confirmation();
+                            }
+                            if key.modifiers.contains(KeyModifiers::ALT) && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                                sync_terminal_size(&mut display, &reader)?;
+                                display.resize_input(key.code == KeyCode::Up)?;
+                            } else if key.modifiers.contains(KeyModifiers::CONTROL) {
+                                match key.code {
+                                    KeyCode::Char('d') => detaching = true,
+                                    KeyCode::Char('c') => spawn_interrupt(&mut actions, &mut submitted, executor.clone(), reference.clone(), listener_id.clone()),
+                                    _ => {},
+                                }
+                            } else {
+                                match key.code {
+                                    KeyCode::Enter if is_plain_enter => { submitted_line = Some((display.draft.clone(), true)); }
+                                    KeyCode::Tab => { command_history.reset(); display.accept_suggestion(); }
+                                    KeyCode::Up | KeyCode::Down => {
+                                        let down = key.code == KeyCode::Down;
+                                        if command_history.navigate(&mut display.draft, down) {
+                                            display.cursor = display.draft.len();
+                                            display.reset_suggestion();
+                                        } else {
+                                            display.move_suggestion(down);
+                                        }
+                                    }
+                                    KeyCode::Char(ch) if display.draft.len() + ch.len_utf8() <= 16 * 1024 => { command_history.reset(); display.reset_suggestion(); display.draft.insert(display.cursor, ch); display.cursor += ch.len_utf8(); }
+                                    KeyCode::Backspace if display.cursor > 0 => { command_history.reset(); display.reset_suggestion(); let previous = previous(&display.draft, display.cursor); display.draft.drain(previous..display.cursor); display.cursor = previous; }
+                                    KeyCode::Delete if display.cursor < display.draft.len() => { command_history.reset(); display.reset_suggestion(); let next = next(&display.draft, display.cursor); display.draft.drain(display.cursor..next); }
+                                    KeyCode::Left => display.cursor = previous(&display.draft, display.cursor),
+                                    KeyCode::Right => display.cursor = next(&display.draft, display.cursor),
+                                    KeyCode::Home => display.cursor = 0,
+                                    KeyCode::End => display.cursor = display.draft.len(),
+                                    _ => {},
+                                }
+                            }
+                        }
+                        Some(Input::Key(_)) => {},
+                    }
+                    let had_submission = submitted_line.is_some();
+                    if let Some((mut text, from_tui_enter)) = submitted_line {
+                        let builtin = builtin::parse(&text);
+                        let needs_server_done = !display.is_raw()
+                            && (matches!(builtin, Some(builtin::Builtin::Stop))
+                                || (builtin.is_none() && !text.is_empty()));
+                        let proceed = if needs_server_done {
+                            let builtin_name =
+                                matches!(builtin, Some(builtin::Builtin::Stop)).then_some("@stop");
+                            match display.check_send_recommendation(&text, builtin_name) {
+                                SendDecision::Send => true,
+                                SendDecision::NeedsConfirmation { reason } => {
+                                    if !from_tui_enter {
+                                        sync_terminal_size(&mut display, &reader)?;
+                                        display.notice(
+                                            "confirm",
+                                            &format!(
+                                                "{reason}; send the same command again within 3s to force send"
+                                            ),
+                                        )?;
+                                    }
+                                    false
+                                }
                             }
                         } else {
-                            match key.code {
-                                KeyCode::Enter if is_plain_enter => { submitted_line = Some((display.draft.clone(), true)); }
-                                KeyCode::Tab => { command_history.reset(); display.accept_suggestion(); }
-                                KeyCode::Up | KeyCode::Down => {
-                                    let down = key.code == KeyCode::Down;
-                                    if command_history.navigate(&mut display.draft, down) {
-                                        display.cursor = display.draft.len();
-                                        display.reset_suggestion();
-                                    } else {
-                                        display.move_suggestion(down);
-                                    }
+                            display.clear_confirmation();
+                            true
+                        };
+                        if proceed {
+                            if from_tui_enter {
+                                display.draft.clear();
+                                display.cursor = 0;
+                                display.reset_suggestion();
+                            }
+                            if display.is_tui() {
+                                command_history.record(&text);
+                            }
+                            if matches!(builtin, Some(builtin::Builtin::Detach)) { detaching = true; }
+                            else if matches!(builtin, Some(builtin::Builtin::Speed)) {
+                                sync_terminal_size(&mut display, &reader)?;
+                                display.toggle_speed(executor.traffic_stats())?;
+                            }
+                            else if let Some(builtin::Builtin::Debug(args)) = builtin {
+                                sync_terminal_size(&mut display, &reader)?;
+                                display.debug_command(args)?;
+                            }
+                            else if matches!(builtin, Some(builtin::Builtin::Kill)) {
+                                ensure!(actions.len() < 32, "too many pending control actions; Java was not stopped automatically");
+                                let executor = executor.clone();
+                                let reference = reference.clone();
+                                let listener_id = listener_id.clone();
+                                let id = uuid::Uuid::new_v4().to_string();
+                                submitted.insert(id.clone());
+                                actions.spawn(async move {
+                                    let result = shim_support::send_kill(&executor, &reference, &listener_id, id.clone()).await.map(Action::Kill);
+                                    (id, result)
+                                });
+                            } else if !text.is_empty() {
+                                if matches!(builtin, Some(builtin::Builtin::Stop)) {
+                                    text = "stop".into();
+                                } else if text.strip_prefix('@').and_then(builtin::parse).is_some() {
+                                    text.remove(0);
                                 }
-                                KeyCode::Char(ch) if display.draft.len() + ch.len_utf8() <= 16 * 1024 => { command_history.reset(); display.reset_suggestion(); display.draft.insert(display.cursor, ch); display.cursor += ch.len_utf8(); }
-                                KeyCode::Backspace if display.cursor > 0 => { command_history.reset(); display.reset_suggestion(); let previous = previous(&display.draft, display.cursor); display.draft.drain(previous..display.cursor); display.cursor = previous; }
-                                KeyCode::Delete if display.cursor < display.draft.len() => { command_history.reset(); display.reset_suggestion(); let next = next(&display.draft, display.cursor); display.draft.drain(display.cursor..next); }
-                                KeyCode::Left => display.cursor = previous(&display.draft, display.cursor),
-                                KeyCode::Right => display.cursor = next(&display.draft, display.cursor),
-                                KeyCode::Home => display.cursor = 0,
-                                KeyCode::End => display.cursor = display.draft.len(),
-                                _ => {},
+                                ensure!(pending.len() + commands.len() < 32, "too many pending console commands; Java was not stopped automatically");
+                                pending.push_back(text);
                             }
                         }
                     }
-                    Some(Input::Key(_)) => {},
-                }
-                if let Some((mut text, from_tui_enter)) = submitted_line {
-                    let builtin = builtin::parse(&text);
-                    let needs_server_done = !display.is_raw()
-                        && (matches!(builtin, Some(builtin::Builtin::Stop))
-                            || (builtin.is_none() && !text.is_empty()));
-                    let proceed = if needs_server_done {
-                        let builtin_name =
-                            matches!(builtin, Some(builtin::Builtin::Stop)).then_some("@stop");
-                        match display.check_send_recommendation(&text, builtin_name) {
-                            SendDecision::Send => true,
-                            SendDecision::NeedsConfirmation { reason } => {
-                                if !from_tui_enter {
-                                    let _keyboard = reader.pause();
-                                    display.notice(
-                                        "confirm",
-                                        &format!(
-                                            "{reason}; send the same command again within 3s to force send"
-                                        ),
-                                    )?;
-                                }
-                                false
-                            }
-                        }
-                    } else {
-                        display.clear_confirmation();
-                        true
-                    };
-                    if proceed {
-                        if from_tui_enter {
-                            display.draft.clear();
-                            display.cursor = 0;
-                            display.reset_suggestion();
-                        }
-                        if display.is_tui() {
-                            command_history.record(&text);
-                        }
-                        if matches!(builtin, Some(builtin::Builtin::Detach)) { detaching = true; }
-                        else if matches!(builtin, Some(builtin::Builtin::Speed)) {
-                            let _keyboard = reader.pause();
-                            display.toggle_speed(executor.traffic_stats())?;
-                        }
-                        else if let Some(builtin::Builtin::Debug(args)) = builtin {
-                            let _keyboard = reader.pause();
-                            display.debug_command(args)?;
-                        }
-                        else if matches!(builtin, Some(builtin::Builtin::Kill)) {
-                            ensure!(actions.len() < 32, "too many pending control actions; Java was not stopped automatically");
-                            let executor = executor.clone();
-                            let reference = reference.clone();
-                            let listener_id = listener_id.clone();
-                            let id = uuid::Uuid::new_v4().to_string();
-                            submitted.insert(id.clone());
-                            actions.spawn(async move {
-                                let result = shim_support::send_kill(&executor, &reference, &listener_id, id.clone()).await.map(Action::Kill);
-                                (id, result)
-                            });
-                        } else if !text.is_empty() {
-                            if matches!(builtin, Some(builtin::Builtin::Stop)) {
-                                text = "stop".into();
-                            } else if text.strip_prefix('@').and_then(builtin::parse).is_some() {
-                                text.remove(0);
-                            }
-                            ensure!(pending.len() + commands.len() < 32, "too many pending console commands; Java was not stopped automatically");
-                            pending.push_back(text);
-                        }
+                    processed += 1;
+                    // Only coalesce TUI keystrokes; stop after any submission so confirmation UI
+                    // renders and outer loop dispatches pending commands fairly.
+                    if !display.is_tui() || detaching || had_submission || processed >= 64 {
+                        break;
+                    }
+                    match reader.events.try_recv() {
+                        Ok(next_event) => current = Some(next_event),
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => current = None,
                     }
                 }
             }
         }
-        {
-            let _keyboard = reader.pause();
-            display.draw(executor.traffic_stats())?;
-        }
+        sync_terminal_size(&mut display, &reader)?;
+        display.draw(executor.traffic_stats())?;
     }
+}
+fn sync_terminal_size(display: &mut Display, reader: &input::Reader) -> Result<()> {
+    if display.has_terminal_resized() {
+        let _keyboard = reader.pause();
+        display.sync_terminal_size()?;
+    }
+    Ok(())
 }
 fn previous(text: &str, cursor: usize) -> usize {
     text[..cursor]
