@@ -3,7 +3,7 @@
 use anyhow::{Result, ensure};
 use mcpm_exec::{
     operation::{Operation, StreamingOutput},
-    service::control::{LogInput, LogRecord},
+    service::control::{LogEvent, LogInput, LogRecord},
 };
 use std::{
     fmt::Write,
@@ -23,7 +23,8 @@ use tracing_subscriber::{
     registry::LookupSpan,
 };
 
-static HUB: LazyLock<broadcast::Sender<LogRecord>> = LazyLock::new(|| broadcast::channel(1024).0);
+static LOG_HUB: LazyLock<broadcast::Sender<LogRecord>> =
+    LazyLock::new(|| broadcast::channel(1024).0);
 
 pub fn init(level: &str, ansi: bool) -> Result<()> {
     let filter = parse_level_filter(level)?;
@@ -68,7 +69,7 @@ pub struct Logs;
 impl Operation for Logs {
     const ID: &'static str = "mcpmd.logs";
     type Input = LogInput;
-    type Output = StreamingOutput<LogRecord>;
+    type Output = StreamingOutput<LogEvent>;
     async fn run(input: LogInput) -> Result<Self::Output> {
         let selected = input.level.to_ascii_uppercase();
         ensure!(
@@ -79,27 +80,56 @@ impl Operation for Logs {
             "invalid log level {}",
             input.level
         );
-        let mut receive = HUB.subscribe();
+        let mut log_rx = LOG_HUB.subscribe();
+        let mut broadcast_rx = mcpm_exec::broadcast::subscribe();
         Ok(StreamingOutput::new(move |sender| async move {
+            let mut broadcast_closed = false;
+            let mut log_closed = false;
             loop {
-                match receive.recv().await {
-                    Ok(record) if rank(&record.level) <= rank(&selected) => {
-                        sender.send(record).await?
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(count)) => {
-                        sender
-                            .send(LogRecord {
-                                timestamp: timestamp(),
-                                level: "WARN".into(),
-                                target: module_path!().into(),
-                                message: format!(
-                                    "{count} remote log records expired before delivery"
-                                ),
-                            })
-                            .await?;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                if broadcast_closed && log_closed {
+                    return Ok(());
+                }
+                tokio::select! {
+                    biased;
+                    result = broadcast_rx.recv(), if !broadcast_closed => match result {
+                        Ok(record) => sender.send(LogEvent::Broadcast(record)).await?,
+                        Err(broadcast::error::RecvError::Lagged(count)) => {
+                            sender
+                                .send(LogEvent::Log(LogRecord {
+                                    timestamp: timestamp(),
+                                    level: "WARN".into(),
+                                    target: module_path!().into(),
+                                    message: format!(
+                                        "{count} remote broadcast records expired before delivery"
+                                    ),
+                                }))
+                                .await?;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {
+                            broadcast_closed = true;
+                        }
+                    },
+                    result = log_rx.recv(), if !log_closed => match result {
+                        Ok(record) if rank(&record.level) <= rank(&selected) => {
+                            sender.send(LogEvent::Log(record)).await?
+                        }
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Lagged(count)) => {
+                            sender
+                                .send(LogEvent::Log(LogRecord {
+                                    timestamp: timestamp(),
+                                    level: "WARN".into(),
+                                    target: module_path!().into(),
+                                    message: format!(
+                                        "{count} remote log records expired before delivery"
+                                    ),
+                                }))
+                                .await?;
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {
+                            log_closed = true;
+                        }
+                    },
                 }
             }
         }))
@@ -127,7 +157,7 @@ fn timestamp() -> String {
 struct Capture;
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
     fn on_event(&self, event: &tracing::Event<'_>, context: Context<'_, S>) {
-        if HUB.receiver_count() == 0 {
+        if LOG_HUB.receiver_count() == 0 {
             return;
         }
         let mut fields = Fields(String::new());
@@ -137,7 +167,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
                 let _ = write!(fields.0, " [{}]", span.name());
             }
         }
-        let _ = HUB.send(LogRecord {
+        let _ = LOG_HUB.send(LogRecord {
             timestamp: timestamp(),
             level: event.metadata().level().as_str().into(),
             target: event.metadata().target().into(),
@@ -155,6 +185,64 @@ impl Visit for Fields {
             self.0.push_str(value);
         } else {
             let _ = write!(self.0, " {}={value}", field.name());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mcpm_exec::service::control::{BroadcastLevel, BroadcastRecord, LogEvent, LogInput};
+    use mcpm_rich::rich;
+
+    use super::{LOG_HUB, LogRecord, Logs, Operation};
+
+    #[tokio::test]
+    async fn broadcast_survives_log_hub_overflow_even_when_level_off() {
+        let mut stream = Logs::run(LogInput {
+            level: "off".into(),
+        })
+        .await
+        .expect("logs operation should accept level=off");
+
+        // Overflow LOG_HUB (>1024 records) so log_rx enters RecvError::Lagged.
+        for index in 0..1100 {
+            let _ = LOG_HUB.send(LogRecord {
+                timestamp: index.to_string(),
+                level: "INFO".into(),
+                target: "mcpmd::tests".into(),
+                message: format!("noise {index}"),
+            });
+        }
+
+        let expected = BroadcastRecord {
+            key: Some("mirror:overflow-test".into()),
+            level: BroadcastLevel::Warning,
+            message: rich!("Primary mirror failed; switched to `backup.example`."),
+        };
+        mcpm_exec::broadcast::emit(expected.clone());
+
+        let first = stream
+            .next()
+            .await
+            .expect("stream should yield an event")
+            .expect("broadcast event should succeed");
+        match first {
+            LogEvent::Broadcast(actual) => assert_eq!(actual, expected),
+            LogEvent::Log(other) => panic!("expected broadcast before log lag, got {other:?}"),
+        }
+
+        let second = stream
+            .next()
+            .await
+            .expect("stream should remain open after broadcast")
+            .expect("lag warning should succeed");
+        match second {
+            LogEvent::Log(record) => assert!(
+                record.message.contains("expired before delivery"),
+                "expected log lag warning, got: {}",
+                record.message
+            ),
+            LogEvent::Broadcast(other) => panic!("unexpected second broadcast: {other:?}"),
         }
     }
 }

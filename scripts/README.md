@@ -15,11 +15,11 @@
 Supported for `v0.1.0-rc1` and newer releases:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.1.4/scripts/install.sh | sh -s -- v0.1.4 --proxy https://gh-proxy.com
+curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.1.5/scripts/install.sh | sh -s -- v0.1.5 --proxy https://gh-proxy.com
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/hitszosa/mcpm/v0.1.4/scripts/install.ps1))) -Version v0.1.4 -Proxy https://gh-proxy.com
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/hitszosa/mcpm/v0.1.5/scripts/install.ps1))) -Version v0.1.5 -Proxy https://gh-proxy.com
 ```
 
 - The proxy prefix is prepended to the complete GitHub URL for both the archive and its `.sha256` file, for example `https://gh-proxy.com/https://github.com/hitszosa/mcpm/releases/download/...`.

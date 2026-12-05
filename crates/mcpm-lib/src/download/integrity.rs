@@ -8,6 +8,8 @@ use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha512};
 use url::Url;
 
+use super::http::validate_http_url;
+
 /// A file's original location and immutable expectations, preserved across mirrors.
 #[derive(Debug, Clone)]
 pub struct DownloadRequest {
@@ -18,7 +20,7 @@ pub struct DownloadRequest {
 
 impl DownloadRequest {
     pub fn new(url: Url, size: Option<u64>, checksums: Vec<Checksum>) -> Result<Self> {
-        validate_url(&url)?;
+        validate_http_url(&url)?;
         let mut algorithms = HashSet::new();
         for checksum in &checksums {
             ensure!(
@@ -205,14 +207,6 @@ enum Hasher {
     Sha1(Sha1),
     Sha256(Sha256),
     Sha512(Sha512),
-}
-
-pub(super) fn validate_url(url: &Url) -> Result<()> {
-    ensure!(
-        matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
-        "download URL must use HTTP(S): {url}"
-    );
-    Ok(())
 }
 
 /// Received bytes do not match an upstream digest; the file is never published.

@@ -4,14 +4,20 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use mcpm_backend::operations::mods::source::{
-    Configuration, Description, ProjectTarget, files::Project, server::Context as ServerContext,
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::source::{
+        Configuration, Description, ProjectTarget, files::Project, server::Context as ServerContext,
+    },
 };
 use mcpm_lib::source::{FilePage, FileQuery, ProjectFile};
 use mcpm_rich::rich;
 
 use super::{Channel, SourcesArgs};
-use crate::help::{self, Help};
+use crate::{
+    cli::mirror::MirrorArgs,
+    help::{self, Help},
+};
 
 mod columns;
 mod output;
@@ -82,6 +88,8 @@ pub(in crate::commands) struct FilesArgs {
     projects: Vec<ProjectTarget>,
     #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     /// Pin this file above the list, regardless of filters or page (one project only).
     #[arg(long, value_name = "FILE_ID", help_heading = "Query options")]
     selected: Option<String>,
@@ -134,6 +142,7 @@ impl std::fmt::Debug for FilesArgs {
 
 struct PreparedFiles {
     sources: Vec<(Configuration, Description)>,
+    mirror_overrides: MirrorOverrides,
     projects: Vec<ProjectTarget>,
     selected: Option<String>,
     query: FileQuery,
@@ -161,6 +170,7 @@ impl FilesArgs {
             "--selected requires exactly one project"
         );
         let described = self.sources.selected_described()?;
+        let mirror_overrides = self.mirror.mirror_overrides()?;
         for target in &self.projects {
             target.validate()?;
             SourcesArgs::ensure_selected_source(&described, target.source.as_deref(), &target.raw)?;
@@ -181,6 +191,7 @@ impl FilesArgs {
         };
         Ok(PreparedFiles {
             sources: described,
+            mirror_overrides,
             projects: self.projects,
             selected: self.selected,
             query,
@@ -248,6 +259,7 @@ fn run_prepared(
             &prepared.query,
             prepared.selected.clone(),
             server.as_ref(),
+            &prepared.mirror_overrides,
         ));
         drop(progress);
         match result {
@@ -300,6 +312,7 @@ fn run_prepared(
             projects,
             selected_file,
             server.as_ref(),
+            &prepared.mirror_overrides,
         )?;
     }
     ensure!(failed == 0, "failed to list files for {failed} project(s)");

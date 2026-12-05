@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-backend"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1619,13 +1619,13 @@ dependencies = [
  "mcpm-exec",
  "mcpm-lib",
  "mcpm-rich",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml",
+ "toml_edit",
  "tracing",
  "uuid",
  "windows-sys 0.61.2",
@@ -1634,7 +1634,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-exec"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-lib"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1697,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "mcpm-macros"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1706,15 +1706,16 @@ dependencies = [
 
 [[package]]
 name = "mcpm-rich"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "mcpm-macros",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "mcpmd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

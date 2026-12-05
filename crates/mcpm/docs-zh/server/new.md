@@ -14,8 +14,8 @@ mcpm new [OPTIONS] [DIR_PATH]
 | `-v`, `--version <VERSION>` | Minecraft 版本 ID、`latest` 或 `latest-snapshot`。默认 `latest`。原版与 Mod 加载器下 `latest` 为 Mojang 最新正式版且支持 `latest-snapshot`；服务端核心下 `latest` 解析为该核心已发布的最新正式版 Minecraft 版本，拒绝 `latest-snapshot`。 |
 | `-l`, `--loader <LOADER[:VERSION]>` | 可选 Mod 加载器（`forge`、`fabric`、`neoforge`）或独立服务端核心（`paper`、`purpur`、`folia`、`leaves`），可附带 `:<version>`（加载器版本或核心构建号）。 |
 | `-L`, `--loader-version <VERSION>` | 精确加载器版本或核心构建号。需配合 `--loader`，与内联 `:<version>` 互斥。 |
-| `--source <SOURCE1,SOURCE2,...>` | 按顺序尝试的下载源：`bmclapi`、`official`。显式传入时替换默认的 `bmclapi,official`。 |
-| `--source-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。`READ` 针对单次响应读取，而非整个下载时长。 |
+| `--mirrors <MIRROR1,MIRROR2,...>` | 按顺序尝试的镜像/下载源：`bmclapi`、`mcim`、`official`（或 `backend/mirrors.toml` 中的自定义镜像）。显式传入时替换 Host 配置的默认顺序（初始为 `bmclapi,mcim,official`）。 |
+| `--mirror-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。`READ` 针对单次响应读取，而非整个下载时长。 |
 | `-e`, `--eula` | 拉取当前 Minecraft EULA 并提示确认，默认拒绝。 |
 | `--rcon-port <PORT>` | 生成的 RCON 端口，默认 `25575`。 |
 | `--rcon-password <PASSWORD>` | RCON 密码。省略时在服务端主机生成随机 UUID/GUID，创建完成后显示。 |
@@ -32,7 +32,7 @@ mcpm new ./server --version 1.21.1 --loader fabric
 mcpm new ./server --version 1.20.1 --loader forge:47.3.0 --eula
 mcpm new ./server --loader paper --eula
 mcpm new ./server --version 1.21.4 --loader purpur:2416
-mcpm new ./server --version 1.20.1 --source official --source-timeout 5:20
+mcpm new ./server --version 1.20.1 --mirrors official --mirror-timeout 5:20
 mcpm --ssh 'ssh user@host' new /srv/minecraft --version 1.21.1 --loader neoforge
 ```
 
@@ -70,7 +70,7 @@ server/
   - `--version latest`（默认）解析为该核心已发布的最新正式版 Minecraft 版本（上游声明当前版本时优先采用）；传入 `latest-snapshot` 时报错拒绝。
   - 省略构建号（或传入 `:latest`）时，按该核心的发布通道偏好选择对应 Minecraft 版本的最新构建；指定构建号（通过 `:<build>` 或 `--loader-version <build>`）时须为正整数。
 - **完整性校验**：核心 JAR 落盘前按上游摘要校验（Paper、Folia、Leaves 校验 SHA-256；Purpur 校验官方 MD5）。
-- **Paperclip 原版缓存预置**：`server.jar` 下载完成后，mcpm 静态检查其 Paperclip 元数据；若声明了原版服务端依赖，则按配置的 `--source` 顺序下载并通过 SHA-256 校验，预置到 Paperclip 预期的相对缓存路径，避免首次开服时直连 Mojang 下载。
+- **Paperclip 原版缓存预置**：`server.jar` 下载完成后，mcpm 静态检查其 Paperclip 元数据；若声明了原版服务端依赖，则按配置的 `--mirrors` 顺序下载并通过 SHA-256 校验，预置到 Paperclip 预期的相对缓存路径，避免首次开服时直连 Mojang 下载。
 - **不创建 `mods/` 目录**：插件服务端核心不会创建 `mods/` 目录。
 
 ## RCON
@@ -89,14 +89,14 @@ rcon.password=<生成的随机 UUID>
 
 ## EULA
 
-- mcpm 先完成 Minecraft 版本（及可选 `--loader`）校验，再拉取 <https://www.minecraft.net/en-us/eula>。
-- EULA 始终直连 `www.minecraft.net`（使用 `--source-timeout`），不受 `--source` 限制。
+- mcpm 先完成 Minecraft 版本（及可选 `--loader`）校验，再由执行主机拉取 <https://www.minecraft.net/en-us/eula>。
+- EULA 始终直连 `www.minecraft.net`（使用 `--mirror-timeout`），不受 `--mirrors` 限制。
 - 输入 `y` 或 `yes`（不区分大小写）写入 `eula=true`，其余输入取消创建。
 - 未指定 `--eula` 时写入 `eula=false`。
 - `--eula` 需要交互终端，与 `--raw` 互斥。
 
 ## 远端执行与 Git
 
-默认在本机创建。传入 `--ssh` 时，目录检查、版本解析、下载、Paperclip 缓存预置、加载器安装、Git 和登记均在远端主机执行，沿用本次的 `--source` 与 `--source-timeout`；EULA 确认仍在本机进行。
+默认在本机创建。传入 `--ssh` 时，目录检查、版本解析、EULA 拉取、下载、Paperclip 缓存预置、加载器安装、Git 和登记均在远端主机执行，沿用本次的 `--mirrors` 与 `--mirror-timeout`；交互式 EULA 确认仍在本机进行。
 
 默认复用目标或上级目录的 Git 仓库，无仓库时在服务端目录初始化。Git 细节见 [`init`](basics.md#git)，通用选项与输出模式见 [README](../README.md)。

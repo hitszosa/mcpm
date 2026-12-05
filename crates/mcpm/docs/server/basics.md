@@ -224,7 +224,7 @@ Git preparation and writes start after a candidate is selected. The import write
 | `.mcpm/mcpm.json` | Local workspace type. |
 | `.mcpm/.gitignore` | Metadata ignore rules. |
 | `launch.toml` | Entry, fixed arguments, working directory, and explicit environment overrides. |
-| `conf.toml` | Recognized Java, memory, GC, and server options. |
+| `conf.toml` | Recognized Java, memory, GC, JVM tuning (`-XX:` / `-X*`, with unstructured flags in `jvm.extraArguments`), and server options. |
 
 Java argument files are expanded during import. Changes to the scripts require reimport.
 

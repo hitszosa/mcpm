@@ -1306,3 +1306,336 @@ fn core_resolve_latest_probes_for_stable_and_falls_back_for_folia() {
     assert_eq!(folia.build(), "12");
     server.join().unwrap();
 }
+
+#[test]
+fn default_chain_routes_minecraft_and_mod_urls_across_bmclapi_mcim_and_official() {
+    let downloader = sources::downloader(&DownloadConfig::default()).unwrap();
+    let ids: Vec<&str> = downloader.sources().iter().map(|s| s.id()).collect();
+    assert_eq!(ids, vec!["bmclapi", "mcim", "official"]);
+
+    let bmclapi = &downloader.sources()[0];
+    let mcim = &downloader.sources()[1];
+
+    let mc_url: Url = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        bmclapi.translate(&mc_url).unwrap(),
+        vec![
+            "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json"
+                .parse()
+                .unwrap()
+        ]
+    );
+    assert!(mcim.translate(&mc_url).unwrap().is_empty());
+
+    let modrinth_cdn: Url = "https://cdn.modrinth.com/data/AANobbMI/versions/1/sodium.jar"
+        .parse()
+        .unwrap();
+    assert!(bmclapi.translate(&modrinth_cdn).unwrap().is_empty());
+    let translated_mr_cdn = mcim.translate(&modrinth_cdn).unwrap();
+    assert_eq!(
+        translated_mr_cdn,
+        vec![
+            "https://mod.mcimirror.top/data/AANobbMI/versions/1/sodium.jar"
+                .parse()
+                .unwrap()
+        ]
+    );
+    assert_eq!(
+        mcim.original_url(&translated_mr_cdn[0]).unwrap(),
+        Some(modrinth_cdn)
+    );
+
+    let cf_edge: Url = "https://edge.forgecdn.net/files/5846/710/jei.jar"
+        .parse()
+        .unwrap();
+    let cf_media: Url = "https://mediafilez.forgecdn.net/files/5846/710/jei.jar"
+        .parse()
+        .unwrap();
+    assert!(bmclapi.translate(&cf_edge).unwrap().is_empty());
+    assert_eq!(
+        mcim.translate(&cf_edge).unwrap(),
+        vec![
+            "https://mod.mcimirror.top/files/5846/710/jei.jar"
+                .parse()
+                .unwrap()
+        ]
+    );
+    assert_eq!(
+        mcim.translate(&cf_media).unwrap(),
+        vec![
+            "https://mod.mcimirror.top/files/5846/710/jei.jar"
+                .parse()
+                .unwrap()
+        ]
+    );
+    assert_eq!(
+        mcim.original_url(
+            &"https://mod.mcimirror.top/files/5846/710/jei.jar"
+                .parse()
+                .unwrap()
+        )
+        .unwrap(),
+        None
+    );
+
+    assert_eq!(
+        mcim.translate(&"https://api.modrinth.com/v2/search".parse().unwrap())
+            .unwrap(),
+        vec![
+            "https://mod.mcimirror.top/modrinth/v2/search"
+                .parse()
+                .unwrap()
+        ]
+    );
+    assert_eq!(
+        mcim.translate(&"https://api.curseforge.com/v1/mods/search".parse().unwrap())
+            .unwrap(),
+        vec![
+            "https://mod.mcimirror.top/curseforge/v1/mods/search"
+                .parse()
+                .unwrap()
+        ]
+    );
+    assert_eq!(bmclapi.display_name(), Some("BMCLAPI"));
+    assert!(bmclapi.copyright().is_some());
+    assert_eq!(mcim.display_name(), Some("MCIM"));
+    assert!(mcim.copyright().is_some());
+    assert!(downloader.sources()[2].copyright().is_none());
+}
+
+#[test]
+fn mirror_http_strips_sensitive_headers_on_mirrors_and_notifies_observer_once_per_hit() {
+    use std::sync::Mutex;
+
+    use reqwest::{
+        Method,
+        header::{HeaderName, HeaderValue},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+
+    let server = thread::spawn(move || {
+        for (expected_path, expect_secret) in [
+            ("/mirror/first", false),
+            ("/mirror/second", false),
+            ("/direct/third", true),
+        ] {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "mirror_http fixture timed out");
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("mirror_http fixture accept: {error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                let count = stream.read(&mut buffer).unwrap();
+                assert_ne!(count, 0);
+                raw.extend_from_slice(&buffer[..count]);
+            }
+            let head = String::from_utf8(raw).unwrap();
+            let mut lines = head.lines();
+            let path = lines
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            assert_eq!(path, expected_path);
+            let secret = lines.find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("x-api-key")
+                    .then(|| value.trim().to_owned())
+            });
+            if expect_secret {
+                assert_eq!(secret.as_deref(), Some("top-secret"));
+            } else {
+                assert_eq!(secret, None, "sensitive header leaked to mirror");
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok"
+            )
+            .unwrap();
+        }
+    });
+
+    let noticed = Arc::new(Mutex::new(Vec::<(String, Option<String>, String)>::new()));
+    let noticed_clone = Arc::clone(&noticed);
+    let http = MirrorHttp::new(
+        DownloadOptions::default(),
+        None,
+        Some(Arc::new(move |usage| {
+            noticed_clone.lock().unwrap().push((
+                usage.source_id.to_owned(),
+                usage.display_name.map(str::to_owned),
+                usage.copyright.to_string(),
+            ));
+        })),
+    )
+    .unwrap();
+
+    let mirror = MappedSource::new(
+        "custom",
+        vec![
+            UrlMapping::new(
+                "https://upstream.invalid/".parse().unwrap(),
+                format!("http://{address}/mirror/").parse().unwrap(),
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap()
+    .with_metadata(
+        Some("Custom Mirror".into()),
+        Some(mcpm_rich::rich!("> Provided by [Custom](secondary)")),
+    );
+    let sensitive = [(
+        HeaderName::from_static("x-api-key"),
+        HeaderValue::from_static("top-secret"),
+    )];
+
+    runtime().block_on(async {
+        for path in ["/mirror/first", "/mirror/second"] {
+            let url: Url = format!("http://{address}{path}").parse().unwrap();
+            let response = http
+                .send(
+                    &mirror,
+                    OutboundRequest::<(), ()> {
+                        method: Method::GET,
+                        url: &url,
+                        query: None,
+                        json_body: None,
+                        headers: &[],
+                        sensitive_headers: &sensitive,
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+        }
+        let direct_url: Url = format!("http://{address}/direct/third").parse().unwrap();
+        let response = http
+            .send(
+                MirrorHttp::direct_source(),
+                OutboundRequest::<(), ()> {
+                    method: Method::GET,
+                    url: &direct_url,
+                    query: None,
+                    json_body: None,
+                    headers: &[],
+                    sensitive_headers: &sensitive,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+    });
+
+    let events = noticed.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "custom");
+    assert_eq!(events[0].1.as_deref(), Some("Custom Mirror"));
+    assert_eq!(events[0].2, "> Provided by [Custom](secondary)");
+    server.join().unwrap();
+}
+
+#[test]
+fn config_v2_decodes_mirrors_policy_rich_copyright_and_rejects_v1() {
+    let policy = DownloadPolicyConfig::from_toml_str(
+        r#"
+        version = 2
+
+        [policy]
+        mirrors = ["mcim", "official"]
+        connect_timeout = "5s"
+        read_timeout = "15s"
+        "#,
+    )
+    .unwrap();
+    assert_eq!(policy.mirrors, vec!["mcim", "official"]);
+    assert_eq!(policy.connect_timeout, Duration::from_secs(5));
+    assert_eq!(policy.read_timeout, Duration::from_secs(15));
+
+    // Reject v1 files (disk upgrade is handled before v2 parsing).
+    assert!(
+        DownloadPolicyConfig::from_toml_str("version = 1\n[policy]\nsources = [\"official\"]\n")
+            .is_err()
+    );
+
+    let mirrors = MirrorsConfig::from_toml_str(
+        r#"
+        version = 2
+
+        [official]
+        modrinth_api = "https://custom-modrinth.invalid/v2/"
+        curseforge_proxy_redirect_workaround = false
+
+        [mirrors.corp]
+        name = "Corp Mirror"
+        root = "https://mirror.corp.invalid"
+        copyright = "> Provided by [Corp](secondary): `https://mirror.corp.invalid/`"
+
+        [mirrors.corp.mappings]
+        "https://api.modrinth.com/" = "/modrinth/"
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        mirrors.official.modrinth_api,
+        "https://custom-modrinth.invalid/v2/"
+    );
+    assert!(!mirrors.official.curseforge_proxy_redirect_workaround);
+    let corp = &mirrors.mirrors["corp"];
+    assert_eq!(corp.name.as_deref(), Some("Corp Mirror"));
+    assert_eq!(
+        corp.copyright.as_ref().unwrap().to_string(),
+        "> Provided by [Corp](secondary): `https://mirror.corp.invalid/`"
+    );
+
+    // Reject v1 mirrors.toml, invalid rich markup, empty name, and query on Modrinth API root.
+    assert!(MirrorsConfig::from_toml_str("version = 1\n").is_err());
+    assert!(
+        MirrorsConfig::from_toml_str(
+            r#"
+            version = 2
+            [mirrors.bad]
+            name = "   "
+            "#,
+        )
+        .is_err()
+    );
+    assert!(
+        MirrorsConfig::from_toml_str(
+            r#"
+            version = 2
+            [mirrors.bad]
+            copyright = "[broken](unknown)"
+            "#,
+        )
+        .is_err()
+    );
+    assert!(
+        MirrorsConfig::from_toml_str(
+            r#"
+            version = 2
+            [official]
+            modrinth_api = "https://api.modrinth.com/v2/?foo=bar"
+            "#,
+        )
+        .is_err()
+    );
+}

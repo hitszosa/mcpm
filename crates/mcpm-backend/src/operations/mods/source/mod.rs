@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use anyhow::{Result, anyhow, bail, ensure};
 use configuration::Kind;
 use mcpm_exec::error::CombinedError;
-use mcpm_lib::source::{Source, SourceId, curseforge::CurseForgeSource, modrinth::ModrinthSource};
+use mcpm_lib::{
+    download::Downloader,
+    source::{Source, SourceId, curseforge::CurseForgeSource, modrinth::ModrinthSource},
+};
 
 pub mod download;
 pub mod files;
@@ -57,16 +60,11 @@ pub fn ensure_selected_source<'a>(
     Ok(())
 }
 
-/// Constructs a request client only when the caller needs an uncached request, using the
-/// active Host [`SourcesHttpConfig`](mcpm_lib::source::SourcesHttpConfig).
-pub(crate) fn build_source(configuration: &Configuration) -> Result<Box<dyn Source>> {
-    build_source_with_config(configuration, &crate::config::current().sources)
-}
-
-/// Constructs a request client using an explicit Host [`SourcesHttpConfig`](mcpm_lib::source::SourcesHttpConfig).
-pub(crate) fn build_source_with_config(
+/// Constructs a request client sharing the endpoints, HTTP dispatcher, mirror chain, and
+/// copyright observer of `downloader`.
+pub(crate) fn build_source_from_downloader(
     configuration: &Configuration,
-    http_config: &mcpm_lib::source::SourcesHttpConfig,
+    downloader: &Downloader,
 ) -> Result<Box<dyn Source>> {
     let kind = configuration
         .kind()
@@ -77,16 +75,26 @@ pub(crate) fn build_source_with_config(
         bail!("curseforge@ requires a non-empty API key");
     }
     match kind {
-        Kind::Modrinth => Ok(Box::new(ModrinthSource::from_config(
+        Kind::Modrinth => Ok(Box::new(ModrinthSource::from_downloader(
             SourceId("modrinth".into()),
-            http_config,
+            downloader,
         )?)),
-        Kind::CurseForge { key } => Ok(Box::new(CurseForgeSource::from_config(
+        Kind::CurseForge { key } => Ok(Box::new(CurseForgeSource::from_downloader(
             SourceId("curseforge".into()),
-            http_config,
-            key,
+            downloader,
+            key.as_deref(),
         )?)),
     }
+}
+
+/// Constructs a single request client using the active Host [`BackendConfig`](crate::config::BackendConfig)
+/// and per-request [`MirrorOverrides`](crate::config::MirrorOverrides).
+pub(crate) fn build_source_with_overrides(
+    configuration: &Configuration,
+    mirror_overrides: &crate::config::MirrorOverrides,
+) -> Result<Box<dyn Source>> {
+    let downloader = crate::config::current().build_downloader(mirror_overrides)?;
+    build_source_from_downloader(configuration, &downloader)
 }
 
 pub(crate) fn combine_source_errors(

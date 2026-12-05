@@ -28,4 +28,6 @@ pub struct StoreOptions {
 pub struct IdentificationOptions {
     pub sources: Vec<Configuration>,
     pub force: bool,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
 }

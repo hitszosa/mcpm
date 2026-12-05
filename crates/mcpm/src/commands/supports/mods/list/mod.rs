@@ -6,15 +6,19 @@ use anyhow::{Context, Result};
 use clap::Args;
 use thiserror::Error;
 
+use crate::cli::mirror::MirrorArgs;
 use crate::commands::source_support::{SourcesArgs, identify::Location};
 use crate::{progress, terminal};
 
 use super::source_path::PathArgs;
 use columns::ColumnArgs;
 use filter::Filter;
-use mcpm_backend::operations::mods::{
-    list::{Event, Input, List},
-    loading::selection::SelectedFile,
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::{
+        list::{Event, Input, List},
+        loading::selection::SelectedFile,
+    },
 };
 
 mod columns;
@@ -41,6 +45,8 @@ pub(in crate::commands) struct ListDisplayArgs {
     identify_parallelism: Option<std::num::NonZeroUsize>,
     #[command(flatten, next_help_heading = "Loading options")]
     sources: SourcesArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     /// Expand all branches in TUI; print every mod declaration in Console and Raw. Console also lists ignored filenames.
     #[arg(short = 'E', long, help_heading = "Style options")]
     expanded: bool,
@@ -82,7 +88,7 @@ pub(in crate::commands) fn modes_help() -> mcpm_rich::Rich {
     mcpm_rich::rich!(
         "
         - [TUI](primary) (terminal default): browse, filter, and inspect mods; identifies outer JARs on configured sources (override with `--source`/`--sources`; default parallelism: `10`).
-        - [Console](primary) (`-N`/`--no-ui`): prints a formatted table; ignores `--source`/`--sources`.
+        - [Console](primary) (`-N`/`--no-ui`): prints a formatted table; ignores `--source`/`--sources` and `--mirrors`/`--mirror-timeout`.
         - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows without tree indentation or loader brackets; `-H`/`--headers` prints column names.
         "
     )
@@ -123,7 +129,7 @@ pub(in crate::commands) fn run(
 ) -> Result<()> {
     let interactive = terminal::stdout_is_tty() && terminal::stderr_is_tty() && !args.no_ui;
     let selected_sources = if interactive {
-        Some(args.sources.selected_described()?)
+        Some((args.sources.selected_described()?, args.mirror.mirror_overrides()?))
     } else {
         None
     };
@@ -189,12 +195,13 @@ fn present_with_sources(
     args: ListDisplayArgs,
     counts: Counts,
     source_loaders: Vec<String>,
-    selected_sources: Option<
+    selected_sources: Option<(
         Vec<(
             mcpm_backend::operations::mods::source::Configuration,
             mcpm_backend::operations::mods::source::Description,
         )>,
-    >,
+        MirrorOverrides,
+    )>,
     location: Location<'_>,
 ) -> Result<()> {
     let Counts {
@@ -259,9 +266,12 @@ fn present_with_sources(
     tracing::debug!(?columns, ?width, color, expanded = args.expanded, index_type = ?args.index_type, "Selected mod list layout");
     let presented = std::time::Instant::now();
     if interactive {
-        let sources = match selected_sources {
-            Some(sources) => sources,
-            None => args.sources.selected_described()?,
+        let (sources, mirror_overrides) = match selected_sources {
+            Some(pair) => pair,
+            None => (
+                args.sources.selected_described()?,
+                args.mirror.mirror_overrides()?,
+            ),
         };
         tracing::info!(
             files = files.len(),
@@ -274,6 +284,7 @@ fn present_with_sources(
             options,
             &source_loaders,
             sources,
+            mirror_overrides,
             args.identify_parallelism.map(std::num::NonZeroUsize::get),
             args.filter.unwrap_or_default(),
             tui::Summary {

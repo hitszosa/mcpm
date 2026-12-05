@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 mcpm-macros = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }

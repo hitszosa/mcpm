@@ -7,7 +7,10 @@ use mcpm_lib::local::mc::server::{
 };
 pub use mcpm_lib::local::mc::{
     crash_report::{CrashReportAnalysis, CrashReportType},
-    server::launch::LaunchExit,
+    server::{
+        config::{JvmOptionSource, JvmOverrideWarning},
+        launch::LaunchExit,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, num::NonZeroU16, path::PathBuf};
@@ -20,6 +23,8 @@ pub struct LaunchInput {
     /// `None` resolves to Host `backend/server.toml` `[defaults].communication`.
     #[serde(default)]
     pub communication: Option<Communication>,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
     pub launch_request_id: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -28,6 +33,8 @@ pub enum LaunchEvent {
         message: String,
         bytes: Option<(u64, Option<u64>)>,
     },
+    /// Non-blocking configuration warning observed during launch preparation.
+    Warning(JvmOverrideWarning),
     /// Preparation finished and validated; Host is entering the shim spawn window.
     Starting,
     Launched(Launched),

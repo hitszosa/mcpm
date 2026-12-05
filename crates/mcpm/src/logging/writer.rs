@@ -122,6 +122,12 @@ impl Drop for ProgressGuard {
 pub(super) struct WriterFactory;
 #[derive(Debug)]
 pub(super) struct LogWriter;
+
+/// Writes preformatted bytes through the coordinated console sink (progress suspend, TUI pause,
+/// inline redirect, or stderr).
+pub(crate) fn write_console(bytes: &[u8]) -> io::Result<()> {
+    LogWriter.write_all(bytes)
+}
 impl<'a> MakeWriter<'a> for WriterFactory {
     type Writer = LogWriter;
     fn make_writer(&'a self) -> Self::Writer {
@@ -163,7 +169,10 @@ impl Write for LogWriter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        let write = || io::stderr().lock().write(bytes);
+        let write = || -> io::Result<usize> {
+            io::stderr().lock().write_all(bytes)?;
+            Ok(bytes.len())
+        };
         if let Some(display) = display {
             display.suspend(write)
         } else {

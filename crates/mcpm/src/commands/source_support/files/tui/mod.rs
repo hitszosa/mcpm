@@ -8,8 +8,9 @@ use crate::{
 };
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEventKind};
-use mcpm_backend::operations::mods::source::{
-    Configuration, files::Project, server::Context as ServerContext,
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::source::{Configuration, files::Project, server::Context as ServerContext},
 };
 use mcpm_exec::service::Executor;
 use mcpm_lib::source::{FilePage, FileQuery, FileRef, ProjectFile, ProjectRef};
@@ -28,8 +29,10 @@ struct RequestContext<'a> {
     source: &'a Configuration,
     runtime: &'a Runtime,
     server: Option<&'a ServerContext>,
+    mirror_overrides: &'a MirrorOverrides,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::commands::source_support) fn run(
     executor: &Executor,
     source: &Configuration,
@@ -38,6 +41,7 @@ pub(in crate::commands::source_support) fn run(
     projects: Vec<(String, ProjectRef, FilePage)>,
     selected_file: Option<ProjectFile>,
     server: Option<&ServerContext>,
+    mirror_overrides: &MirrorOverrides,
 ) -> Result<()> {
     browse(
         RequestContext {
@@ -45,6 +49,7 @@ pub(in crate::commands::source_support) fn run(
             source,
             runtime,
             server,
+            mirror_overrides,
         },
         query,
         projects,
@@ -60,6 +65,7 @@ pub(in crate::commands) fn open_selected(
     source: &Configuration,
     reference: &FileRef,
     loaders: &[String],
+    mirror_overrides: &MirrorOverrides,
 ) -> Result<()> {
     let query = FileQuery {
         loaders: loaders.to_vec(),
@@ -75,6 +81,7 @@ pub(in crate::commands) fn open_selected(
             &query,
             Some(reference.id.0.clone()),
             None,
+            mirror_overrides,
         ),
         "Fetching selected file and project files...",
         |status| {
@@ -91,6 +98,7 @@ pub(in crate::commands) fn open_selected(
                 source,
                 runtime,
                 server: None,
+                mirror_overrides,
             },
             query,
             vec![(
@@ -293,7 +301,14 @@ fn browse(
         let backwards = offset < page.offset;
         match request::wait(
             ctx.runtime,
-            config::file_page(ctx.executor, ctx.source, reference, &pending, ctx.server),
+            config::file_page(
+                ctx.executor,
+                ctx.source,
+                reference,
+                &pending,
+                ctx.server,
+                ctx.mirror_overrides,
+            ),
             "Fetching files...",
             |loading| {
                 browser.status = Some((loading.to_owned(), Role::Muted).into());

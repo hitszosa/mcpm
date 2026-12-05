@@ -12,6 +12,8 @@ use crate::download::{Catalog, DownloadSource, MappingTable, StaticForwarding, U
 #[derive(Clone)]
 pub struct MappedSource {
     id: String,
+    display_name: Option<String>,
+    copyright: Option<mcpm_rich::Rich>,
     mappings: Vec<UrlMapping>,
     catalog: Option<Arc<dyn Catalog>>,
 }
@@ -22,9 +24,25 @@ impl MappedSource {
         ensure!(!id.trim().is_empty(), "download source ID cannot be empty");
         Ok(Self {
             id,
+            display_name: None,
+            copyright: None,
             mappings,
             catalog: None,
         })
+    }
+
+    /// Attaches optional display name and rich attribution notice to this mirror source.
+    pub fn with_metadata(
+        mut self,
+        display_name: Option<String>,
+        copyright: Option<mcpm_rich::Rich>,
+    ) -> Self {
+        self.display_name = display_name.and_then(|name| {
+            let trimmed = name.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        self.copyright = copyright;
+        self
     }
 
     /// Attaches a mirror-specific catalog protocol to this source.
@@ -61,6 +79,8 @@ impl fmt::Debug for MappedSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MappedSource")
             .field("id", &self.id)
+            .field("display_name", &self.display_name)
+            .field("has_copyright", &self.copyright.is_some())
             .field("mappings", &self.mappings)
             .field("has_catalog", &self.catalog.is_some())
             .finish()
@@ -70,6 +90,14 @@ impl fmt::Debug for MappedSource {
 impl DownloadSource for MappedSource {
     fn id(&self) -> &str {
         &self.id
+    }
+
+    fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
+    }
+
+    fn copyright(&self) -> Option<&mcpm_rich::Rich> {
+        self.copyright.as_ref()
     }
 
     fn translate(&self, original: &Url) -> Result<Vec<Url>> {

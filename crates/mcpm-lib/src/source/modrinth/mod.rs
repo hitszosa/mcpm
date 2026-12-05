@@ -2,17 +2,23 @@
 //!
 //! Network operations require a Tokio runtime with I/O and time enabled.
 
-use anyhow::{Context, Result, ensure};
+use std::sync::Arc;
+
+use anyhow::{Result, ensure};
 use async_trait::async_trait;
-use reqwest::{Client, header::USER_AGENT};
+use reqwest::{Client, Method};
+use serde::{Serialize, de::DeserializeOwned};
 use url::Url;
 
 use super::{
     ContentKind, Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef,
-    ResolvedProject, SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
-    config::DEFAULT_MODRINTH_PROJECT_URL,
+    ResolvedProject, SearchPage, SearchQuery, SearchSort, Source, SourceId,
+    transport::{ApiMirrors, ApiRequest, RequestContext},
 };
-use crate::config::DEFAULT_USER_AGENT;
+use crate::{
+    config::DEFAULT_USER_AGENT,
+    download::{DownloadOptions, DownloadSource, Downloader, MirrorHttp, OfficialEndpoints},
+};
 
 mod api;
 mod catalog;
@@ -21,7 +27,7 @@ mod identify;
 
 /// A configured Modrinth v2 API endpoint and its source identity.
 /// # Implementations
-/// - [`Self::new`], [`Self::from_config`], [`Self::with_endpoint`]: configured HTTP source construction.
+/// - [`Self::new`], [`Self::from_endpoints`], [`Self::from_downloader`], [`Self::with_endpoint`], [`Self::with_download_sources`]: configured HTTP source construction.
 /// - [`Self::fetch_game_versions`]: version catalog in `catalog`.
 /// - [`Self::list_project_files`], [`Self::fetch_project_file`]: file lookup in `files`.
 /// - [`Self::identify_summary_file`]: digest identification in `identify`.
@@ -29,38 +35,75 @@ mod identify;
 #[derive(Clone, Debug)]
 pub struct ModrinthSource {
     id: SourceId,
-    client: Client,
     base_url: Url,
     project_url: Url,
-    user_agent: String,
+    mirrors: ApiMirrors,
 }
 
 impl ModrinthSource {
-    /// Uses the public Modrinth v2 API without authentication.
+    /// Uses the public Modrinth v2 API directly without mirrors or authentication.
     pub fn new(id: SourceId) -> Result<Self> {
-        Self::from_config(id, &SourcesHttpConfig::default())
+        let endpoints = OfficialEndpoints::default();
+        let http = Arc::new(MirrorHttp::new(DownloadOptions::default(), None, None)?);
+        Self::build(
+            id,
+            Url::parse(&endpoints.modrinth_api)?,
+            Url::parse(&endpoints.modrinth_project_url)?,
+            ApiMirrors::direct(http),
+        )
     }
 
-    /// Builds a Modrinth source from Host outbound HTTP configuration.
-    pub fn from_config(id: SourceId, config: &SourcesHttpConfig) -> Result<Self> {
-        config.validate()?;
-        let client = Client::builder()
-            .timeout(config.modrinth_timeout())
-            .build()
-            .context("failed to build Modrinth HTTP client")?;
-        let mut source = Self::with_endpoint(id, client, Url::parse(&config.modrinth.endpoint)?)?;
-        let mut project_url = Url::parse(&config.modrinth.project_url)?;
-        if !project_url.path().ends_with('/') {
-            project_url.set_path(&format!("{}/", project_url.path()));
-        }
-        source.project_url = project_url;
-        source.user_agent = config.effective_user_agent().to_owned();
-        Ok(source)
+    /// Builds a Modrinth source from validated [`OfficialEndpoints`], a shared [`MirrorHttp`]
+    /// dispatcher, and an ordered download-source chain.
+    pub fn from_endpoints(
+        id: SourceId,
+        endpoints: &OfficialEndpoints,
+        http: Arc<MirrorHttp>,
+        sources: Vec<Arc<dyn DownloadSource>>,
+    ) -> Result<Self> {
+        endpoints.validate()?;
+        Self::build(
+            id,
+            Url::parse(&endpoints.modrinth_api)?,
+            Url::parse(&endpoints.modrinth_project_url)?,
+            ApiMirrors::chain(http, sources),
+        )
+    }
+
+    /// Builds a Modrinth source sharing the endpoints, HTTP dispatcher, and mirrors of `downloader`.
+    pub fn from_downloader(id: SourceId, downloader: &Downloader) -> Result<Self> {
+        Self::from_endpoints(
+            id,
+            downloader.official(),
+            Arc::clone(downloader.http()),
+            downloader.sources().to_vec(),
+        )
     }
 
     /// Uses a compatible API root and a caller-configured HTTP client.
     /// Distinct configurations should receive distinct source identifiers.
-    pub fn with_endpoint(id: SourceId, client: Client, mut base_url: Url) -> Result<Self> {
+    pub fn with_endpoint(id: SourceId, client: Client, base_url: Url) -> Result<Self> {
+        let http = Arc::new(MirrorHttp::from_client(
+            client,
+            Some(DEFAULT_USER_AGENT),
+            None,
+        ));
+        let project_url = Url::parse(&OfficialEndpoints::default().modrinth_project_url)?;
+        Self::build(id, base_url, project_url, ApiMirrors::direct(http))
+    }
+
+    /// Routes API requests through an ordered download-source mirror chain.
+    pub fn with_download_sources(mut self, sources: Vec<Arc<dyn DownloadSource>>) -> Self {
+        self.mirrors.set_sources(sources);
+        self
+    }
+
+    fn build(
+        id: SourceId,
+        mut base_url: Url,
+        mut project_url: Url,
+        mirrors: ApiMirrors,
+    ) -> Result<Self> {
         ensure!(
             matches!(base_url.scheme(), "http" | "https") && base_url.host_str().is_some(),
             "Modrinth API root must be an HTTP(S) URL"
@@ -72,23 +115,22 @@ impl ModrinthSource {
         if !base_url.path().ends_with('/') {
             base_url.set_path(&format!("{}/", base_url.path()));
         }
+        if !project_url.path().ends_with('/') {
+            project_url.set_path(&format!("{}/", project_url.path()));
+        }
         Ok(Self {
             id,
-            client,
             base_url,
-            project_url: Url::parse(DEFAULT_MODRINTH_PROJECT_URL)?,
-            user_agent: DEFAULT_USER_AGENT.to_owned(),
+            project_url,
+            mirrors,
         })
     }
 
-    fn request(&self, path: &str) -> Result<reqwest::RequestBuilder> {
-        Ok(self
-            .client
-            .get(self.base_url.join(path)?)
-            .header(USER_AGENT, self.user_agent.as_str()))
+    pub(super) fn url_join(&self, path: &str) -> Result<Url> {
+        Ok(self.base_url.join(path)?)
     }
 
-    pub(super) fn request_segments(&self, segments: &[&str]) -> Result<reqwest::RequestBuilder> {
+    pub(super) fn url_segments(&self, segments: &[&str]) -> Result<Url> {
         let mut url = self.base_url.clone();
         {
             let mut path = url
@@ -99,10 +141,69 @@ impl ModrinthSource {
                 path.push(segment);
             }
         }
-        Ok(self
-            .client
-            .get(url)
-            .header(USER_AGENT, self.user_agent.as_str()))
+        Ok(url)
+    }
+
+    pub(super) async fn get_json<T: DeserializeOwned>(
+        &self,
+        url: &Url,
+        context: RequestContext<'_>,
+    ) -> Result<T> {
+        self.mirrors
+            .send_json::<T, (), ()>(
+                ApiRequest {
+                    method: Method::GET,
+                    canonical_url: url,
+                    direct_url: None,
+                    query: None,
+                    json_body: None,
+                    sensitive_headers: &[],
+                },
+                context,
+            )
+            .await
+    }
+
+    pub(super) async fn get_json_query<T: DeserializeOwned, Q: Serialize + ?Sized>(
+        &self,
+        url: &Url,
+        query: &Q,
+        context: RequestContext<'_>,
+    ) -> Result<T> {
+        self.mirrors
+            .send_json::<T, Q, ()>(
+                ApiRequest {
+                    method: Method::GET,
+                    canonical_url: url,
+                    direct_url: None,
+                    query: Some(query),
+                    json_body: None,
+                    sensitive_headers: &[],
+                },
+                context,
+            )
+            .await
+    }
+
+    pub(super) async fn get_json_or_not_found<T: DeserializeOwned, Q: Serialize + ?Sized>(
+        &self,
+        url: &Url,
+        query: &Q,
+        context: RequestContext<'_>,
+    ) -> Result<Option<T>> {
+        self.mirrors
+            .send_json_or_not_found::<T, Q, ()>(
+                ApiRequest {
+                    method: Method::GET,
+                    canonical_url: url,
+                    direct_url: None,
+                    query: Some(query),
+                    json_body: None,
+                    sensitive_headers: &[],
+                },
+                context,
+            )
+            .await
     }
 
     fn project_info(
@@ -189,17 +290,18 @@ impl Source for ModrinthSource {
             ("offset", query.offset.to_string()),
             ("limit", query.limit.to_string()),
         ];
+        let url = self.url_join("search")?;
         let response: api::SearchResponse = self
-            .request("search")?
-            .query(&params)
-            .send()
-            .await
-            .context("Modrinth search request failed")?
-            .error_for_status()
-            .context("Modrinth search HTTP error")?
-            .json()
-            .await
-            .context("invalid Modrinth search response")?;
+            .get_json_query(
+                &url,
+                &params,
+                RequestContext {
+                    request_failed: "Modrinth search request failed",
+                    http_error: "Modrinth search HTTP error",
+                    invalid_response: "invalid Modrinth search response",
+                },
+            )
+            .await?;
         Ok(SearchPage {
             projects: response
                 .hits
@@ -229,16 +331,17 @@ impl Source for ModrinthSource {
 
     async fn resolve_project_summary(&self, id_or_slug: &str) -> Result<ResolvedProject> {
         check_path_segment(id_or_slug, "Modrinth project ID or slug")?;
+        let url = self.url_segments(&["project", id_or_slug])?;
         let response: api::Project = self
-            .request_segments(&["project", id_or_slug])?
-            .send()
-            .await
-            .context("Modrinth project resolution failed")?
-            .error_for_status()
-            .context("Modrinth project HTTP error")?
-            .json()
-            .await
-            .context("invalid Modrinth project response")?;
+            .get_json(
+                &url,
+                RequestContext {
+                    request_failed: "Modrinth project resolution failed",
+                    http_error: "Modrinth project HTTP error",
+                    invalid_response: "invalid Modrinth project response",
+                },
+            )
+            .await?;
         ensure!(
             response.id == id_or_slug || response.slug == id_or_slug,
             "Modrinth returned a different project"
@@ -262,16 +365,17 @@ impl Source for ModrinthSource {
             "project reference does not belong to this Modrinth source"
         );
         check_path_segment(&project.id.0, "Modrinth project ID")?;
+        let url = self.url_segments(&["project", &project.id.0])?;
         let response: api::Project = self
-            .request_segments(&["project", &project.id.0])?
-            .send()
-            .await
-            .context("Modrinth project request failed")?
-            .error_for_status()
-            .context("Modrinth project HTTP error")?
-            .json()
-            .await
-            .context("invalid Modrinth project response")?;
+            .get_json(
+                &url,
+                RequestContext {
+                    request_failed: "Modrinth project request failed",
+                    http_error: "Modrinth project HTTP error",
+                    invalid_response: "invalid Modrinth project response",
+                },
+            )
+            .await?;
         ensure!(
             response.id == project.id.0,
             "Modrinth returned a different project"

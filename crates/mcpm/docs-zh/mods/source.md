@@ -230,7 +230,19 @@ mcpm-tools --raw mods source identify -H ./mods/create.jar --columns path,source
 
 - 未传入 `--source` 与 `--sources` 时，读取 `~/.mcpm/frontend/sources.toml`（或 `$MCPM_CONFIG_DIR/frontend/sources.toml`）中的默认来源列表；未配置时默认为 `["modrinth", "curseforge"]`。
 - 同一规范来源不能重复指定（例如同时传入 `curseforge` 与 `curseforge@KEY`，或重复传入 `modrinth`），否则在发起网络请求前立即报错。凭据值不会出现在错误消息或日志中。
-- `mods list` 也接受 `--source` 与 `--sources`，仅在进入交互式 TUI 时生效，用于自定义 TUI 内嵌识别的来源列表；在 Console（`--no-ui`）与 Raw 模式下完全忽略。
+- `mods list` 也接受 `--source`、`--sources` 以及 `--mirrors`、`--mirror-timeout`，仅在进入交互式 TUI 时生效，用于自定义 TUI 内嵌识别的来源与镜像路由；在 Console（`--no-ui`）与 Raw 模式下完全忽略。
+
+### 镜像路由与超时
+
+所有联网的 Mod 与缓存命令（`mods source {search,files,download,identify}`、`mods install`、`mods list` TUI、`mods cache` 以及 `cache refresh ident`）均正交支持以下 Host 镜像选项（与指代 Mod 平台的 `--source`/`--sources` 严格分离）：
+
+| 选项 | 说明 |
+| --- | --- |
+| `--mirrors <MIRROR1,MIRROR2,...>` | 执行主机在请求 Mod API 与下载文件时按顺序尝试的镜像/下载源（例如 `bmclapi,mcim,official` 或 `official`）；显式传入时替换 Host `backend/download.toml` 的默认顺序。 |
+| `--mirror-timeout <CONNECT[:READ]>` | 连接与单次响应读取超时（正整数秒）；仅填 `CONNECT` 时 `READ` 为其 3 倍。 |
+
+- 个人凭据与 API Key（如 `curseforge@KEY` 或 `frontend/sources.toml` 中的 `curseforge.api_key`）绝不会发往任何第三方镜像，仅在直连官方上游时附加。
+- 当配置了版权声明的第三方镜像实际响应请求时，mcpm 会在单次进程内向 stderr 展示一次提示（兼容进度条、TUI 与 `--raw` 模式，绝不污染 stdout）。
 
 配置文件 `~/.mcpm/frontend/sources.toml` 示例：
 

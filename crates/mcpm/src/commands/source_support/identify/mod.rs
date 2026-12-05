@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use super::SourcesArgs;
 use crate::{
+    cli::mirror::MirrorArgs,
     commands::execution::Runtime,
     help::{self, Help},
 };
@@ -100,6 +101,8 @@ pub(in crate::commands) struct IdentifyArgs {
 pub(in crate::commands) struct IdentifyOptions {
     #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     /// Bypass read-only identification cache hits and query selected sources directly.
     #[arg(short = 'f', long, help_heading = "Query options")]
     force: bool,
@@ -129,6 +132,7 @@ impl IdentifyOptions {
 
     pub(in crate::commands) fn validate_sources(&self) -> Result<()> {
         self.sources.selected()?;
+        self.mirror.mirror_overrides()?;
         Ok(())
     }
 }
@@ -137,6 +141,7 @@ impl std::fmt::Debug for IdentifyOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IdentifyOptions")
             .field("sources", &self.sources)
+            .field("mirror", &self.mirror)
             .field("force", &self.force)
             .field("parallelism", &self.parallelism)
             .field("columns", &self.columns)
@@ -200,6 +205,7 @@ fn present(options: IdentifyOptions, paths: Vec<PathBuf>, location: Location<'_>
 
 fn present_target(options: IdentifyOptions, target: Target, location: Location<'_>) -> Result<()> {
     let sources = options.sources.selected()?;
+    let mirror_overrides = options.mirror.mirror_overrides()?;
     let runtime = Runtime::new()?;
     let progress =
         crate::progress::Progress::new("Preparing file identification...", "Identifying files");
@@ -214,6 +220,7 @@ fn present_target(options: IdentifyOptions, target: Target, location: Location<'
             sources,
             force,
             parallelism,
+            mirror_overrides,
         }).await?;
         let mut paths = Vec::new();
         let mut buffered = Vec::new();

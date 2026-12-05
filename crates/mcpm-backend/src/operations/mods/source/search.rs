@@ -1,7 +1,8 @@
 //! Host project search and advisory version catalogs with optional Server defaults.
 
 use super::{
-    Configuration, Description, build_source, join_ordered, server, validate_unique_sources,
+    Configuration, Description, build_source_from_downloader, build_source_with_overrides,
+    join_ordered, server, validate_unique_sources,
 };
 use anyhow::{Context, Result};
 use mcpm_exec::error::PortableError;
@@ -22,8 +23,10 @@ impl Operation for Search {
                 sources,
                 mut query,
                 server,
+                mirror_overrides,
             } => {
                 let descriptions = validate_unique_sources(&sources)?;
+                let downloader = crate::config::current().build_downloader(&mirror_overrides)?;
                 if let Some(context) = server {
                     query = tokio::task::spawn_blocking(move || -> Result<_> {
                         context.apply(&mut query.game_versions, &mut query.loaders)?;
@@ -32,11 +35,19 @@ impl Operation for Search {
                     .await??;
                 }
                 Ok(Output::Search(
-                    search_sources(&sources, descriptions, &query, build_source).await,
+                    search_sources(&sources, descriptions, &query, |configuration| {
+                        build_source_from_downloader(configuration, &downloader)
+                    })
+                    .await,
                 ))
             }
-            Input::Versions { configuration } => Ok(Output::Versions(
-                build_source(&configuration)?.game_versions().await?,
+            Input::Versions {
+                configuration,
+                mirror_overrides,
+            } => Ok(Output::Versions(
+                build_source_with_overrides(&configuration, &mirror_overrides)?
+                    .game_versions()
+                    .await?,
             )),
         }
     }
@@ -50,9 +61,13 @@ pub enum Input {
         sources: Vec<Configuration>,
         query: SearchQuery,
         server: Option<server::Context>,
+        #[serde(default)]
+        mirror_overrides: crate::config::MirrorOverrides,
     },
     Versions {
         configuration: Configuration,
+        #[serde(default)]
+        mirror_overrides: crate::config::MirrorOverrides,
     },
 }
 #[derive(Debug, Serialize, Deserialize)]

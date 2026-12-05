@@ -6,7 +6,7 @@ use mcpm_exec::{
     operation::{Operation, StreamingOutput},
 };
 use mcpm_lib::{
-    download::{self, sources},
+    download,
     local::mc::server::{
         authlib_injector,
         launch::{self, JavaExecutableNotFound},
@@ -14,10 +14,7 @@ use mcpm_lib::{
 };
 
 mod model;
-use crate::{
-    config::DownloadOverrides,
-    server::shim::{self, PreparedLaunch, Request},
-};
+use crate::server::shim::{self, PreparedLaunch, Request};
 pub use model::*;
 
 pub struct Launch;
@@ -104,14 +101,13 @@ impl Operation for Launch {
                     updates.send_replace(Some((message, bytes)));
                     Ok(())
                 };
-                let download_config =
-                    backend_config.download_config(&DownloadOverrides::default())?;
+                let download_config = backend_config.download_config(&input.mirror_overrides)?;
                 let prepare = launch::prepare_launch_with_defaults(
                     &server,
                     &input.overrides,
                     input.auth_jar_policy,
                     &backend_config.server.java,
-                    || sources::downloader(&download_config),
+                    || crate::config::BackendConfig::build_downloader_from_config(&download_config),
                     &observe,
                 );
                 tokio::pin!(prepare);
@@ -136,6 +132,9 @@ impl Operation for Launch {
                     settings.is_some(),
                     "rcon mode requires enabled RCON and credentials in Minecraft properties"
                 );
+            }
+            for warning in prepared.warnings {
+                sender.send(LaunchEvent::Warning(warning)).await?;
             }
             sender.send(LaunchEvent::Starting).await?;
             let launched = shim::spawn_prepared(

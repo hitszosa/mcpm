@@ -3,11 +3,6 @@
 pub mod curseforge;
 pub mod modrinth;
 
-mod config;
-pub use config::{
-    CurseForgeEndpointConfig, ModrinthEndpointConfig, SourcesHttpConfig, SourcesHttpDefaults,
-};
-
 mod file;
 pub use file::*;
 
@@ -19,3 +14,5 @@ pub use interface::*;
 
 mod summary;
 pub use summary::*;
+
+mod transport;

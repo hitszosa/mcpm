@@ -307,12 +307,19 @@ fn launch_leaves_jvm_and_application_legality_to_the_selected_process() {
             "-Ojvm.heap.maximumPercentage=200",
             "-Ojvm.gc.g1.reservePercentage=90",
             "-Ojvm.gc.concurrentThreads=0",
-            "-Ojvm.memory.extraArguments=-Xmxnot-a-size",
+            "-Ojvm.extraArguments=-Xmxnot-a-size",
         ])
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning:")
+            && stderr.contains("-Xmx0")
+            && stderr.contains("-Xmxnot-a-size"),
+        "expected non-blocking JVM override warning on stderr, got: {stderr}"
+    );
     wait_for(&root.path().join("work/observation"));
     let observed = fs::read_to_string(root.path().join("work/observation")).unwrap();
     assert!(
@@ -657,11 +664,11 @@ async fn full_status_restart_refreshes_generation_but_keeps_run_and_listener() {
             .is_some_and(|process| {
                 process.pid != first_pid
                     && matches!(&process.network,
-                        NetworkObservation::Observed { game_listen, rcon_listen, .. }
-                            if game_listen.iter().any(|address| address.port() == second_game)
-                                && rcon_listen.as_deref().is_some_and(|addrs| {
-                                    addrs.iter().any(|address| address.port() == second_rcon)
-                                }))
+                    NetworkObservation::Observed { game_listen, rcon_listen, .. }
+                        if game_listen.iter().any(|address| address.port() == second_game)
+                            && rcon_listen.as_deref().is_some_and(|addrs| {
+                                addrs.iter().any(|address| address.port() == second_rcon)
+                            }))
             })
     })
     .await;
@@ -1015,7 +1022,9 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     // Idempotent stop and wait --until exited before any managed run exists.
     let idle_stop = mcpm(&["stop", "-s", root_arg, "--raw"]);
     assert!(idle_stop.status.success(), "{idle_stop:?}");
-    assert!(String::from_utf8_lossy(&idle_stop.stdout).starts_with("already_stopped\tno_managed_run\t"));
+    assert!(
+        String::from_utf8_lossy(&idle_stop.stdout).starts_with("already_stopped\tno_managed_run\t")
+    );
     let idle_wait = mcpm(&["wait", "-s", root_arg, "-u", "exited", "--raw"]);
     assert!(idle_wait.status.success(), "{idle_wait:?}");
 
@@ -1092,7 +1101,9 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     );
 
     // Negative coordinates pass cleanly after `--`.
-    let tp = mcpm(&["exec", "-s", root_arg, "--raw", "--", "tp", "Steve", "-10", "64", "-20"]);
+    let tp = mcpm(&[
+        "exec", "-s", root_arg, "--raw", "--", "tp", "Steve", "-10", "64", "-20",
+    ]);
     assert!(tp.status.success(), "{tp:?}");
 
     // Wait briefly for the fake server to echo the tp command, then test logs + cursor resume.
@@ -1145,7 +1156,10 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
             assert!(!text.contains("Starting minecraft server"));
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(5), "delta logs never arrived: {text}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "delta logs never arrived: {text}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -1165,9 +1179,15 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
 
     // Launch with -D -w done waits for readiness before printing run_id, then stop --kill-on-timeout escalates.
     fs::write(root.join("work/ignore-stop"), "").unwrap();
-    let launch_wait = mcpm(&["launch", "-s", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done"]);
+    let launch_wait = mcpm(&[
+        "launch", "-s", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
+    ]);
     assert!(launch_wait.status.success(), "{launch_wait:?}");
-    assert!(!String::from_utf8_lossy(&launch_wait.stdout).trim().is_empty());
+    assert!(
+        !String::from_utf8_lossy(&launch_wait.stdout)
+            .trim()
+            .is_empty()
+    );
 
     let escalated = mcpm(&[
         "stop",
@@ -1183,7 +1203,9 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     assert!(String::from_utf8_lossy(&escalated.stderr).contains("escalating to force kill"));
 
     // Launch again and verify explicit `mcpm kill`.
-    let launch_wait_2 = mcpm(&["launch", "-s", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done"]);
+    let launch_wait_2 = mcpm(&[
+        "launch", "-s", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
+    ]);
     assert!(launch_wait_2.status.success(), "{launch_wait_2:?}");
     let killed = mcpm(&["kill", "-s", root_arg, "--raw"]);
     assert!(killed.status.success(), "{killed:?}");

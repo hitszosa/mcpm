@@ -224,7 +224,7 @@ Console 从控制终端读取输入。每个候选显示脚本位置、主类、
 | `.mcpm/mcpm.json` | Local 工作区类型。 |
 | `.mcpm/.gitignore` | 元数据忽略规则。 |
 | `launch.toml` | 入口、固定参数、工作目录和显式环境变量覆盖。 |
-| `conf.toml` | 识别出的 Java、内存、GC 和服务端选项。 |
+| `conf.toml` | 识别出的 Java、内存、GC、JVM 调优参数（`-XX:` / `-X*`，未结构化的项写入 `jvm.extraArguments`）和服务端选项。 |
 
 导入时展开 Java 参数文件。修改脚本后需重新导入。
 

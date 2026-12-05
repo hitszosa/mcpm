@@ -39,7 +39,17 @@ const BMCLAPI_MAPPINGS: [(&str, &str); 13] = [
     ),
 ];
 
-/// Upstream endpoint table and named mirror registry (`backend/mirrors.toml`).
+const MCIM_ROOT: &str = "https://mod.mcimirror.top";
+
+const MCIM_MAPPINGS: [(&str, &str); 5] = [
+    ("https://cdn.modrinth.com/data/", "/data/"),
+    ("https://edge.forgecdn.net/files/", "/files/"),
+    ("https://mediafilez.forgecdn.net/files/", "/files/"),
+    ("https://api.modrinth.com/", "/modrinth/"),
+    ("https://api.curseforge.com/", "/curseforge/"),
+];
+
+/// Upstream endpoint table and named mirror registry (`backend/mirrors.toml`, version 2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MirrorsConfig {
@@ -51,6 +61,7 @@ impl Default for MirrorsConfig {
     fn default() -> Self {
         let mut mirrors = BTreeMap::new();
         mirrors.insert("bmclapi".to_owned(), MirrorDefinition::bmclapi_default());
+        mirrors.insert("mcim".to_owned(), MirrorDefinition::mcim_default());
         Self {
             official: OfficialEndpoints::default(),
             mirrors,
@@ -62,7 +73,7 @@ impl MirrorsConfig {
     pub fn from_toml_str(input: &str) -> Result<Self> {
         let doc: MirrorsDocument =
             toml::from_str(input).context("invalid mirrors.toml configuration")?;
-        ensure_version(doc.version, 1, "mirrors.toml")?;
+        ensure_version(doc.version, 2, "mirrors.toml")?;
         let mut mirrors = Self::default().mirrors;
         for (id, definition) in doc.mirrors {
             mirrors.insert(id, definition);
@@ -92,8 +103,16 @@ impl MirrorsConfig {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MirrorDefinition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "mcpm_rich::option_serde_markup"
+    )]
+    pub copyright: Option<mcpm_rich::Rich>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog: Option<MirrorCatalogConfig>,
     pub mappings: BTreeMap<String, String>,
@@ -106,13 +125,39 @@ impl MirrorDefinition {
             .map(|(original, path)| (original.to_owned(), path.to_owned()))
             .collect();
         Self {
+            name: Some("BMCLAPI".to_owned()),
             root: Some(BMCLAPI_ROOT.to_owned()),
+            copyright: Some(mcpm_rich::rich!(
+                "> Mirror service provided by [BMCLAPI](secondary) (bangbang93): `https://bmclapidoc.bangbang93.com/`"
+            )),
             catalog: Some(MirrorCatalogConfig::bmclapi_default()),
             mappings,
         }
     }
 
+    pub fn mcim_default() -> Self {
+        let mappings = MCIM_MAPPINGS
+            .into_iter()
+            .map(|(original, path)| (original.to_owned(), path.to_owned()))
+            .collect();
+        Self {
+            name: Some("MCIM".to_owned()),
+            root: Some(MCIM_ROOT.to_owned()),
+            copyright: Some(mcpm_rich::rich!(
+                "> Mirror service provided by [MCIM](secondary) (z0z0r4): `https://mod.mcimirror.top/`"
+            )),
+            catalog: None,
+            mappings,
+        }
+    }
+
     pub fn validate(&self, id: &str) -> Result<()> {
+        if let Some(name) = &self.name {
+            ensure!(
+                !name.trim().is_empty(),
+                "mirrors.{id}.name cannot be empty"
+            );
+        }
         let _ = self.resolve_mappings(id)?;
         if let Some(catalog) = &self.catalog {
             catalog.validate(id)?;
@@ -215,7 +260,7 @@ struct MirrorsDocument {
 impl Default for MirrorsDocument {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             official: OfficialEndpoints::default(),
             mirrors: BTreeMap::new(),
         }

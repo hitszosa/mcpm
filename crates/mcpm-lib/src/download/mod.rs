@@ -11,11 +11,13 @@ pub mod authlib_injector;
 pub mod catalog;
 pub mod core;
 pub mod eula;
+pub mod http;
 pub mod loader;
 pub mod mojang;
 pub mod sources;
 
 pub use catalog::{Catalog, CatalogEndpoint};
+pub use http::{MirrorHttp, MirrorObserver, MirrorUsage, OutboundRequest};
 
 mod client;
 pub use client::{DownloadOptions, DownloadOutcome, Downloader, LocalDownloadError};

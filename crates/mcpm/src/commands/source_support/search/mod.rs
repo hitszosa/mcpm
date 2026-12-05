@@ -4,14 +4,16 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
-use mcpm_backend::operations::mods::source::{
-    Configuration, Description, server::Context as ServerContext,
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::source::{Configuration, Description, server::Context as ServerContext},
 };
 use mcpm_lib::source::{SearchQuery, SearchSort};
 use mcpm_rich::rich;
 
 use super::SourcesArgs;
 use crate::{
+    cli::mirror::MirrorArgs,
     help::{self, Help},
     terminal,
 };
@@ -34,6 +36,8 @@ pub(in crate::commands) struct SearchArgs {
     query: Option<String>,
     #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     /// Filter projects by Minecraft version.
     #[arg(short = 'g', long, help_heading = "Query options")]
     game_version: Option<String>,
@@ -87,6 +91,7 @@ impl std::fmt::Debug for SearchArgs {
 
 struct PreparedSearch {
     sources: Vec<(Configuration, Description)>,
+    mirror_overrides: MirrorOverrides,
     defaults: SearchQuery,
     expression: String,
     parsed: expression::Expression,
@@ -99,6 +104,7 @@ struct PreparedSearch {
 impl SearchArgs {
     fn prepare(self) -> Result<PreparedSearch> {
         let sources = self.sources.selected_described()?;
+        let mirror_overrides = self.mirror.mirror_overrides()?;
         let sources_config = &crate::config::get().sources;
         let default_sort = match sources_config
             .query
@@ -127,6 +133,7 @@ impl SearchArgs {
         };
         Ok(PreparedSearch {
             sources,
+            mirror_overrides,
             defaults,
             expression,
             parsed,
@@ -182,6 +189,7 @@ fn run_prepared(
             &configs,
             &query,
             query_server.as_ref(),
+            &prepared.mirror_overrides,
         ))
         .context("mod source search failed")?;
     drop(progress);
@@ -223,6 +231,7 @@ fn run_prepared(
                 query,
                 server: server.as_ref(),
                 query_server,
+                mirror_overrides: prepared.mirror_overrides,
             },
             initial,
         );

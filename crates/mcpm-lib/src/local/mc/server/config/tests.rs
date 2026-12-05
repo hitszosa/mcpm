@@ -137,11 +137,15 @@ fn imported_values_are_active_and_absent_values_remain_comments() {
     let restart_pos = vanilla.find("\n[[restart_on]]").unwrap();
     let commented_restart_pos = vanilla.find("# [[restart_on]]").unwrap();
     let app_pos = vanilla.find("# [application]").unwrap();
-    assert!(server_pos < restart_pos && restart_pos < commented_restart_pos && commented_restart_pos < app_pos);
+    assert!(
+        server_pos < restart_pos
+            && restart_pos < commented_restart_pos
+            && commented_restart_pos < app_pos
+    );
 }
 
 #[test]
-fn ordered_unlock_dependencies_and_unpaired_young_sizes_stay_in_one_memory_region() {
+fn ordered_unlock_dependencies_and_unpaired_young_sizes_stay_in_one_extra_region() {
     let root = tempfile::tempdir().unwrap();
     let candidate = candidate(
         root.path(),
@@ -149,7 +153,7 @@ fn ordered_unlock_dependencies_and_unpaired_young_sizes_stay_in_one_memory_regio
     );
     let conf = decode_conf(&candidate.configuration.template().unwrap()).unwrap();
     assert_eq!(
-        conf.jvm.memory.extra_arguments,
+        conf.jvm.extra_arguments,
         [
             "-XX:+UnlockExperimentalVMOptions",
             "-XX:+UseEpsilonGC",
@@ -169,13 +173,17 @@ fn ordered_unlock_dependencies_and_unpaired_young_sizes_stay_in_one_memory_regio
             .is_empty()
     );
     for text in [
-        "[java]\n[jvm.heap]\nmaximum='1G'\n[jvm.memory]\nextraArguments=['-XX:MaxHeapSize=2G']",
-        "[java]\n[jvm.gc]\nstringDeduplication=true\n[jvm.memory]\nextraArguments=['-XX:-UseStringDeduplication']",
+        "[java]\n[jvm.heap]\nmaximum='1G'\n[jvm]\nextraArguments=['-XX:MaxHeapSize=2G']",
+        "[java]\n[jvm.gc]\nstringDeduplication=true\n[jvm]\nextraArguments=['-XX:-UseStringDeduplication']",
         "[java]\n[jvm.heap]\ninitial='2G'\nmaximum='1G'",
+        "[java]\n[jvm.gc]\ncollector='parallel'\n[jvm]\nextraArguments=['-XX:+UseParallelOldGC']",
     ] {
         assert!(decode_conf(text).is_ok(), "{text}");
     }
-    assert!(decode_conf("[java]\n[jvm.gc]\ncollector='parallel'\n[jvm.memory]\nextraArguments=['-XX:+UseParallelOldGC']").is_ok());
+    assert!(
+        decode_conf("[java]\n[jvm.memory]\nextraArguments=['-XX:NewRatio=2']").is_err(),
+        "removed jvm.memory.extraArguments must be rejected by strict schema"
+    );
 }
 
 #[test]
@@ -212,12 +220,8 @@ fn import_retains_existing_conf_bytes_and_invalid_preserved_conf_blocks_publicat
     publish_import(&next.metadata, Some(&next.configuration), force).unwrap();
     assert_eq!(fs::read(root.path().join("conf.toml")).unwrap(), conf);
     let read_lock = ServerLock::acquire_read(root.path()).unwrap();
-    let snapshot = read_snapshot_locked(
-        root.path(),
-        &read_lock,
-        &ConfigurationOverrides::default(),
-    )
-    .unwrap();
+    let snapshot =
+        read_snapshot_locked(root.path(), &read_lock, &ConfigurationOverrides::default()).unwrap();
     assert_eq!(snapshot.metadata, next.metadata);
     assert_eq!(
         snapshot.revision,
@@ -288,7 +292,10 @@ fn effective_port_override_is_used_for_prepared_argument_context() -> Result<()>
             OverwritePolicy::default(),
         )?;
     }
-    fs::write(root.path().join("conf.toml"), "[java]\n[server]\nport=25565\n")?;
+    fs::write(
+        root.path().join("conf.toml"),
+        "[java]\n[server]\nport=25565\n",
+    )?;
     fs::create_dir(root.path().join("server.properties"))?;
 
     let mut overrides = ConfigurationOverrides::default();
@@ -367,20 +374,18 @@ fn runtime_overrides_follow_schema_and_order_list_operations_before_final_valida
         "server.nogui=1",
         "jvm.extraArguments:=[1]",
         "jvm.gc.collector=auto",
+        "jvm.memory.extraArguments=-XX:NewRatio=2",
         "jvm.memory.auto.heapFraction=0.7",
         "jvm.memory.auto.reserve=1G",
     ] {
         let mut changes = ConfigurationOverrides::default();
         assert!(changes.parse(invalid).is_err(), "{invalid}");
     }
-    for invalid in ["jvm.extraArguments=-Xmx2G"] {
-        let mut changes = ConfigurationOverrides::default();
-        changes.parse(invalid).unwrap();
-        assert!(
-            decode_conf_with_overrides("[java]\n[jvm.heap]\nmaximum='1G'", &changes).is_err(),
-            "{invalid}"
-        );
-    }
+    let mut extra_override = ConfigurationOverrides::default();
+    extra_override.parse("jvm.extraArguments=-Xmx2G").unwrap();
+    let overridden =
+        decode_conf_with_overrides("[java]\n[jvm.heap]\nmaximum='1G'", &extra_override).unwrap();
+    assert_eq!(overridden.jvm_arguments().unwrap(), ["-Xmx1G", "-Xmx2G"]);
 }
 
 #[test]
@@ -438,7 +443,18 @@ fn imports_preserve_foreign_absolute_java_and_application_operand_boundaries() {
     ]
     .map(String::from)
     .into();
-    assert!(draft(root.path(), &launch).is_ok());
+    let imported = draft(root.path(), &launch).unwrap();
+    assert_eq!(
+        imported.launch.jvm.extra_arguments,
+        ["-Dnote=IgnoreUnrecognizedVMOptions"]
+    );
+    assert_eq!(
+        decode_conf(&imported.template().unwrap())
+            .unwrap()
+            .jvm
+            .extra_arguments,
+        ["-XX:+PrintCompilation"]
+    );
     for arguments in [
         ["-XX:+UnlockDiagnosticVMOptions", "-XX:+DebugNonSafepoints"],
         [
@@ -447,12 +463,10 @@ fn imports_preserve_foreign_absolute_java_and_application_operand_boundaries() {
         ],
     ] {
         launch.command.jvm = arguments.map(String::from).into();
-        assert!(
-            draft(root.path(), &launch)
-                .unwrap_err()
-                .to_string()
-                .contains("unlock/ignore ordering")
-        );
+        let imported = draft(root.path(), &launch).unwrap();
+        assert!(imported.launch.jvm.extra_arguments.is_empty());
+        let conf = decode_conf(&imported.template().unwrap()).unwrap();
+        assert_eq!(conf.jvm.extra_arguments, arguments);
     }
 }
 
@@ -467,6 +481,13 @@ fn imports_preserve_raw_repetition_and_unrepresentable_application_values() {
         let conf = decode_conf(&candidate.configuration.template().unwrap()).unwrap();
         assert_eq!(conf.jvm_arguments().unwrap(), candidate.launch.command.jvm);
     }
+    let negated_gc = candidate(root.path(), "-XX:-UseG1GC -XX:+UseG1GC");
+    let negated_gc_conf = decode_conf(&negated_gc.configuration.template().unwrap()).unwrap();
+    assert!(negated_gc_conf.jvm.gc.collector.is_none());
+    assert_eq!(
+        negated_gc_conf.jvm.extra_arguments,
+        ["-XX:-UseG1GC", "-XX:+UseG1GC"]
+    );
     let mut launch = candidate(root.path(), "").launch;
     for application in [
         vec!["--port", "not-a-port", "--world", ""],
@@ -498,4 +519,100 @@ fn independent_exports_keep_per_command_environment_snapshots() {
         assert_eq!(environment.get("LATER").map(String::as_str), Some("later"));
         assert!(!environment.contains_key("LOCAL_ONLY"));
     }
+}
+
+#[test]
+fn aikar_style_unlock_and_non_gc_xx_flags_import_without_reordering() {
+    let root = tempfile::tempdir().unwrap();
+    let candidate = candidate(
+        root.path(),
+        "-Dloader.fixed=yes -Xms8G -Xmx8G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:+UnlockExperimentalVMOptions -XX:+PerfDisableSharedMem",
+    );
+    let conf = decode_conf(&candidate.configuration.template().unwrap()).unwrap();
+    assert_eq!(conf.jvm.heap.initial.as_deref(), Some("8G"));
+    assert_eq!(conf.jvm.heap.maximum.as_deref(), Some("8G"));
+    assert!(conf.jvm.gc.collector.is_none());
+    assert_eq!(
+        conf.jvm.extra_arguments,
+        [
+            "-XX:+UseG1GC",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:+UnlockExperimentalVMOptions",
+            "-XX:+PerfDisableSharedMem",
+        ]
+    );
+    assert_eq!(
+        candidate.configuration.launch.jvm.extra_arguments,
+        ["-Dloader.fixed=yes"]
+    );
+    assert!(detect_jvm_overrides(&candidate.configuration.launch, &conf).is_empty());
+}
+
+#[test]
+fn detect_jvm_overrides_reports_both_directions_aliases_and_skips_operands() {
+    let launch = decode_launch(
+        "[jvm]\nextraArguments=['-cp', '-Xmx2G', '-Xmx4G', '-XX:NewSize=128M', '-cp']\n[entry]\ntype='jar'\npath='server.jar'\n",
+    )
+    .unwrap();
+    let conf = decode_conf(
+        "[java]\n[jvm.heap]\nmaximum='8G'\nyoung='512M'\n[jvm.gc]\ncollector='parallel'\n[jvm]\nextraArguments=['-cp', '-Xmx1G', '-XX:MaxHeapSize=2G', '-XX:+UseParallelOldGC', '-cp']\n",
+    )
+    .unwrap();
+    let warnings = detect_jvm_overrides(&launch, &conf);
+    assert_eq!(
+        warnings,
+        vec![
+            JvmOverrideWarning {
+                earlier_flag: "-Xmx4G".into(),
+                earlier_source: JvmOptionSource::LaunchExtraArguments,
+                later_flag: "-Xmx8G".into(),
+                later_source: JvmOptionSource::ConfStructured {
+                    field: "jvm.heap.maximum".into(),
+                },
+            },
+            JvmOverrideWarning {
+                earlier_flag: "-XX:NewSize=128M".into(),
+                earlier_source: JvmOptionSource::LaunchExtraArguments,
+                later_flag: "-Xmn512M".into(),
+                later_source: JvmOptionSource::ConfStructured {
+                    field: "jvm.heap.young".into(),
+                },
+            },
+            JvmOverrideWarning {
+                earlier_flag: "-Xmx8G".into(),
+                earlier_source: JvmOptionSource::ConfStructured {
+                    field: "jvm.heap.maximum".into(),
+                },
+                later_flag: "-XX:MaxHeapSize=2G".into(),
+                later_source: JvmOptionSource::ConfExtraArguments,
+            },
+            JvmOverrideWarning {
+                earlier_flag: "-XX:+UseParallelGC".into(),
+                earlier_source: JvmOptionSource::ConfStructured {
+                    field: "jvm.gc.collector".into(),
+                },
+                later_flag: "-XX:+UseParallelOldGC".into(),
+                later_source: JvmOptionSource::ConfExtraArguments,
+            },
+        ]
+    );
+    let unset_conf = decode_conf("[java]\n[jvm]\nextraArguments=['-Xmx2G']\n").unwrap();
+    assert!(detect_jvm_overrides(&launch, &unset_conf).is_empty());
+
+    let empty_launch = decode_launch("[entry]\ntype='jar'\npath='server.jar'\n").unwrap();
+    let disabled_gc_conf = decode_conf(
+        "[java]\n[jvm.gc]\ncollector='g1'\n[jvm]\nextraArguments=['-XX:-UseG1GC']\n",
+    )
+    .unwrap();
+    assert_eq!(
+        detect_jvm_overrides(&empty_launch, &disabled_gc_conf),
+        vec![JvmOverrideWarning {
+            earlier_flag: "-XX:+UseG1GC".into(),
+            earlier_source: JvmOptionSource::ConfStructured {
+                field: "jvm.gc.collector".into(),
+            },
+            later_flag: "-XX:-UseG1GC".into(),
+            later_source: JvmOptionSource::ConfExtraArguments,
+        }]
+    );
 }

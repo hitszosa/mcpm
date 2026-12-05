@@ -125,12 +125,6 @@ pub(crate) fn ensure_local_backend_initialized() -> Result<()> {
     Ok(())
 }
 
-/// Reads local `backend/*.toml` for frontend-side local helpers (e.g. interactive EULA preview).
-pub(crate) fn load_local_backend() -> Result<BackendConfig> {
-    ensure_local_backend_initialized()?;
-    Ok((*mcpm_backend::config::current()).clone())
-}
-
 fn read_optional_file(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),

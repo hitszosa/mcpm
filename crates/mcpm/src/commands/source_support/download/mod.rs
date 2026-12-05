@@ -8,13 +8,16 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::source::{
-    Configuration,
-    download::{
-        Download, DownloadItem, DownloadSpec, DuplicateModIdNotice, Event, FileSelector, Input,
-        RequiredDependencyNotice, Target,
+use mcpm_backend::{
+    config::MirrorOverrides,
+    operations::mods::source::{
+        Configuration,
+        download::{
+            Download, DownloadItem, DownloadSpec, DuplicateModIdNotice, Event, FileSelector, Input,
+            RequiredDependencyNotice, Target,
+        },
+        server::Context as ServerContext,
     },
-    server::Context as ServerContext,
 };
 use mcpm_exec::service::Executor;
 use mcpm_lib::source::{FileQuery, SourceId, validate_safe_filename};
@@ -22,6 +25,7 @@ use mcpm_rich::rich;
 
 use super::{Channel, SourcesArgs};
 use crate::{
+    cli::mirror::MirrorArgs,
     commands::{execution::Runtime, stdin},
     display::style::text,
     help::Help,
@@ -44,6 +48,8 @@ pub(in crate::commands) struct CommonArgs {
     projects: Vec<DownloadSpec>,
     #[command(flatten, next_help_heading = "Query options")]
     sources: SourcesArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     /// Exact author-declared mod version to match (single target only; conflicts with --file-id).
     #[arg(
         long,
@@ -77,6 +83,7 @@ pub(in crate::commands) struct CommonArgs {
 struct PreparedCommon {
     items: Vec<DownloadSpec>,
     sources: Vec<Configuration>,
+    mirror_overrides: MirrorOverrides,
     release_type: Option<Channel>,
     force: bool,
     dry_run: bool,
@@ -137,9 +144,11 @@ impl CommonArgs {
             .into_iter()
             .map(|(configuration, _)| configuration)
             .collect();
+        let mirror_overrides = self.mirror.mirror_overrides()?;
         Ok(PreparedCommon {
             items: self.projects,
             sources,
+            mirror_overrides,
             release_type: self.release_type,
             force: self.force,
             dry_run: self.dry_run,
@@ -397,6 +406,7 @@ async fn run_at(
             target: target.clone(),
             overwrite: common.force,
             dry_run: common.dry_run,
+            mirror_overrides: common.mirror_overrides.clone(),
         },
         &mut presenter,
     )
@@ -462,6 +472,7 @@ async fn run_at(
                         target,
                         overwrite: common.force,
                         dry_run: common.dry_run,
+                        mirror_overrides: common.mirror_overrides,
                     },
                     &mut presenter,
                 )
@@ -578,6 +589,23 @@ async fn run_pass(
                     item_total,
                     text(&filename),
                     source
+                ));
+                progress.bytes(0, total);
+            }
+            Event::TransferAttempt {
+                index,
+                source,
+                mirror,
+                filename,
+                total,
+            } => {
+                progress.start_bytes(&format!(
+                    "[{}/{}] {} ({}, {})",
+                    index + 1,
+                    item_total,
+                    text(&filename),
+                    source,
+                    mirror
                 ));
                 progress.bytes(0, total);
             }

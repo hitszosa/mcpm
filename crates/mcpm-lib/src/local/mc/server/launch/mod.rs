@@ -2,14 +2,15 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
+pub use super::config::{JvmOptionSource, JvmOverrideWarning};
 pub use crate::local::java::command::{JavaCommand, JavaEntry};
 pub use crate::local::java::executable::JavaExecutableNotFound;
 use crate::local::java::jar;
 use thiserror::Error;
 
 mod description;
-pub use description::{CommandDescription, describe, describe_with_java};
 pub(crate) use description::compose_command;
+pub use description::{CommandDescription, describe, describe_with_java};
 mod plan;
 pub use plan::{
     LaunchPlan, PreparedLaunch, prepare, prepare_launch_with_defaults,

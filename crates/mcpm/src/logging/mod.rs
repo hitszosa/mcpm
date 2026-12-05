@@ -20,7 +20,7 @@ use crate::terminal;
 
 pub(crate) use writer::{
     ConsoleChannelGuard, ConsoleGuard, ProgressGuard, attach_progress, pause_console,
-    redirect_console,
+    redirect_console, write_console,
 };
 
 mod file;
@@ -41,7 +41,8 @@ fn remote_logs_enabled() -> bool {
     REMOTE_LOGS.get().copied().unwrap_or(false)
 }
 
-/// Replays daemon records through the remote console filter and process file sink.
+/// Replays daemon records through the remote console filter and process file sink, and forwards
+/// broadcast records directly to the frontend broadcast handler.
 pub(crate) async fn subscribe_executor(executor: &mcpm_exec::service::Executor) -> Result<()> {
     let selected = if level() == LogLevel::Trace {
         "trace"
@@ -50,21 +51,28 @@ pub(crate) async fn subscribe_executor(executor: &mcpm_exec::service::Executor) 
     };
     if let Some(mut logs) = executor.subscribe_logs(selected.into()).await? {
         tokio::spawn(async move {
-            while let Some(record) = logs.next().await {
-                let record = match record {
-                    Ok(record) => record,
+            while let Some(event) = logs.next().await {
+                let event = match event {
+                    Ok(event) => event,
                     Err(error) => {
                         tracing::debug!(error = %error, "remote log subscription ended");
                         break;
                     }
                 };
-                let message = format!("{}: {}", record.target, record.message);
-                match record.level.as_str() {
-                    "ERROR" => tracing::error!(target: REMOTE_TARGET, "{message}"),
-                    "WARN" => tracing::warn!(target: REMOTE_TARGET, "{message}"),
-                    "INFO" => tracing::info!(target: REMOTE_TARGET, "{message}"),
-                    "TRACE" => tracing::trace!(target: REMOTE_TARGET, "{message}"),
-                    _ => tracing::debug!(target: REMOTE_TARGET, "{message}"),
+                match event {
+                    mcpm_exec::service::control::LogEvent::Log(record) => {
+                        let message = format!("{}: {}", record.target, record.message);
+                        match record.level.as_str() {
+                            "ERROR" => tracing::error!(target: REMOTE_TARGET, "{message}"),
+                            "WARN" => tracing::warn!(target: REMOTE_TARGET, "{message}"),
+                            "INFO" => tracing::info!(target: REMOTE_TARGET, "{message}"),
+                            "TRACE" => tracing::trace!(target: REMOTE_TARGET, "{message}"),
+                            _ => tracing::debug!(target: REMOTE_TARGET, "{message}"),
+                        }
+                    }
+                    mcpm_exec::service::control::LogEvent::Broadcast(record) => {
+                        crate::broadcast::handle(&record);
+                    }
                 }
             }
         });

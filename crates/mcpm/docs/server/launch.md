@@ -58,6 +58,13 @@ See [Temporary overrides](#temporary-overrides) for syntax.
 
 See [Authentication](#authentication) for configuration details.
 
+#### Mirrors
+
+| Option | Description |
+| --- | --- |
+| `--mirrors <MIRROR1,MIRROR2,...>` | Ordered mirrors/sources used when downloading managed `authlib-injector` artifacts (for example `bmclapi,mcim,official` or `official`). Replaces the Host's `backend/download.toml` order for this launch. |
+| `--mirror-timeout <CONNECT[:READ]>` | Positive integer seconds for managed `authlib-injector` downloads. `CONNECT` alone sets `READ` to `3 * CONNECT`. |
+
 #### Runtime and interface
 
 | Option | Description |
@@ -153,6 +160,8 @@ After changing the start script, run `mcpm init --force` to regenerate the launc
 - Entry points support `class`, `jar`, and `module`.
 - `server.port` and `server.world` only produce launch arguments. They do not modify `server.properties`; the server decides whether to accept them.
 - An explicit `auto` value for memory or GC returns an error. Omitting these fields lets the JVM decide.
+- JVM arguments are passed in order: `launch.toml` `jvm.extraArguments`, structured `conf.toml` `[jvm]` fields, `conf.toml` `jvm.extraArguments` (including `-E`), and `[authlib-injector]`.
+- If an option in `launch.toml` or `conf.toml` `jvm.extraArguments` targets the same setting as an active structured `conf.toml` field, `launch` prints a non-blocking warning to stderr and still passes all arguments in order to Java.
 
 ### Startup progress
 

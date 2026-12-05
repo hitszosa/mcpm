@@ -2,19 +2,26 @@
 //!
 //! Network operations require a Tokio runtime with I/O and time enabled.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use reqwest::{
-    Client,
-    header::{HeaderValue, USER_AGENT},
+    Client, Method,
+    header::{HeaderName, HeaderValue},
 };
+use serde::{Serialize, de::DeserializeOwned};
 use url::Url;
 
 use super::{
     ContentKind, Project, ProjectDescription, ProjectId, ProjectInfo, ProjectLinks, ProjectRef,
-    ResolvedProject, SearchPage, SearchQuery, SearchSort, Source, SourceId, SourcesHttpConfig,
+    ResolvedProject, SearchPage, SearchQuery, SearchSort, Source, SourceId,
+    transport::{ApiMirrors, ApiRequest, RequestContext},
 };
-use crate::config::DEFAULT_USER_AGENT;
+use crate::{
+    config::DEFAULT_USER_AGENT,
+    download::{DownloadOptions, DownloadSource, Downloader, MirrorHttp, OfficialEndpoints},
+};
 
 mod api;
 mod catalog;
@@ -29,7 +36,7 @@ const BUKKIT_PLUGINS_CLASS_ID: u32 = 5;
 
 /// A configured CurseForge API endpoint and its source identity.
 /// # Implementations
-/// - [`Self::new`], [`Self::from_config`], [`Self::with_endpoint`]: configured HTTP source construction.
+/// - [`Self::new`], [`Self::from_endpoints`], [`Self::from_downloader`], [`Self::with_endpoint`], [`Self::with_download_sources`]: configured HTTP source construction.
 /// - [`Self::fetch_game_versions`]: version catalog in `catalog`.
 /// - [`Self::list_project_files`], [`Self::fetch_project_file`]: file lookup in `files`.
 /// - [`Self::identify_summary_file`]: digest identification in `identify`.
@@ -38,20 +45,23 @@ const BUKKIT_PLUGINS_CLASS_ID: u32 = 5;
 #[derive(Clone)]
 pub struct CurseForgeSource {
     id: SourceId,
-    client: Client,
-    base_url: Url,
-    api_key: Option<HeaderValue>,
-    user_agent: String,
+    canonical_url: Url,
+    direct_url: Url,
+    sensitive_headers: Vec<(HeaderName, HeaderValue)>,
+    mirrors: ApiMirrors,
 }
 
 impl std::fmt::Debug for CurseForgeSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CurseForgeSource")
             .field("id", &self.id)
-            .field("client", &self.client)
-            .field("base_url", &self.base_url)
-            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
-            .field("user_agent", &self.user_agent)
+            .field("canonical_url", &self.canonical_url)
+            .field("direct_url", &self.direct_url)
+            .field(
+                "api_key",
+                &(!self.sensitive_headers.is_empty()).then_some("[REDACTED]"),
+            )
+            .field("mirrors", &self.mirrors)
             .finish()
     }
 }
@@ -65,34 +75,59 @@ impl CurseForgeSource {
         sha256: false,
     };
 
-    /// Uses the official API with the supplied key.
+    /// Uses the official API directly with the supplied key.
     pub fn new(id: SourceId, api_key: &str) -> Result<Self> {
-        Self::from_config(id, &SourcesHttpConfig::default(), Some(api_key))
+        let endpoints = OfficialEndpoints::default();
+        let http = Arc::new(MirrorHttp::new(DownloadOptions::default(), None, None)?);
+        let canonical_url = Url::parse(&endpoints.curseforge_api)?;
+        Self::build(
+            id,
+            canonical_url.clone(),
+            canonical_url,
+            Some(api_key),
+            endpoints.curseforge_proxy_redirect_workaround,
+            ApiMirrors::direct(http),
+        )
     }
 
-    /// Builds a CurseForge source from Host outbound HTTP configuration and optional request key.
-    pub fn from_config(
+    /// Builds a CurseForge source from validated [`OfficialEndpoints`], a shared [`MirrorHttp`]
+    /// dispatcher, an ordered download-source chain, and an optional personal API key.
+    pub fn from_endpoints(
         id: SourceId,
-        config: &SourcesHttpConfig,
+        endpoints: &OfficialEndpoints,
+        http: Arc<MirrorHttp>,
+        sources: Vec<Arc<dyn DownloadSource>>,
         api_key: Option<&str>,
     ) -> Result<Self> {
-        config.validate()?;
-        let client = Client::builder()
-            .timeout(config.curseforge_timeout())
-            .build()
-            .context("failed to build CurseForge HTTP client")?;
-        let raw_url = if api_key.is_some() {
-            &config.curseforge.endpoint
+        endpoints.validate()?;
+        let canonical_url = Url::parse(&endpoints.curseforge_api)?;
+        let direct_url = if api_key.is_some() {
+            canonical_url.clone()
         } else {
-            &config.curseforge.proxy_endpoint
+            Url::parse(&endpoints.curseforge_proxy_api)?
         };
-        Self::build_with_options(
+        Self::build(
             id,
-            client,
-            Url::parse(raw_url)?,
+            canonical_url,
+            direct_url,
             api_key,
-            config.curseforge.proxy_redirect_workaround,
-            config.effective_user_agent().to_owned(),
+            endpoints.curseforge_proxy_redirect_workaround,
+            ApiMirrors::chain(http, sources),
+        )
+    }
+
+    /// Builds a CurseForge source sharing the endpoints, HTTP dispatcher, and mirrors of `downloader`.
+    pub fn from_downloader(
+        id: SourceId,
+        downloader: &Downloader,
+        api_key: Option<&str>,
+    ) -> Result<Self> {
+        Self::from_endpoints(
+            id,
+            downloader.official(),
+            Arc::clone(downloader.http()),
+            downloader.sources().to_vec(),
+            api_key,
         )
     }
 
@@ -105,77 +140,120 @@ impl CurseForgeSource {
         base_url: Url,
         api_key: Option<&str>,
     ) -> Result<Self> {
-        Self::build_with_options(
-            id,
+        let http = Arc::new(MirrorHttp::from_client(
             client,
+            Some(DEFAULT_USER_AGENT),
+            None,
+        ));
+        Self::build(
+            id,
+            base_url.clone(),
             base_url,
             api_key,
             true,
-            DEFAULT_USER_AGENT.to_owned(),
+            ApiMirrors::direct(http),
         )
     }
 
-    fn build_with_options(
+    /// Routes API requests through an ordered download-source mirror chain.
+    /// Private API keys are sent only on direct upstream requests, never to third-party mirrors.
+    pub fn with_download_sources(mut self, sources: Vec<Arc<dyn DownloadSource>>) -> Self {
+        self.mirrors.set_sources(sources);
+        self
+    }
+
+    fn build(
         id: SourceId,
-        client: Client,
-        mut base_url: Url,
+        canonical_url: Url,
+        direct_url: Url,
         api_key: Option<&str>,
         proxy_redirect_workaround: bool,
-        user_agent: String,
+        mirrors: ApiMirrors,
     ) -> Result<Self> {
-        ensure!(
-            matches!(base_url.scheme(), "http" | "https") && base_url.host_str().is_some(),
-            "CurseForge API root must be an HTTP(S) URL"
-        );
-        ensure!(
-            base_url.query().is_none() && base_url.fragment().is_none(),
-            "CurseForge API root cannot contain a query or fragment"
-        );
-        if !base_url.path().ends_with('/') {
-            base_url.set_path(&format!("{}/", base_url.path()));
+        let canonical_url = normalize_api_root(canonical_url, proxy_redirect_workaround)?;
+        let direct_url = normalize_api_root(direct_url, proxy_redirect_workaround)?;
+        let mut sensitive_headers = Vec::new();
+        if let Some(key) = api_key {
+            let mut value =
+                HeaderValue::from_str(key).context("invalid CurseForge API key header")?;
+            value.set_sensitive(true);
+            sensitive_headers.push((HeaderName::from_static("x-api-key"), value));
         }
-        // Curse.tools redirects the /v1/cf/ alias with HTTP 302, which turns
-        // POST fingerprint requests into GET. Use its canonical API root.
-        if proxy_redirect_workaround
-            && base_url.host_str() == Some("api.curse.tools")
-            && base_url.path() == "/v1/cf/"
-        {
-            base_url.set_path("/v1/");
-        }
-        let api_key = api_key
-            .map(|key| {
-                let mut value =
-                    HeaderValue::from_str(key).context("invalid CurseForge API key header")?;
-                value.set_sensitive(true);
-                Ok::<_, anyhow::Error>(value)
-            })
-            .transpose()?;
         Ok(Self {
             id,
-            client,
-            base_url,
-            api_key,
-            user_agent,
+            canonical_url,
+            direct_url,
+            sensitive_headers,
+            mirrors,
         })
     }
 
-    fn request(&self, path: &str) -> Result<reqwest::RequestBuilder> {
-        self.request_with_method(reqwest::Method::GET, path)
+    pub(super) async fn get_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        context: RequestContext<'_>,
+    ) -> Result<T> {
+        let canonical_url = self.canonical_url.join(path)?;
+        let direct_url = self.direct_url.join(path)?;
+        self.mirrors
+            .send_json::<T, (), ()>(
+                ApiRequest {
+                    method: Method::GET,
+                    canonical_url: &canonical_url,
+                    direct_url: Some(&direct_url),
+                    query: None,
+                    json_body: None,
+                    sensitive_headers: &self.sensitive_headers,
+                },
+                context,
+            )
+            .await
     }
 
-    fn request_with_method(
+    pub(super) async fn get_json_query<T: DeserializeOwned, Q: Serialize + ?Sized>(
         &self,
-        method: reqwest::Method,
         path: &str,
-    ) -> Result<reqwest::RequestBuilder> {
-        let mut request = self
-            .client
-            .request(method, self.base_url.join(path)?)
-            .header(USER_AGENT, self.user_agent.as_str());
-        if let Some(key) = &self.api_key {
-            request = request.header("x-api-key", key.clone());
-        }
-        Ok(request)
+        query: &Q,
+        context: RequestContext<'_>,
+    ) -> Result<T> {
+        let canonical_url = self.canonical_url.join(path)?;
+        let direct_url = self.direct_url.join(path)?;
+        self.mirrors
+            .send_json::<T, Q, ()>(
+                ApiRequest {
+                    method: Method::GET,
+                    canonical_url: &canonical_url,
+                    direct_url: Some(&direct_url),
+                    query: Some(query),
+                    json_body: None,
+                    sensitive_headers: &self.sensitive_headers,
+                },
+                context,
+            )
+            .await
+    }
+
+    pub(super) async fn post_json<T: DeserializeOwned, B: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &B,
+        context: RequestContext<'_>,
+    ) -> Result<T> {
+        let canonical_url = self.canonical_url.join(path)?;
+        let direct_url = self.direct_url.join(path)?;
+        self.mirrors
+            .send_json::<T, (), B>(
+                ApiRequest {
+                    method: Method::POST,
+                    canonical_url: &canonical_url,
+                    direct_url: Some(&direct_url),
+                    query: None,
+                    json_body: Some(body),
+                    sensitive_headers: &self.sensitive_headers,
+                },
+                context,
+            )
+            .await
     }
 
     fn project_info(
@@ -233,15 +311,15 @@ impl CurseForgeSource {
             .context("invalid CurseForge project ID")?;
         ensure!(id > 0, "CurseForge project ID must be positive");
         let response: api::Response<api::Project> = self
-            .request(&format!("mods/{id}"))?
-            .send()
-            .await
-            .context("CurseForge project request failed")?
-            .error_for_status()
-            .context("CurseForge project HTTP error")?
-            .json()
-            .await
-            .context("invalid CurseForge project response")?;
+            .get_json(
+                &format!("mods/{id}"),
+                RequestContext {
+                    request_failed: "CurseForge project request failed",
+                    http_error: "CurseForge project HTTP error",
+                    invalid_response: "invalid CurseForge project response",
+                },
+            )
+            .await?;
         ensure!(
             response.data.id == id,
             "CurseForge returned a different project"
@@ -346,16 +424,16 @@ impl Source for CurseForgeSource {
             params.push(("sortOrder", "desc".to_owned()));
         }
         let response: api::SearchResponse = self
-            .request("mods/search")?
-            .query(&params)
-            .send()
-            .await
-            .context("CurseForge search request failed")?
-            .error_for_status()
-            .context("CurseForge search HTTP error")?
-            .json()
-            .await
-            .context("invalid CurseForge search response")?;
+            .get_json_query(
+                "mods/search",
+                &params,
+                RequestContext {
+                    request_failed: "CurseForge search request failed",
+                    http_error: "CurseForge search HTTP error",
+                    invalid_response: "invalid CurseForge search response",
+                },
+            )
+            .await?;
         Ok(SearchPage {
             projects: response
                 .data
@@ -410,20 +488,20 @@ impl Source for CurseForgeSource {
             (BUKKIT_PLUGINS_CLASS_ID, ContentKind::Plugin),
         ] {
             let response: api::SearchResponse = self
-                .request("mods/search")?
-                .query(&[
-                    ("gameId", MINECRAFT_GAME_ID.to_string()),
-                    ("classId", class_id.to_string()),
-                    ("slug", id_or_slug.to_owned()),
-                ])
-                .send()
-                .await
-                .context("CurseForge slug resolution failed")?
-                .error_for_status()
-                .context("CurseForge slug lookup HTTP error")?
-                .json()
-                .await
-                .context("invalid CurseForge slug response")?;
+                .get_json_query(
+                    "mods/search",
+                    &[
+                        ("gameId", MINECRAFT_GAME_ID.to_string()),
+                        ("classId", class_id.to_string()),
+                        ("slug", id_or_slug.to_owned()),
+                    ],
+                    RequestContext {
+                        request_failed: "CurseForge slug resolution failed",
+                        http_error: "CurseForge slug lookup HTTP error",
+                        invalid_response: "invalid CurseForge slug response",
+                    },
+                )
+                .await?;
             if let Some(project) = response.data.into_iter().find(|p| p.slug == id_or_slug) {
                 let info = self.project_info(project, Some(content_kind))?;
                 return Ok(ResolvedProject {
@@ -450,21 +528,44 @@ impl Source for CurseForgeSource {
         };
         let info = self.project_info(data, None)?;
         let description: api::Response<String> = self
-            .request(&format!("mods/{id}/description"))?
-            .send()
-            .await
-            .context("CurseForge description request failed")?
-            .error_for_status()
-            .context("CurseForge description HTTP error")?
-            .json()
-            .await
-            .context("invalid CurseForge description response")?;
+            .get_json(
+                &format!("mods/{id}/description"),
+                RequestContext {
+                    request_failed: "CurseForge description request failed",
+                    http_error: "CurseForge description HTTP error",
+                    invalid_response: "invalid CurseForge description response",
+                },
+            )
+            .await?;
         Ok(Project {
             info,
             description: Some(ProjectDescription::Html(description.data)),
             links,
         })
     }
+}
+
+fn normalize_api_root(mut url: Url, proxy_redirect_workaround: bool) -> Result<Url> {
+    ensure!(
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
+        "CurseForge API root must be an HTTP(S) URL"
+    );
+    ensure!(
+        url.query().is_none() && url.fragment().is_none(),
+        "CurseForge API root cannot contain a query or fragment"
+    );
+    if !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    // Curse.tools redirects the /v1/cf/ alias with HTTP 302, which turns
+    // POST fingerprint requests into GET. Use its canonical API root.
+    if proxy_redirect_workaround
+        && url.host_str() == Some("api.curse.tools")
+        && url.path() == "/v1/cf/"
+    {
+        url.set_path("/v1/");
+    }
+    Ok(url)
 }
 
 /// CurseForge represents unset links using both null and empty strings.

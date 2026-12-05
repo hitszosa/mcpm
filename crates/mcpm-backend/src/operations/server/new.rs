@@ -15,7 +15,7 @@ use mcpm_exec::{
 use mcpm_lib::{
     download::{
         self, Checksum, ChecksumAlgorithm, DownloadConfig, DownloadRequest, Downloader, core,
-        mojang, sources,
+        eula::EulaPreview, mojang, sources,
     },
     local::{
         codec::Codec,
@@ -54,14 +54,10 @@ impl Operation for New {
             let (config, encoded_download_config, path) = match &input {
                 NewInput::Prepare {
                     path,
-                    download_config,
-                    download_overrides,
+                    mirror_overrides,
                     ..
                 } => {
-                    let resolved = match download_config {
-                        Some(bytes) => DownloadConfig::decode(bytes)?,
-                        None => backend_config.download_config(download_overrides)?,
-                    };
+                    let resolved = backend_config.download_config(mirror_overrides)?;
                     let encoded = resolved.encode()?;
                     (resolved, encoded, path)
                 }
@@ -72,12 +68,13 @@ impl Operation for New {
             };
             // Check before constructing any network work; installation checks again after consent.
             target(path)?;
-            let downloader = sources::downloader(&config)?;
+            let downloader = crate::config::BackendConfig::build_downloader_from_config(&config)?;
 
             match input {
                 NewInput::Prepare {
                     path,
                     version,
+                    fetch_eula,
                     rcon_requested,
                     target: new_target,
                     ..
@@ -157,12 +154,41 @@ impl Operation for New {
                             .await?
                         }
                     };
+                    let eula = if fetch_eula {
+                        let eula_downloader = Downloader::with_observer(
+                            vec![std::sync::Arc::new(sources::OfficialSource::with_endpoints(
+                                config.official().clone(),
+                            ))],
+                            config.options(),
+                            config.user_agent(),
+                            config.official().clone(),
+                            None,
+                        )?;
+                        sender
+                            .send(NewEvent::Progress {
+                                message: "Fetching Minecraft EULA...".into(),
+                                bytes: None,
+                            })
+                            .await?;
+                        let preview = tokio::select! {
+                            result = download::eula::fetch(&eula_downloader) => result?,
+                            _ = sender.closed() => bail!("server creation cancelled"),
+                        };
+                        Some(preview)
+                    } else {
+                        None
+                    };
                     let prepared = Prepared {
                         path,
                         download_config: encoded_download_config,
                         artifact,
                     };
-                    sender.send(NewEvent::Prepared(Box::new(prepared))).await?;
+                    sender
+                        .send(NewEvent::Prepared {
+                            prepared: Box::new(prepared),
+                            eula,
+                        })
+                        .await?;
                     Ok(())
                 }
                 NewInput::Install {
@@ -265,10 +291,10 @@ pub enum NewInput {
     Prepare {
         path: PathBuf,
         version: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        download_config: Option<Vec<u8>>,
         #[serde(default)]
-        download_overrides: crate::config::DownloadOverrides,
+        mirror_overrides: crate::config::MirrorOverrides,
+        #[serde(default)]
+        fetch_eula: bool,
         #[serde(default)]
         rcon_requested: bool,
         #[serde(default)]
@@ -366,7 +392,11 @@ pub enum NewEvent {
     },
     // Keep frequent progress events small; the final result is allocated only once.
     Installed(Box<Installed>),
-    Prepared(Box<Prepared>),
+    Prepared {
+        prepared: Box<Prepared>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        eula: Option<EulaPreview>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

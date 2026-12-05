@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Args;
 
+use crate::cli::mirror::MirrorArgs;
 use crate::commands::source_support::SourcesArgs;
 use crate::commands::supports::mods::{
     cache::{
@@ -67,6 +68,8 @@ pub(super) struct CacheArgs {
     #[command(flatten)]
     sources: SourcesArgs,
     #[command(flatten)]
+    mirror: MirrorArgs,
+    #[command(flatten)]
     display: DisplayArgs,
     #[command(flatten)]
     loaders: LoaderArgs,
@@ -86,6 +89,7 @@ pub(super) fn run(args: CacheArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
         ),
     };
     let specifications = args.sources.selected()?;
+    let mirror_overrides = args.mirror.mirror_overrides()?;
     crate::commands::execution::Runtime::new()?.block_on(async {
         let executor = crate::commands::supports::mods::target::executor(&mut scope, ssh).await?;
         let output = Presentation::new(args.display);
@@ -95,6 +99,7 @@ pub(super) fn run(args: CacheArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
             selection,
             args.writing,
             &specifications,
+            mirror_overrides,
             output,
         )
         .await

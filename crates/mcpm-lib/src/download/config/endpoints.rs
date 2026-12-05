@@ -25,8 +25,12 @@ const AUTHLIB_ARTIFACT_ROOT: &str = "https://authlib-injector.yushi.moe/artifact
 const PAPERMC_FILL_API: &str = "https://fill.papermc.io/v3/";
 const PURPUR_API: &str = "https://api.purpurmc.org/v2/";
 const LEAVES_API: &str = "https://api.leavesmc.org/v2/";
+const MODRINTH_API: &str = "https://api.modrinth.com/v2/";
+const MODRINTH_PROJECT_URL: &str = "https://modrinth.com/mod/";
+const CURSEFORGE_API: &str = "https://api.curseforge.com/v1/";
+const CURSEFORGE_PROXY_API: &str = "https://api.curse.tools/v1/cf/";
 
-/// Canonical upstream catalog and Maven root URLs (`[official]` in `backend/mirrors.toml`).
+/// Canonical upstream catalog, Maven, and Mod API root URLs (`[official]` in `backend/mirrors.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OfficialEndpoints {
@@ -45,6 +49,11 @@ pub struct OfficialEndpoints {
     pub papermc_fill_api: String,
     pub purpur_api: String,
     pub leaves_api: String,
+    pub modrinth_api: String,
+    pub modrinth_project_url: String,
+    pub curseforge_api: String,
+    pub curseforge_proxy_api: String,
+    pub curseforge_proxy_redirect_workaround: bool,
 }
 
 impl Default for OfficialEndpoints {
@@ -65,30 +74,39 @@ impl Default for OfficialEndpoints {
             papermc_fill_api: PAPERMC_FILL_API.to_owned(),
             purpur_api: PURPUR_API.to_owned(),
             leaves_api: LEAVES_API.to_owned(),
+            modrinth_api: MODRINTH_API.to_owned(),
+            modrinth_project_url: MODRINTH_PROJECT_URL.to_owned(),
+            curseforge_api: CURSEFORGE_API.to_owned(),
+            curseforge_proxy_api: CURSEFORGE_PROXY_API.to_owned(),
+            curseforge_proxy_redirect_workaround: true,
         }
     }
 }
 
 impl OfficialEndpoints {
     pub fn validate(&self) -> Result<()> {
-        for (name, raw) in [
-            ("mojang_manifest", &self.mojang_manifest),
-            ("eula_url", &self.eula_url),
-            ("forge_maven", &self.forge_maven),
-            ("forge_promotions", &self.forge_promotions),
-            ("neoforge_legacy_maven", &self.neoforge_legacy_maven),
-            ("neoforge_modern_maven", &self.neoforge_modern_maven),
-            ("neoforge_manifest", &self.neoforge_manifest),
-            ("fabric_maven", &self.fabric_maven),
-            ("fabric_loaders", &self.fabric_loaders),
-            ("fabric_installers", &self.fabric_installers),
-            ("authlib_latest", &self.authlib_latest),
-            ("authlib_artifact_root", &self.authlib_artifact_root),
-            ("papermc_fill_api", &self.papermc_fill_api),
-            ("purpur_api", &self.purpur_api),
-            ("leaves_api", &self.leaves_api),
+        for (name, raw, reject_query) in [
+            ("mojang_manifest", &self.mojang_manifest, false),
+            ("eula_url", &self.eula_url, false),
+            ("forge_maven", &self.forge_maven, false),
+            ("forge_promotions", &self.forge_promotions, false),
+            ("neoforge_legacy_maven", &self.neoforge_legacy_maven, false),
+            ("neoforge_modern_maven", &self.neoforge_modern_maven, false),
+            ("neoforge_manifest", &self.neoforge_manifest, false),
+            ("fabric_maven", &self.fabric_maven, false),
+            ("fabric_loaders", &self.fabric_loaders, false),
+            ("fabric_installers", &self.fabric_installers, false),
+            ("authlib_latest", &self.authlib_latest, false),
+            ("authlib_artifact_root", &self.authlib_artifact_root, false),
+            ("papermc_fill_api", &self.papermc_fill_api, false),
+            ("purpur_api", &self.purpur_api, false),
+            ("leaves_api", &self.leaves_api, false),
+            ("modrinth_api", &self.modrinth_api, true),
+            ("modrinth_project_url", &self.modrinth_project_url, true),
+            ("curseforge_api", &self.curseforge_api, true),
+            ("curseforge_proxy_api", &self.curseforge_proxy_api, true),
         ] {
-            crate::config::validate_http_url(raw, &format!("official.{name}"), false)?;
+            crate::config::validate_http_url(raw, &format!("official.{name}"), reject_query)?;
         }
         Ok(())
     }

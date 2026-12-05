@@ -13,8 +13,8 @@ mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
 | `<LOADER[:VERSION]>` | Mod 加载器（`forge`、`fabric`、`neoforge`），可附带 `:<version>`（如 `fabric:0.16.10`）。独立服务端核心（`paper`、`purpur`、`folia`、`leaves`）会被拒绝。 |
 | `-s`, `--server <PATH>` | 已登记的原版服务端目录，默认 `.`。 |
 | `-L`, `--loader-version <VERSION>` | 精确加载器版本，与内联 `:<version>` 互斥。省略时选择当前 Minecraft 版本的推荐或最新版本。 |
-| `--source <SOURCE1,SOURCE2,...>` | 按顺序使用的下载源：`bmclapi`、`official`。可重复传入或逗号分隔，替换默认的 `bmclapi,official`。 |
-| `--source-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。作用于元数据、installer JAR 与 installer 内部多源下载。 |
+| `--mirrors <MIRROR1,MIRROR2,...>` | 按顺序使用的镜像/下载源：`bmclapi`、`mcim`、`official`（或 `backend/mirrors.toml` 中的自定义镜像）。可重复传入或逗号分隔，替换 Host 配置的默认顺序（初始为 `bmclapi,mcim,official`）。 |
+| `--mirror-timeout <CONNECT[:READ]>` | 正整数秒。仅填 `CONNECT` 时 `READ` 为其 3 倍；默认 `10:30`。作用于元数据、installer JAR 与 installer 内部多源下载。 |
 | `-f`, `--force` | 替换冲突的非原版运行时文件（如已有库文件或旧版 Fabric 启动属性）。 |
 | `--full-command` | 安装后显示完整启动命令。 |
 
@@ -23,7 +23,7 @@ mcpm add-loader <LOADER[:VERSION]> [OPTIONS]
 ```sh
 mcpm add-loader fabric
 mcpm add-loader forge --server ./server --loader-version 47.3.0
-mcpm add-loader neoforge:21.1.72 --server ./server --source official
+mcpm add-loader neoforge:21.1.72 --server ./server --mirrors official
 mcpm --ssh 'ssh user@host' add-loader fabric --server /srv/minecraft
 ```
 
@@ -51,8 +51,8 @@ mcpm --ssh 'ssh user@host' add-loader fabric --server /srv/minecraft
 
 ## 下载源与镜像
 
-- **元数据与 installer JAR**：按 `--source` 顺序依次尝试并应用 `--source-timeout`。若所有配置源均无法提供 `.sha1` 校验和（例如仅用 `--source bmclapi`），mcpm 会在 stderr 发出警告并跳过校验继续下载。
-- **installer 内部下载**：通过随 `mcpm` / `mcpmd` 分发的代理按 `--source` 中所有兼容源的顺序执行：
+- **元数据与 installer JAR**：按 `--mirrors` 顺序依次尝试并应用 `--mirror-timeout`。若所有配置源均无法提供 `.sha1` 校验和（例如仅用 `--mirrors bmclapi`），mcpm 会在 stderr 发出警告并跳过校验继续下载。
+- **installer 内部下载**：通过随 `mcpm` / `mcpmd` 分发的代理按 `--mirrors` 中所有兼容源的顺序执行：
   - 单个文件遇到连接错误、超时、HTTP `4xx`/`5xx` 或传输截断时，自动回退到下一个已配置源。
   - 直连源（`official`）同样以直通模式经代理运行，以统一上报实时下载文件步骤。
   - 若代理文件缺失或损坏，可运行 `mcpm-tools debug validate` 检查或重新安装。

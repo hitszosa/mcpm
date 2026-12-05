@@ -1,8 +1,8 @@
 //! Complete Host file-browser requests, including optional Server compatibility defaults.
 
 use super::{
-    Configuration, ProjectTarget, build_source, combine_source_errors, ensure_selected_source,
-    server, validate_unique_sources,
+    Configuration, ProjectTarget, build_source_from_downloader, combine_source_errors,
+    ensure_selected_source, server, validate_unique_sources,
 };
 use anyhow::{Context, Result};
 use mcpm_exec::operation::Operation;
@@ -17,7 +17,11 @@ impl Operation for Files {
     type Input = Input;
     type Output = Output;
     async fn run(input: Input) -> Result<Output> {
-        files(input, build_source).await
+        let downloader = crate::config::current().build_downloader(&input.mirror_overrides)?;
+        files(input, |configuration| {
+            build_source_from_downloader(configuration, &downloader)
+        })
+        .await
     }
 }
 
@@ -37,6 +41,8 @@ pub struct Input {
     pub query: FileQuery,
     pub selected: Option<String>,
     pub server: Option<server::Context>,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Output {
@@ -165,6 +171,7 @@ mod tests {
             },
             selected: None,
             server: None,
+            mirror_overrides: Default::default(),
         }
     }
 

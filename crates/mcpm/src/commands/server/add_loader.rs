@@ -20,7 +20,7 @@ use mcpm_rich::rich;
 
 use super::loader_spec::InstallerSpec;
 use crate::{
-    cli::source::SourceArgs,
+    cli::mirror::MirrorArgs,
     commands::execution::Runtime,
     display::{
         console::ConsoleWriter, rich::block, server::loader::LoaderProgress, style::OutputStyle,
@@ -56,11 +56,11 @@ fn after_help() -> clap::builder::StyledStr {
         ),
     );
     help.section(
-        "Sources",
+        "Mirrors",
         &rich!(
             "
-            - Metadata, installer JAR, and installer internal downloads follow `--source` in order.
-            - Internal installer files automatically fall back to the next configured source on failure.
+            - Metadata, installer JAR, and installer internal downloads follow `--mirrors` in order.
+            - Internal installer files automatically fall back to the next configured mirror on failure.
             "
         ),
     );
@@ -111,8 +111,8 @@ pub(super) struct AddLoaderArgs {
     /// Show the complete generated startup command.
     #[arg(long)]
     full_command: bool,
-    #[command(flatten, next_help_heading = "Download options")]
-    source: SourceArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
 }
 
 pub(super) fn run(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
@@ -126,7 +126,7 @@ pub(super) fn run(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
 
 async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
     let request = args.loader.into_request(args.loader_version)?;
-    let overrides = args.source.download_overrides()?;
+    let mirror_overrides = args.mirror.mirror_overrides()?;
     let (executor, path, remote) = ssh.create_executor(Some(args.server)).await?;
     let path = path.context("add-loader requires a server path")?;
     let family = request.family;
@@ -136,8 +136,7 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
             path,
             family,
             loader_version: request.version,
-            download_config: None,
-            download_overrides: overrides,
+            mirror_overrides,
             force: args.force,
         })
         .await?;

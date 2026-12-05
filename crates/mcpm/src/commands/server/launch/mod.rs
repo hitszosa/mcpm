@@ -1,6 +1,7 @@
 //! Host-routed streaming launch with independent shim startup and optional attachment.
 
 use crate::{
+    cli::mirror::MirrorArgs,
     commands::CommandOutcome,
     help::{self, Help},
     ssh::SshArgs,
@@ -93,6 +94,8 @@ struct LaunchOptions {
     overrides: OverrideArgs,
     #[command(flatten)]
     auth: AuthArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     #[command(flatten)]
     execution: ExecutionArgs,
     #[command(flatten)]
@@ -377,6 +380,7 @@ impl From<Communication> for shim::Communication {
 pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     let overrides = args.configuration_overrides()?;
     let args = args.options;
+    let mirror_overrides = args.mirror.mirror_overrides()?;
     let runtime = crate::commands::execution::Runtime::new()?;
     runtime.block_on(async move {
         let (executor, server, _) = ssh.create_executor(Some(args.target.server)).await?;
@@ -386,6 +390,7 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                 overrides,
                 auth_jar_policy: args.auth.auth_jar_policy.map(Into::into),
                 communication: args.execution.communication.map(Into::into),
+                mirror_overrides,
                 launch_request_id: uuid::Uuid::new_v4().to_string(),
             })
             .await?;
@@ -407,6 +412,9 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                 event = events.next() => match event {
                     Some(Ok(shim::LaunchEvent::Progress { message, bytes })) => {
                         progress.host_event(&message, bytes);
+                    }
+                    Some(Ok(shim::LaunchEvent::Warning(warning))) => {
+                        progress.warning(&warning);
                     }
                     Some(Ok(shim::LaunchEvent::Starting)) => {
                         starting = true;
@@ -443,7 +451,15 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             .attachment
             .input_height
             .unwrap_or(crate::config::get().server.attach.input_height);
-        super::attach::flow(executor, launched.reference, Some(launched.initial_cursor), None, args.attachment.no_ui, input_height).await
+        super::attach::flow(
+            executor,
+            launched.reference,
+            Some(launched.initial_cursor),
+            None,
+            args.attachment.no_ui,
+            input_height,
+        )
+        .await
     })
 }
 
