@@ -7,11 +7,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::dep_graph::{
+use kacco::operations::mods::dep_graph::{
     GraphInput, Inspect, InspectAction, InspectInput, InspectOutput,
 };
-use mcpm_exec::service::{Executor, Target};
-use mcpm_rich::rich;
+use kacco_exec::service::{Executor, Target};
+use kacco_rich::rich;
 use thiserror::Error;
 
 use crate::{display::dep_graph::stats as display_stats, help::Help, ssh::SshArgs};
@@ -103,7 +103,7 @@ struct EmptyStatsInput;
 #[cfg(test)]
 mod tests {
     use super::read_graph_input;
-    use mcpm_backend::operations::mods::dep_graph::GraphInput;
+    use kacco::operations::mods::dep_graph::GraphInput;
     use std::path::PathBuf;
 
     #[test]

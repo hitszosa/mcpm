@@ -2,7 +2,7 @@
 //! (`frontend/sources.toml`).
 
 use anyhow::{Context, Result, bail, ensure};
-use mcpm_lib::config::ensure_version;
+use kacco_lib::config::ensure_version;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_PAGE_LIMIT: u32 = 20;

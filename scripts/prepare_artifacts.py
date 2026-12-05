@@ -1,4 +1,4 @@
-"""Verify and stage the artifacts pinned in artifacts.toml alongside Cargo binaries."""
+"""Verify and stage the artifacts pinned in crates/kacco/artifacts.toml alongside Cargo binaries."""
 
 import argparse
 from dataclasses import dataclass
@@ -13,11 +13,12 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 
-LOCK_PATH = Path(__file__).with_name('artifacts.toml')
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LOCK_PATH = REPO_ROOT / 'crates' / 'kacco' / 'artifacts.toml'
 TARGET_DIR = (
     Path(os.environ['CARGO_TARGET_DIR'])
     if os.environ.get('CARGO_TARGET_DIR')
-    else Path(__file__).resolve().parents[1] / 'target'
+    else REPO_ROOT / 'target'
 )
 ARTIFACT_CACHE = TARGET_DIR / 'artifacts'
 
@@ -29,14 +30,6 @@ class Artifact:
     sha256: str
 
 
-def env_var_name(artifact_name):
-    return (
-        'MCPM_ARTIFACT_'
-        + re.sub(r'[^A-Za-z0-9]+', '_', artifact_name).upper()
-        + '_SHA256'
-    )
-
-
 def load_artifacts():
     with LOCK_PATH.open('rb') as stream:
         lock = tomllib.load(stream)
@@ -46,16 +39,11 @@ def load_artifacts():
 
     artifacts = []
     names = set()
-    env_names = set()
     for name, entry in entries.items():
         if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name)
                 or name.endswith('.') or name.casefold() in names):
             raise ValueError(f'{LOCK_PATH}: invalid or duplicate artifact filename {name!r}')
         names.add(name.casefold())
-        env_key = env_var_name(name)
-        if env_key in env_names:
-            raise ValueError(f'{LOCK_PATH}: colliding Cargo env name {env_key!r} for {name!r}')
-        env_names.add(env_key)
         if not isinstance(entry, dict) or set(entry) != {'url', 'sha256'}:
             raise ValueError(f'{LOCK_PATH}: {name}: expected url and sha256')
         url, digest = entry['url'], entry['sha256']
@@ -115,24 +103,13 @@ def stage_artifact(output_dir, artifact):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument(
+    parser.add_argument(
         'output_dir',
-        nargs='?',
         type=Path,
         help='Directory where verified artifacts are staged beside executables.',
     )
-    group.add_argument(
-        '--cargo-env',
-        action='store_true',
-        help='Emit cargo:rustc-env SHA-256 pins from artifacts.toml without staging files.',
-    )
     args = parser.parse_args()
     artifacts = load_artifacts()
-    if args.cargo_env:
-        for artifact in artifacts:
-            print(f'cargo:rustc-env={env_var_name(artifact.name)}={artifact.sha256}')
-        return
     for artifact in artifacts:
         stage_artifact(args.output_dir, artifact)
 

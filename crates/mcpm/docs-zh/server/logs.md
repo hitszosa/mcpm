@@ -22,7 +22,7 @@ mcpm logs [OPTIONS]
 | `--since-cursor <SEQ>` | 仅输出大于等于指定单调字节游标 `SEQ` 的新增日志。 |
 | `--print-cursor` | 结束后向 stderr 输出最终字节游标与运行 ID，供下次 `--since-cursor` 增量读取。 |
 
-`-n`、`--all` 与 `--since-cursor` 三者互斥。通用选项 `--ssh`、`--ssh-mcpmd`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
+`-n`、`--all` 与 `--since-cursor` 三者互斥。通用选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
 
 ## 示例
 

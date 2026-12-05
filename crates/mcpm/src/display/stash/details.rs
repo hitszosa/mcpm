@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use anyhow::Result;
-use mcpm_backend::operations::server::stash::{Difference, FileRecord};
+use kacco::operations::server::stash::{Difference, FileRecord};
 
 use crate::display::{
     console::ConsoleWriter,

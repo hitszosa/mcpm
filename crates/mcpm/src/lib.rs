@@ -18,5 +18,5 @@ mod terminal;
 mod theme;
 mod widgets;
 
-pub use app::run;
+pub use app::{init_layout, run};
 pub use program::Program;

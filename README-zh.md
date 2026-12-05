@@ -10,7 +10,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=flat-square)](./Cargo.toml)
 [![License: GPL-3.0](https://img.shields.io/github/license/hitszosa/mcpm?style=flat-square)](./LICENSE)
 
-[English](./README.md) · [安装](#安装) · [命令手册](./crates/mcpm/docs-zh/README.md) · [Backend operation 文档](./crates/mcpm-backend/docs-zh/README.md) · [旧版开发手册](./crates/mcpm/docs-zh/legacy/dev/README.md)
+[English](./README.md) · [安装](#安装) · [命令手册](./crates/mcpm/docs-zh/README.md) · [Backend operation 文档](./crates/kacco/docs-zh/README.md) · [旧版开发手册](./crates/mcpm/docs-zh/legacy/dev/README.md)
 
 </div>
 
@@ -49,7 +49,7 @@
 
 安装测试版本 [v0.1.5](https://github.com/hitszosa/mcpm/releases/tag/v0.1.5)（测试版不再使用 `0.1.0-rcX` / `0.1.0-dev.xxx` 格式，直接使用 `0.1.x`）。
 安装脚本仅支持 **v0.1.0-rc1 及更新版本**，不支持 `v0.1.0-rc1` 之前的版本（旧版本会在下载前被拒绝）。
-六个程序及随包产物整套安装：`mcpm`、`mcpm-server`、`mcpmc`、`mcpm-client`、`mcpm-tools`、`mcpmd`。
+六个程序及随包产物整套安装：`mcpm`、`mcpm-server`、`mcpmc`、`mcpm-client`、`mcpm-tools`、`kaccod`。
 
 | 系统 | 架构 | 程序目录 | PATH 入口 |
 | --- | --- | --- | --- |
@@ -110,7 +110,7 @@ curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.1.5/scripts/instal
 
 - 保留旧 Unix 安装 `/usr/local/bin/mcpm`。若它优先于新程序被找到，请检查 PATH，或确认来源后显式删除旧程序。
 - 确认替换后，位于 `%LOCALAPPDATA%\Programs\mcpm` 内的旧版程序也会删除。安装目录之外的程序和原先已有的 PATH 项保持不变。
-- 非交互 SSH 会话可能不会加载 shell 配置。安装器会将 `mcpmd` 位置记录到 Unix 的 `~/.mcpm/mcpmd.path` 或 Windows 的 `%LOCALAPPDATA%\mcpm\mcpmd.path`。未指定 `--ssh-mcpmd` 时，SSH 读取远端主机的记录；文件不存在仅发出 warning 并尝试远端 PATH，fallback 也失败才报错。详见[远端程序查找](crates/mcpmd/docs-zh/README.md#远端程序查找)。未迁移的 mods/cache 命令仍要求远端安装 `mcpm-tools`。
+- 非交互 SSH 会话可能不会加载 shell 配置。安装器会将 `kaccod` 位置记录到 Unix 的 `~/.kacco/daemon.path` 或 Windows 的 `%LOCALAPPDATA%\kacco\daemon.path`。未指定 `--ssh-daemon` 时，SSH 读取远端主机的记录；文件不存在仅发出 warning 并尝试远端 PATH，fallback 也失败才报错。详见[远端程序查找](crates/kaccod/docs-zh/README.md#远端程序查找)。未迁移的 mods/cache 命令仍要求远端安装 `mcpm-tools`。
 
 ### 手动安装
 

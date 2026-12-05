@@ -1,12 +1,12 @@
 //! Shared candidate summaries for interactive selection and noninteractive diagnostics.
 
-use mcpm_backend::operations::server::init::Candidate;
-use mcpm_exec::error::TippedError;
-use mcpm_lib::local::mc::server::{
+use kacco::operations::server::init::Candidate;
+use kacco_exec::error::TippedError;
+use kacco_lib::local::mc::server::{
     ServerLoader,
     config::{ImportedValue, JavaEntry, LaunchConfig, Platform},
 };
-use mcpm_rich::{Role, rich};
+use kacco_rich::{Role, rich};
 
 use crate::display::style::{OutputStyle, text};
 

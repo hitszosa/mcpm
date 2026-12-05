@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgMatches, Args, Command, FromArgMatches};
-use mcpm_lib::local::mc::server::config::{
+use kacco_lib::local::mc::server::config::{
     Arguments, ConfigurationDraft, ConfigurationOverrides, JavaEntry, LaunchConfig, Platform,
     Process,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::help;
 

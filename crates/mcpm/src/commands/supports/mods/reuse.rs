@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::Args;
-use mcpm_lib::local::cache::mods::ModsCacheSelection;
+use kacco_lib::local::cache::mods::ModsCacheSelection;
 
 #[derive(Debug, Args)]
 pub(in crate::commands) struct CacheArgs {
@@ -42,7 +42,7 @@ pub(in crate::commands) struct QueryArgs {
 
 /// Common summary text for Console and TUI; Raw output uses structured completion data.
 pub(in crate::commands) fn summary_line(
-    summary: mcpm_backend::operations::mods::loading::scan::CacheSummary,
+    summary: kacco::operations::mods::loading::scan::CacheSummary,
 ) -> String {
     format!(
         "{} fully cached · {} partially cached · {} total items",
@@ -52,7 +52,7 @@ pub(in crate::commands) fn summary_line(
 
 pub(in crate::commands) fn write_summary(
     output: &mut impl std::io::Write,
-    summary: mcpm_backend::operations::mods::loading::scan::CacheSummary,
+    summary: kacco::operations::mods::loading::scan::CacheSummary,
 ) -> std::io::Result<()> {
     if crate::terminal::stdout_is_tty() {
         writeln!(output)?;

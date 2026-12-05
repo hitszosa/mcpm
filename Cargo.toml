@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/mcpm", "crates/mcpm-lib", "crates/mcpm-backend", "crates/mcpmd", "crates/mcpm-exec", "crates/mcpm-macros", "crates/mcpm-rich"]
+members = ["crates/mcpm", "crates/kacco-lib", "crates/kacco", "crates/kaccod", "crates/kacco-exec", "crates/kacco-macros", "crates/kacco-rich"]
 resolver = "3"
 
 [workspace.package]
@@ -24,11 +24,11 @@ imohash = { version = "0.1.2" }
 indicatif = { version = "0.18" }
 lazy_static = { version = "1.5.1" }
 libc = { version = "0.2.190" }
-mcpm-lib = { path = "crates/mcpm-lib" }
-mcpm-backend = { path = "crates/mcpm-backend" }
-mcpm-exec = { path = "crates/mcpm-exec" }
-mcpm-macros = { path = "crates/mcpm-macros" }
-mcpm-rich = { path = "crates/mcpm-rich" }
+kacco-lib = { path = "crates/kacco-lib" }
+kacco = { path = "crates/kacco" }
+kacco-exec = { path = "crates/kacco-exec" }
+kacco-macros = { path = "crates/kacco-macros" }
+kacco-rich = { path = "crates/kacco-rich" }
 md-5 = { version = "0.10" }
 murmur3 = { version = "0.5" }
 owo-colors = { version = "4" }

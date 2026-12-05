@@ -4,12 +4,12 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::source::{Configuration, Description, server::Context as ServerContext},
 };
-use mcpm_lib::source::{SearchQuery, SearchSort};
-use mcpm_rich::rich;
+use kacco_lib::source::{SearchQuery, SearchSort};
+use kacco_rich::rich;
 
 use super::SourcesArgs;
 use crate::{
@@ -167,7 +167,7 @@ pub(in crate::commands) fn run_server(
 
 fn run_prepared(
     prepared: PreparedSearch,
-    executor: &mcpm_exec::service::Executor,
+    executor: &kacco_exec::service::Executor,
     server: Option<ServerContext>,
 ) -> Result<()> {
     let query_server = prepared.parsed.server_context(server.as_ref());
@@ -302,11 +302,11 @@ impl From<Sort> for SearchSort {
     }
 }
 
-pub(in crate::commands) fn expression_help() -> mcpm_rich::Rich {
+pub(in crate::commands) fn expression_help() -> kacco_rich::Rich {
     expression::help_rich()
 }
 
-pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
+pub(in crate::commands) fn tui_controls_help() -> kacco_rich::Rich {
     rich!(
         "
         - `/` edits the search field; `Enter` submits, `Esc` discards edits. Syntax errors highlight the column and keep previous results.

@@ -55,7 +55,7 @@ Commands follow the categorized sections shown by `mcpm-tools mods --help`:
 
 ### Remote execution (`--ssh`)
 
-Global options `--ssh <COMMAND>` and `--ssh-mcpmd <PATH>` are accepted before or after any subcommand. When `--ssh` is provided, directory lookups, file reads, cache operations, and remote source requests execute on the target host, while interaction and presentation stay local.
+Global options `--ssh <COMMAND>` and `--ssh-daemon <PATH>` are accepted before or after any subcommand. When `--ssh` is provided, directory lookups, file reads, cache operations, and remote source requests execute on the target host, while interaction and presentation stay local.
 
 ```sh
 mcpm-tools --ssh 'ssh -i key -p 2222 user@host' mods list /srv/mods -N

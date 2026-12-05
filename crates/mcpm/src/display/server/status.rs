@@ -7,12 +7,12 @@ use std::{
     net::SocketAddr,
 };
 
-use mcpm_backend::operations::server::shim::{
+use kacco::operations::server::shim::{
     Channel, Communication, CrashReportType, DetectedCrashReport, ExitReason, FullStatusOutput,
     FullStatusSnapshot, LiveProcessStatus, NetworkObservation, PlannedPortSource, RconStatus,
     ServerStatus, State,
 };
-use mcpm_lib::local::mc::server::properties::RconEndpointConfig;
+use kacco_lib::local::mc::server::properties::RconEndpointConfig;
 
 use crate::{
     display::style::{OutputStyle, text, tsv},
@@ -462,8 +462,8 @@ fn exit_label(reason: &ExitReason) -> impl Display + '_ {
                 write!(f, "Crashed (exit code {code})")
             }
         }
-        ExitReason::KilledByMcpm { .. } => {
-            write!(f, "Killed by MCPM (exit code {})", reason.shell_code())
+        ExitReason::KilledByKacco { .. } => {
+            write!(f, "Killed by kacco (exit code {})", reason.shell_code())
         }
         ExitReason::KilledByUser => f.write_str("Killed externally"),
     })
@@ -496,8 +496,8 @@ fn raw_exit(reason: &ExitReason) -> Cow<'static, str> {
                 format!("crashed;code={code};crash_reports={}", items.join(",")).into()
             }
         }
-        ExitReason::KilledByMcpm { .. } => {
-            format!("killed_by_mcpm;code={}", reason.shell_code()).into()
+        ExitReason::KilledByKacco { .. } => {
+            format!("killed_by_kacco;code={}", reason.shell_code()).into()
         }
         ExitReason::KilledByUser => "killed_by_user".into(),
     }

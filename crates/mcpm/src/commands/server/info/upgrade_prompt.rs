@@ -4,9 +4,9 @@ use std::io;
 
 use anyhow::{Context, Result, ensure};
 use console::{Key, Term};
-use mcpm_backend::operations::server::upgrade::{UpgradeDecision, VanillaCandidate};
+use kacco::operations::server::upgrade::{UpgradeDecision, VanillaCandidate};
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::{
     display::{

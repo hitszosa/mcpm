@@ -4,10 +4,10 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::server::shim::{
+use kacco::operations::server::shim::{
     CommandStatus, CommandVisibility, ExitReason, FullStatusOutput, KillResult, State,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::shim_support::{self, WaitOutcome, WaitTarget, WaitTimeout};
 use crate::{

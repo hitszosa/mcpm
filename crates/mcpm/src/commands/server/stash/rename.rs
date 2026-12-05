@@ -4,8 +4,8 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::builder::StyledStr;
-use mcpm_backend::operations::server::stash::{Rename, RenameInput};
-use mcpm_rich::rich;
+use kacco::operations::server::stash::{Rename, RenameInput};
+use kacco_rich::rich;
 
 use super::{Context, input};
 use crate::{display::stash, help::Help};

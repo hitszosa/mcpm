@@ -10,11 +10,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Args;
-use mcpm_lib::local::{
+use kacco_lib::local::{
     loader::LoaderKind,
     mc::client::{MinecraftDirectory, MinecraftModLoader, MinecraftVersion},
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 use thiserror::Error;
 
 use super::{input, output as client_output};

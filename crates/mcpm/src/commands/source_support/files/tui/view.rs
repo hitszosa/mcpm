@@ -6,8 +6,8 @@ use crate::{
     theme::widgets::{self, style},
     widgets::browser::{self, BrowserLayout, TableColumns, panel, short_line},
 };
-use mcpm_lib::source::{FilePage, FileQuery, ProjectFile, ProjectRef, ReleaseType};
-use mcpm_rich::Role;
+use kacco_lib::source::{FilePage, FileQuery, ProjectFile, ProjectRef, ReleaseType};
+use kacco_rich::Role;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -43,7 +43,7 @@ pub(super) fn field_value(file: &ProjectFile, field: usize) -> (&'static str, St
             file.dependencies
                 .iter()
                 .map(|dependency| {
-                    use mcpm_lib::source::DependencyTarget;
+                    use kacco_lib::source::DependencyTarget;
                     let target = match &dependency.target {
                         DependencyTarget::Project(project) => {
                             format!("{} / {}", project.source.0, project.id.0)
@@ -70,7 +70,7 @@ pub(super) fn field_value(file: &ProjectFile, field: usize) -> (&'static str, St
             file.hashes
                 .iter()
                 .map(|hash| {
-                    use mcpm_lib::source::FileHash;
+                    use kacco_lib::source::FileHash;
                     match hash {
                         FileHash::Sha1(value) => format!("SHA1 {value}"),
                         FileHash::Sha256(value) => format!("SHA256 {value}"),

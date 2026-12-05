@@ -43,7 +43,7 @@ fn remote_logs_enabled() -> bool {
 
 /// Replays daemon records through the remote console filter and process file sink, and forwards
 /// broadcast records directly to the frontend broadcast handler.
-pub(crate) async fn subscribe_executor(executor: &mcpm_exec::service::Executor) -> Result<()> {
+pub(crate) async fn subscribe_executor(executor: &kacco_exec::service::Executor) -> Result<()> {
     let selected = if level() == LogLevel::Trace {
         "trace"
     } else {
@@ -60,7 +60,7 @@ pub(crate) async fn subscribe_executor(executor: &mcpm_exec::service::Executor) 
                     }
                 };
                 match event {
-                    mcpm_exec::service::control::LogEvent::Log(record) => {
+                    kacco_exec::service::control::LogEvent::Log(record) => {
                         let message = format!("{}: {}", record.target, record.message);
                         match record.level.as_str() {
                             "ERROR" => tracing::error!(target: REMOTE_TARGET, "{message}"),
@@ -70,7 +70,7 @@ pub(crate) async fn subscribe_executor(executor: &mcpm_exec::service::Executor) 
                             _ => tracing::debug!(target: REMOTE_TARGET, "{message}"),
                         }
                     }
-                    mcpm_exec::service::control::LogEvent::Broadcast(record) => {
+                    kacco_exec::service::control::LogEvent::Broadcast(record) => {
                         crate::broadcast::handle(&record);
                     }
                 }
@@ -124,7 +124,7 @@ where
 }
 
 pub(crate) fn record_error(error: &anyhow::Error) {
-    tracing::error!(target: DIAGNOSTIC_TARGET, error = ?mcpm_exec::error::ErrorReport::capture(error), "operation failed");
+    tracing::error!(target: DIAGNOSTIC_TARGET, error = ?kacco_exec::error::ErrorReport::capture(error), "operation failed");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]

@@ -16,17 +16,17 @@ use crate::{
     progress::Progress,
     ssh::SshArgs,
 };
-use mcpm_backend::operations::server::init::{
+use kacco::operations::server::init::{
     Init, InitEvent, InitRconProbe, InitRconRequest, Initialize, Initialized, LocalImport, Phase,
     ProbeInitRcon, ProbeRcon, Recognize, RecognizeEvent, RecognizeServer,
 };
-use mcpm_lib::local::{
+use kacco_lib::local::{
     loader::LoaderKind,
     mc::server::{
         MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, properties,
     },
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 mod manual;
 mod output;
@@ -436,8 +436,8 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
     let mut result = result.context("initialization stream ended without its result")?;
     if args.full_command {
         result.server = executor
-            .call::<mcpm_backend::operations::server::info::Info>(
-                mcpm_backend::operations::server::info::InfoInput {
+            .call::<kacco::operations::server::info::Info>(
+                kacco::operations::server::info::InfoInput {
                     path,
                     full_command: true,
                     allow_legacy: false,

@@ -1,6 +1,6 @@
 //! CLI server identification and initialization using declarations rather than launch validation.
 
-use mcpm_lib::local::{
+use kacco_lib::local::{
     loader::LoaderKind,
     mc::server::{MinecraftServer, identify},
 };
@@ -33,6 +33,7 @@ fn copy(source: &Path, target: &Path) {
     }
 }
 fn run(root: &Path, args: &[&str]) -> Output {
+    mcpm::init_layout();
     Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .current_dir(root)
         .args(args)
@@ -82,7 +83,7 @@ fn init_identifies_loaders_and_publishes_configuration_without_legacy_command() 
         if let Some((_, detected_version)) = server.metadata().loader.known() {
             assert_eq!(detected_version, version);
         }
-        let launch = mcpm_lib::local::mc::server::config::decode_launch(
+        let launch = kacco_lib::local::mc::server::config::decode_launch(
             &fs::read_to_string(temp.path().join("launch.toml")).unwrap(),
         )
         .unwrap();
@@ -93,7 +94,7 @@ fn init_identifies_loaders_and_publishes_configuration_without_legacy_command() 
                 .iter()
                 .all(|arg| !arg.starts_with('@'))
         );
-        mcpm_lib::local::mc::server::config::decode_conf(
+        kacco_lib::local::mc::server::config::decode_conf(
             &fs::read_to_string(temp.path().join("conf.toml")).unwrap(),
         )
         .unwrap();
@@ -112,7 +113,7 @@ fn init_preserves_unknown_jvm_options_from_start_script() {
     );
     let server = MinecraftServer::load(temp.path()).unwrap();
     assert_eq!(server.metadata().minecraft_version, "1.20.1");
-    let launch = mcpm_lib::local::mc::server::config::decode_launch(
+    let launch = kacco_lib::local::mc::server::config::decode_launch(
         &fs::read_to_string(temp.path().join("launch.toml")).unwrap(),
     )
     .unwrap();
@@ -120,7 +121,7 @@ fn init_preserves_unknown_jvm_options_from_start_script() {
         launch.jvm.extra_arguments,
         ["--unknown-launcher-option", "--future-option=value"]
     );
-    let conf = mcpm_lib::local::mc::server::config::decode_conf(
+    let conf = kacco_lib::local::mc::server::config::decode_conf(
         &fs::read_to_string(temp.path().join("conf.toml")).unwrap(),
     )
     .unwrap();
@@ -309,7 +310,7 @@ fn multiple_candidates_require_a_terminal_or_complete_manual_identity() {
 
 #[test]
 fn manual_init_publishes_ordered_arguments_and_typed_conf_only_when_authorized() {
-    use mcpm_lib::local::mc::server::config::{JavaEntry, decode_conf, decode_launch};
+    use kacco_lib::local::mc::server::config::{JavaEntry, decode_conf, decode_launch};
 
     let temp = TempDir::new().unwrap();
     let root = temp.path();

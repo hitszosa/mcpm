@@ -6,7 +6,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use mcpm_lib::{
+use kacco_lib::{
     local::cache::mods::ModsCacheDir,
     source::{
         FileHash, FileId, FileMatch, FileRef, FileSummary, MatchedFileRole, ProjectId, ProjectRef,
@@ -29,7 +29,7 @@ fn run_bin(bin: &str, root: &Path, args: &[&str]) -> Output {
 
 fn seed_both_sources(cache: &ModsCacheDir, file: &Path) {
     let id = cache
-        .import(file, mcpm_lib::local::cache::CacheLinkPreference::Copy)
+        .import(file, kacco_lib::local::cache::CacheLinkPreference::Copy)
         .unwrap();
     let summary = FileSummary::read(file, Default::default()).unwrap();
     for (source, project, file_id) in [
@@ -211,6 +211,7 @@ fn identify_defaults_to_multi_source_and_force_bypasses_cached_hits() {
         &mod_file,
     )
     .unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     seed_both_sources(&cache, &mod_file);
     let cache_str = cache.path().to_str().unwrap();

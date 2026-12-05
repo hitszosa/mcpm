@@ -1,12 +1,12 @@
 //! Typed Host source requests shared by command output and interactive browsers.
 
 use anyhow::{Context, Result, bail};
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::source::{self, Configuration, search::SourceSearchResult},
 };
-use mcpm_exec::service::Executor;
-use mcpm_lib::source::{FileQuery, ProjectRef, SearchPage, SearchQuery};
+use kacco_exec::service::Executor;
+use kacco_lib::source::{FileQuery, ProjectRef, SearchPage, SearchQuery};
 
 pub(in crate::commands) async fn search(
     executor: &Executor,
@@ -96,7 +96,7 @@ pub(in crate::commands) async fn file_page(
     query: &FileQuery,
     server: Option<&source::server::Context>,
     mirror_overrides: &MirrorOverrides,
-) -> Result<mcpm_lib::source::FilePage> {
+) -> Result<kacco_lib::source::FilePage> {
     Ok(files(
         executor,
         std::slice::from_ref(configuration),

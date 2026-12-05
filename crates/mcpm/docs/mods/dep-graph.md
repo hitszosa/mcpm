@@ -30,7 +30,7 @@ mcpm-tools mods dep-graph build [OPTIONS] [DIR]
 | `-p`, `--parallelism <COUNT>` | Maximum number of mod files identified concurrently (positive integer). |
 | `--external <LOADER:MODID[:VERSION]>` | Add an external component; repeat to add more. Omitting the version matches by identity alone. |
 | `--include-disabled` | Include `.jar.disabled` files when building the graph. By default, only enabled `.jar` files are scanned. |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | Scan and build the graph on the remote host, then export JSON locally. |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Scan and build the graph on the remote host, then export JSON locally. |
 
 ### Examples
 

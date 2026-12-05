@@ -2,11 +2,11 @@
 
 use anyhow::{Result, ensure};
 use clap::{Args, ValueEnum};
-use mcpm_backend::operations::mods::source::{
+use kacco::operations::mods::source::{
     Configuration, Description, ensure_selected_source, validate_unique_sources,
 };
-use mcpm_lib::source::ReleaseType;
-use mcpm_rich::rich;
+use kacco_lib::source::ReleaseType;
+use kacco_rich::rich;
 
 use crate::help;
 

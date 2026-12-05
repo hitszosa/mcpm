@@ -4,7 +4,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::{batch::Parallelism, input::Inputs};
 use crate::help::{self, Help};

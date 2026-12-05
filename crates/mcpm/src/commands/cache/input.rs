@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use mcpm_lib::local::cache::hash::Blake3Hash;
-use mcpm_rich::rich;
+use kacco_lib::local::cache::hash::Blake3Hash;
+use kacco_rich::rich;
 
 use crate::help;
 
@@ -69,7 +69,7 @@ impl Selection {
     }
 }
 
-impl From<Selection> for mcpm_backend::operations::cache::Selection {
+impl From<Selection> for kacco::operations::cache::Selection {
     fn from(selection: Selection) -> Self {
         match selection {
             Selection::Ids(ids) => Self::Ids(ids),

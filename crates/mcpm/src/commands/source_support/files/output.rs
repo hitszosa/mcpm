@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use mcpm_lib::source::{
+use kacco_lib::source::{
     DependencyKind, DependencyTarget, FileDependency, FilePage, ProjectFile, ProjectRef,
     ReleaseType,
 };
@@ -244,7 +244,7 @@ fn format_dependencies(dependencies: &[FileDependency]) -> String {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use mcpm_lib::source::{
+    use kacco_lib::source::{
         DependencyKind, DependencyTarget, FileDependency, FileId, FileRef, ProjectFile, ProjectId,
         ProjectRef, ReleaseType, SourceId,
     };

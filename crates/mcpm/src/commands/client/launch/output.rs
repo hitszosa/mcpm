@@ -5,7 +5,7 @@ use std::{
     process::ExitStatus,
 };
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::super::output::text;
 use crate::{

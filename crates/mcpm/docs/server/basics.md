@@ -26,7 +26,7 @@ mcpm info [OPTIONS] [PATH]
 
 - **Server**: Name, path, Minecraft version, loader type, and loader version.
 - **Configuration**: Whether `launch.toml` and `conf.toml` exist.
-- **Remote connection**: A Remote workspace also shows the remote path, masked SSH command, and mcpmd path.
+- **Remote connection**: A Remote workspace also shows the remote path, masked SSH command, and kaccod path.
 
 #### RCON status
 
@@ -44,7 +44,7 @@ Raw output is TSV without a header, in this field order:
 name path minecraft-version loader loader-version start-command
 ```
 
-A Remote workspace prepends the remote path, masked SSH command, and mcpmd path. The command field is `unavailable` if `--full-command` was omitted or the launch configuration is missing.
+A Remote workspace prepends the remote path, masked SSH command, and kaccod path. The command field is `unavailable` if `--full-command` was omitted or the launch configuration is missing.
 
 #### Registration errors
 
@@ -170,7 +170,7 @@ mcpm init -FIg ./server
 | `--foverride-conf` | Regenerate `conf.toml`, replacing user settings and comments. Use with `--force`. |
 | `-g`, `--git` / `-G`, `--no-git` | Require a repository in the server directory itself, or skip Git entirely. Mutually exclusive. |
 | `--full-command` | Show the complete startup command derived from the resulting configuration. |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | Select the server host explicitly; `[PATH]` is then on that host. The mcpmd path is optional and requires `--ssh`. |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Select the server host explicitly; `[PATH]` is then on that host. The kaccod path is optional and requires `--ssh`. |
 
 #### Startup command scanning
 
@@ -191,7 +191,7 @@ Use `-I` only if the skipped statements are irrelevant to the intended launch. F
 - **Multiple matching loaders**: Create a separate candidate for each match. Choose which server identity to register.
 - **No matching loader**: Try vanilla version recognition only for a `java -jar` command whose JAR declares a supported vanilla server main class.
 
-Forge and NeoForge recognition uses launch declarations and referenced Maven paths without opening dependency JARs. Legacy Forge is recognized from constants in the launched JAR; FML family or version conflicts reject that launch rather than creating competing candidates. See [Forge and NeoForge identification](../../../mcpm-lib/docs/server/forge.md).
+Forge and NeoForge recognition uses launch declarations and referenced Maven paths without opening dependency JARs. Legacy Forge is recognized from constants in the launched JAR; FML family or version conflicts reject that launch rather than creating competing candidates. See [Forge and NeoForge identification](../../../kacco-lib/docs/server/forge.md).
 
 Paper, Purpur, Folia, and Leaves are recognized statically from Paperclip/Leavesclip launch JARs (`META-INF/MANIFEST.MF`, `META-INF/versions.list`, `META-INF/build-info`, `patch.properties`, and bundled metadata) without executing Java. Malformed or conflicting metadata inside a recognized Paperclip/Leavesclip archive rejects that launch rather than falling back to Vanilla.
 
@@ -269,7 +269,7 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 | `--foverride-conf` | Regenerate `conf.toml`, replacing user settings and comments. Use with `--force`. |
 | `-g`, `--git` / `-G`, `--no-git` | Require a repository in the server directory itself, or skip Git entirely. Mutually exclusive. |
 | `--full-command` | Show the complete startup command if available. |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | Select the server host explicitly; `[PATH]` is then on that host. The mcpmd path is optional and requires `--ssh`. |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Select the server host explicitly; `[PATH]` is then on that host. The kaccod path is optional and requires `--ssh`. |
 
 Partial identity returns an error.
 
@@ -305,7 +305,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 | --- | --- |
 | `[PATH]` | Existing local workspace directory. Defaults to `.`. |
 | `-r`, `--remote <REMOTE_PATH>` | Required. Existing, already registered Local Server on the SSH host. |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | Explicit `--ssh` is required. The remote mcpmd path is optional. |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Explicit `--ssh` is required. The remote kaccod path is optional. |
 | `-f`, `--force` | Replace the saved connection and server path in an existing Remote workspace; cannot convert a Local workspace to Remote. |
 | `-g`, `--git` / `-G`, `--no-git` | Require a repository in the remote server directory itself, or skip Git entirely. Mutually exclusive. |
 | `--full-command` | Show the remote server's complete startup command if available. |
@@ -313,7 +313,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 Registration order:
 
 1. On the SSH host, verify that the target is a registered Local Server and prepare Git.
-2. Write the connection registration on this machine: the SSH command, optional mcpmd path, and remote directory.
+2. Write the connection registration on this machine: the SSH command, optional kaccod path, and remote directory.
 
 To initialize the server through a saved connection, use script recognition or manual initialization without `--remote`.
 

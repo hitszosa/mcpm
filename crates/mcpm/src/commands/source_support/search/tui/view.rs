@@ -1,10 +1,10 @@
 //! Search-specific content rendered with shared browser layout, tables, fields and terminal ownership.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use std::io;
 
 use clap::ValueEnum;
-use mcpm_lib::source::ProjectInfo;
+use kacco_lib::source::ProjectInfo;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},

@@ -4,9 +4,9 @@ use std::{io, num::NonZeroUsize};
 
 use anyhow::Result;
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::{dep_graph::BuildInput, loading::ScopeInput};
-use mcpm_exec::service::Executor;
-use mcpm_rich::{Rich, rich};
+use kacco::operations::mods::{dep_graph::BuildInput, loading::ScopeInput};
+use kacco_exec::service::Executor;
+use kacco_rich::{Rich, rich};
 
 use crate::{
     commands::CommandOutcome,

@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::{
     display::{
@@ -110,7 +110,7 @@ pub(in crate::commands) fn cache_removal(
 /// Prompts `[y/N]` on stderr reading strictly from the controlling terminal (`/dev/tty` / `CONIN$`),
 /// never consuming redirected stdin. Returns `Ok(true)` only on `y` or `yes`.
 pub(in crate::commands) fn prompt_yes_no_tty(
-    question: &mcpm_rich::Rich,
+    question: &kacco_rich::Rich,
     context_label: &str,
 ) -> Result<bool> {
     let term = console::Term::stderr();

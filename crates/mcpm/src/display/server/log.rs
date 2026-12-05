@@ -1,9 +1,9 @@
-//! Frontend-only rendering of Minecraft server log headers parsed by `mcpm_lib::local::mc::log`;
+//! Frontend-only rendering of Minecraft server log headers parsed by `kacco_lib::local::mc::log`;
 //! message bodies are never rewritten, and unrecognized lines pass through unstyled.
 
 use crate::theme::{self, widgets::style};
-use mcpm_lib::local::mc::log::{LogLevel, parse_header};
-use mcpm_rich::Role;
+use kacco_lib::local::mc::log::{LogLevel, parse_header};
+use kacco_rich::Role;
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -174,7 +174,7 @@ mod tests {
         let fragment = Formatting::default().fragment(text, true, true);
         write(&mut bytes, text, &fragment, true, false).unwrap();
         let rendered = String::from_utf8(bytes).unwrap();
-        assert_eq!(mcpm_lib::local::mc::log::strip_ansi(&rendered), text);
+        assert_eq!(kacco_lib::local::mc::log::strip_ansi(&rendered), text);
         // ERROR does not mute the body: ANSI codes only wrap the header prefix, not the body.
         assert!(rendered.ends_with(": 中文"));
         assert!(rendered[..rendered.len() - ": 中文".len()].contains('\x1b'));

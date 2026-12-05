@@ -31,7 +31,7 @@ mcpm-tools mods check [OPTIONS] [DIR]
 | `--include-disabled` | 将 `.jar.disabled` 文件一并纳入扫描与检查；默认仅扫描启用的 `.jar` 文件。 |
 | `--allow-incomplete` | 存在无法识别的 Mod 文件时将其视为警告，不因此返回非零退出码。 |
 | `-H`, `--headers` | 在 Raw 模式下输出 TSV 列名表头；Console 模式下忽略。 |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | 在远端主机上扫描目录并完成依赖分析，检查结果在本机展示。 |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | 在远端主机上扫描目录并完成依赖分析，检查结果在本机展示。 |
 
 ### 示例
 

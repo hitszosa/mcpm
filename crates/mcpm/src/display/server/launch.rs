@@ -9,8 +9,8 @@ use crate::{
     progress::Progress,
     terminal,
 };
-use mcpm_backend::operations::server::shim::{JvmOptionSource, JvmOverrideWarning};
-use mcpm_rich::rich;
+use kacco::operations::server::shim::{JvmOptionSource, JvmOverrideWarning};
+use kacco_rich::rich;
 use std::{
     io,
     time::{Duration, Instant},

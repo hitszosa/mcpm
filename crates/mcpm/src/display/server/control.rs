@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use anyhow::Result;
-use mcpm_backend::operations::server::shim::{ExitReason, State};
+use kacco::operations::server::shim::{ExitReason, State};
 
 use super::format_exit;
 use crate::{
@@ -87,7 +87,7 @@ pub(crate) fn write_exited(action: &str, run_id: &str, reason: &ExitReason) -> R
     let style = OutputStyle::new();
     let heading = match reason {
         ExitReason::Exited => style.success(action_heading(action)),
-        ExitReason::KilledByMcpm { .. } => style.warning(action_heading(action)),
+        ExitReason::KilledByKacco { .. } => style.warning(action_heading(action)),
         ExitReason::Crashed { .. } | ExitReason::KilledByUser => style.danger(action_heading(action)),
     };
     writeln!(

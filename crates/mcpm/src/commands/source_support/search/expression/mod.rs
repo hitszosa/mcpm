@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use mcpm_lib::source::SearchQuery;
+use kacco_lib::source::SearchQuery;
 use thiserror::Error;
 
 use syntax::{Kind, Parser};
@@ -81,10 +81,10 @@ impl Expression {
     /// Explicit expression fields, including `*`, suppress only their own Host defaults.
     pub(super) fn server_context(
         &self,
-        server: Option<&mcpm_backend::operations::mods::source::server::Context>,
-    ) -> Option<mcpm_backend::operations::mods::source::server::Context> {
+        server: Option<&kacco::operations::mods::source::server::Context>,
+    ) -> Option<kacco::operations::mods::source::server::Context> {
         server.map(
-            |server| mcpm_backend::operations::mods::source::server::Context {
+            |server| kacco::operations::mods::source::server::Context {
                 path: server.path.clone(),
                 default_version: server.default_version && self.versions.is_none(),
                 default_loader: server.default_loader && self.loaders.is_none(),
@@ -113,8 +113,8 @@ pub(super) struct ParseError {
     pub(super) message: &'static str,
 }
 
-pub(super) fn help_rich() -> mcpm_rich::Rich {
-    mcpm_rich::rich!(
+pub(super) fn help_rich() -> kacco_rich::Rich {
+    kacco_rich::rich!(
         "
         - Form: keywords followed by `@version VALUE` and/or `@loader VALUE`. Quote the whole expression as one shell argument; omit `QUERY` to browse.
         - Different fields use AND; `(A | B)` matches either value within a field. Use `*` as a field value to clear its filter, including server defaults.

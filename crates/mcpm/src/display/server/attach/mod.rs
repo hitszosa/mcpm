@@ -3,12 +3,12 @@
 use crate::{logging, terminal, theme::widgets::style};
 use anyhow::Result;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
-use mcpm_backend::operations::server::shim::{
+use kacco::operations::server::shim::{
     Channel, CommandOutcome, CommandResult, CrashReportType, DetectedCrashReport, ExitReason,
     LaunchExit, RconStatus, ServerStatus, Source, State,
 };
-use mcpm_exec::messaging::SessionTrafficStats;
-use mcpm_rich::Role;
+use kacco_exec::messaging::SessionTrafficStats;
+use kacco_rich::Role;
 use ratatui::text::{Line, Span};
 use std::{
     borrow::Cow,
@@ -829,8 +829,8 @@ fn exit_report(exit: &ExitReason) -> (&'static str, Role, Vec<Line<'static>>) {
                 field("Exit code", "0".into()),
             ],
         ),
-        ExitReason::KilledByMcpm { exit: launch_exit } => {
-            let mut lines = vec![field("Status", "Java was force-killed by mcpm".into())];
+        ExitReason::KilledByKacco { exit: launch_exit } => {
+            let mut lines = vec![field("Status", "Java was force-killed by kacco".into())];
             match launch_exit {
                 LaunchExit::Signal(ExitReason::SIGKILL) => {
                     lines.push(field(
@@ -852,7 +852,7 @@ fn exit_report(exit: &ExitReason) -> (&'static str, Role, Vec<Line<'static>>) {
                     lines.push(field("Exit code", code.to_string()));
                 }
             }
-            ("Killed by mcpm", Role::Warning, lines)
+            ("Killed by kacco", Role::Warning, lines)
         }
         ExitReason::KilledByUser => (
             "Killed by user",

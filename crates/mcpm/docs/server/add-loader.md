@@ -52,7 +52,7 @@ Servers that do not meet these conditions fail during preflight before any files
 ## Download mirrors
 
 - **Metadata and installer JAR**: tried across `--mirrors` in order with `--mirror-timeout`. If none of the configured sources provides the installer's `.sha1` checksum (for example `--mirrors bmclapi`), mcpm prints a warning on stderr and continues downloading without checksum verification.
-- **Installer internal downloads**: follows all compatible sources in `--mirrors` in order through the bundled mirror agent beside `mcpm` / `mcpmd`:
+- **Installer internal downloads**: follows all compatible sources in `--mirrors` in order through the bundled mirror agent beside `mcpm` / `kaccod`:
   - Individual files automatically fall back to the next configured source on connection errors, timeouts, HTTP `4xx`/`5xx` statuses, or truncated transfers.
   - Direct sources (`official`) are also routed through the agent in pass-through mode so live file download progress is reported consistently.
   - If the bundled agent is missing or corrupted, run `mcpm-tools debug validate` or reinstall mcpm.
@@ -60,6 +60,6 @@ Servers that do not meet these conditions fail during preflight before any files
 ## Output and execution
 
 - **Console**: while the installer runs on an interactive terminal, renders a 4-line live activity panel beneath the spinner (3 most recent file downloads including source fallbacks, plus the latest installer stdout line dimmed). After completion, prints the updated server summary (same layout as `info`, `init`, and `new`, respecting `--full-command`). Progress, warnings, and errors go to stderr.
-- **Raw** (`--raw` or redirected stdout): prints the 6-column server snapshot TSV (`name`, `path`, `mc_version`, `loader`, `loader_version`, `command`). Remote targets prepend `remote_path`, masked `remote_ssh`, and `remote_mcpmd`.
+- **Raw** (`--raw` or redirected stdout): prints the 6-column server snapshot TSV (`name`, `path`, `mc_version`, `loader`, `loader_version`, `command`). Remote targets prepend `remote_path`, masked `remote_ssh`, and `remote_daemon`.
 
-Runs locally by default, or on the remote Host via `mcpmd` for a Remote workspace or `--ssh`. See [README](../README.md) for global options and output modes.
+Runs locally by default, or on the remote Host via `kaccod` for a Remote workspace or `--ssh`. See [README](../README.md) for global options and output modes.

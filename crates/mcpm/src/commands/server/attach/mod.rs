@@ -13,9 +13,9 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use mcpm_backend::operations::server::shim::{self, *};
-use mcpm_exec::service::Executor;
-use mcpm_rich::rich;
+use kacco::operations::server::shim::{self, *};
+use kacco_exec::service::Executor;
+use kacco_rich::rich;
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 use tokio::{
     sync::mpsc,
@@ -689,7 +689,7 @@ async fn follow_logs(
 }
 
 async fn follow_status(
-    mut channel: mcpm_exec::operation::StreamingOutput<Snapshot>,
+    mut channel: kacco_exec::operation::StreamingOutput<Snapshot>,
     timeout: Duration,
     mut exited: bool,
     updates: &mpsc::Sender<Update>,

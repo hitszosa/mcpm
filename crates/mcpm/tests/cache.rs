@@ -55,7 +55,7 @@ fn batch(root: &Path, cache: &Path, arguments: &[&str], input: &str) -> Output {
 
 #[test]
 fn batch_refresh_and_queries_keep_content_and_named_metadata_independent() {
-    use mcpm_lib::{
+    use kacco_lib::{
         local::cache::{
             CacheLinkPreference,
             mods::{CacheStatus, CacheUnavailableReason, ModsCacheDir},
@@ -66,6 +66,7 @@ fn batch_refresh_and_queries_keep_content_and_named_metadata_independent() {
         },
     };
     let root = tempfile::tempdir().unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complex-mod.jar");
     let other_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -194,7 +195,7 @@ fn failed_query_preflight_does_not_emit_result_headers() {
 
 #[test]
 fn all_selection_rejects_mixed_inputs_and_includes_orphan_and_invalid_entries() {
-    use mcpm_lib::local::cache::{
+    use kacco_lib::local::cache::{
         CacheDir, CacheLinkPreference,
         codec::CacheDirMetadata,
         hash::Blake3Hash,
@@ -202,6 +203,7 @@ fn all_selection_rejects_mixed_inputs_and_includes_orphan_and_invalid_entries() 
     };
 
     let root = tempfile::tempdir().unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     for arguments in [
         vec!["info", "--all"],
@@ -308,7 +310,7 @@ fn all_selection_rejects_mixed_inputs_and_includes_orphan_and_invalid_entries() 
 
 #[test]
 fn verification_and_autoremove_continue_after_content_and_removal_failures() {
-    use mcpm_lib::local::cache::{
+    use kacco_lib::local::cache::{
         CacheDir, CacheLinkPreference, codec::CacheDirMetadata, hash::Blake3Hash,
         mods::ModsCacheDir,
     };
@@ -316,7 +318,8 @@ fn verification_and_autoremove_continue_after_content_and_removal_failures() {
     // Exercise explicit sequential inputs as well as sequential and concurrent inventories.
     for parallelism in [None, Some("1"), Some("2")] {
         let root = tempfile::tempdir().unwrap();
-        let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
+        mcpm::init_layout();
+    let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
         let ids = [b"valid content", b"other content", b"orphan source"].map(|bytes| {
             let source = root.path().join("source.jar");
             fs::write(&source, bytes).unwrap();
@@ -389,11 +392,12 @@ fn verification_and_autoremove_continue_after_content_and_removal_failures() {
 
 #[test]
 fn remove_all_deletes_content_and_orphan_metadata_through_cache_inventory() {
-    use mcpm_lib::local::cache::{
+    use kacco_lib::local::cache::{
         CacheDir, CacheLinkPreference, codec::CacheDirMetadata, mods::ModsCacheDir,
     };
 
     let root = tempfile::tempdir().unwrap();
+    mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complex-mod.jar");
     let content = cache.import(&fixture, CacheLinkPreference::Copy).unwrap();

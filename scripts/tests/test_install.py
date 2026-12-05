@@ -21,7 +21,7 @@ METADATA = json.loads(subprocess.check_output([
     'cargo', 'metadata', '--manifest-path', str(REPO / 'crates/mcpm/Cargo.toml'),
     '--no-deps', '--format-version', '1', '--locked',
 ]))
-NAMES = sorted(t['name'] for p in METADATA['packages'] if p['name'] in {'mcpm', 'mcpmd'}
+NAMES = sorted(t['name'] for p in METADATA['packages'] if p['name'] in {'mcpm', 'kaccod'}
                for t in p['targets'] if t['kind'] == ['bin'])
 AGENT = 'mcloader-injector-agent.jar'
 VALIDATOR = '''if [ "$*" = 'debug validate --exact' ]; then
@@ -56,7 +56,7 @@ class InstallerLifecycle(unittest.TestCase):
         self.asset = f'mcpm-macos-{arch}' if system == 'Darwin' else f'mcpm-linux-{arch}-musl'
         self.install = self.home / '.local/share/mcpm'
         self.links = self.home / '.local/bin'
-        self.record = self.home / '.mcpm/mcpmd.path'
+        self.record = self.home / '.kacco/daemon.path'
         self.env = dict(os.environ, HOME=str(self.home),
                         PATH=f'{self.shims}{os.pathsep}{os.environ["PATH"]}',
                         MCPM_TEST_RELEASES=str(self.releases))
@@ -126,7 +126,7 @@ cp "$MCPM_TEST_RELEASES/$relative" "$destination"
         self.assertLess(result.stdout.index('Validated fixture'), result.stdout.index('Installed '))
         self.assertLess(result.stdout.index('Installed '), result.stdout.index('Welcome fixture'))
         self.assertFalse((self.links / AGENT).exists())
-        self.assertEqual(self.record.read_text(), str(self.install / 'bin/mcpmd') + '\n')
+        self.assertEqual(self.record.read_text(), str(self.install / 'bin/kaccod') + '\n')
         for name in NAMES:
             self.assertEqual((self.links / name).resolve(), (self.install / 'bin' / name).resolve())
         (self.install / 'bin' / NAMES[0]).unlink()
@@ -203,9 +203,9 @@ exec {real_mv} "$@"
 
     def test_uninstall_preserves_a_record_pointing_at_another_installation(self):
         self.run_installer('v0.1.0-rc1')
-        self.record.write_text('/other/mcpmd\n')
+        self.record.write_text('/other/kaccod\n')
         self.run_installer('--uninstall')
-        self.assertEqual(self.record.read_text(), '/other/mcpmd\n')
+        self.assertEqual(self.record.read_text(), '/other/kaccod\n')
 
     def test_failed_fresh_install_leaves_no_daemon_registration(self):
         real_mv = shlex.quote(shutil.which('mv'))

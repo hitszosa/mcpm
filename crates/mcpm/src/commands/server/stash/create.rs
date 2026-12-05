@@ -4,8 +4,8 @@ use std::io::Write;
 
 use anyhow::{Context as _, Result};
 use clap::builder::StyledStr;
-use mcpm_backend::operations::server::stash::{Create, CreateEvent, CreateInput};
-use mcpm_rich::rich;
+use kacco::operations::server::stash::{Create, CreateEvent, CreateInput};
+use kacco_rich::rich;
 
 use super::{Context, options::WorkArgs};
 use crate::{

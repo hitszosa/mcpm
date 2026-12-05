@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::source::{
         Configuration,
@@ -19,9 +19,9 @@ use mcpm_backend::{
         server::Context as ServerContext,
     },
 };
-use mcpm_exec::service::Executor;
-use mcpm_lib::source::{FileQuery, SourceId, validate_safe_filename};
-use mcpm_rich::rich;
+use kacco_exec::service::Executor;
+use kacco_lib::source::{FileQuery, SourceId, validate_safe_filename};
+use kacco_rich::rich;
 
 use super::{Channel, SourcesArgs};
 use crate::{

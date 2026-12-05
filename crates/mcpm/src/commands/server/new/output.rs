@@ -3,12 +3,12 @@
 use std::io::{self, Write};
 
 use anyhow::Result;
-use mcpm_backend::operations::server::{
+use kacco::operations::server::{
     loader::LoaderRequest,
     new::{Installed, RconStatus},
 };
-use mcpm_exec::error::PortableError;
-use mcpm_rich::rich;
+use kacco_exec::error::PortableError;
+use kacco_rich::rich;
 
 use crate::{
     display::{
@@ -85,7 +85,7 @@ pub(super) fn write(
         }
     }
     if !accepted {
-        let url = mcpm_lib::download::eula::EULA_URL;
+        let url = kacco_lib::download::eula::EULA_URL;
         block(
             &mut ConsoleWriter::new(&mut io::stderr().lock()),
             &rich!(

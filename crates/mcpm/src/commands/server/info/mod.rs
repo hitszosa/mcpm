@@ -7,13 +7,13 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Args;
-use mcpm_backend::operations::server::{
+use kacco::operations::server::{
     info::{Info, InfoInput},
     upgrade::{
         ApplyUpgrade, ApplyUpgradeInput, PrepareUpgrade, PrepareUpgradeInput, UpgradeDecision,
     },
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::{
     commands::execution::Runtime,

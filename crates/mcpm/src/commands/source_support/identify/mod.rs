@@ -1,7 +1,7 @@
 //! Source-identification CLI options and ordered presentation of the Host result stream.
 
 use crate::commands::supports::mods::reuse::QueryArgs;
-use mcpm_lib::local::cache::mods::ModsCacheSelection;
+use kacco_lib::local::cache::mods::ModsCacheSelection;
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Result, ensure};
 use clap::Args;
-use mcpm_backend::operations::mods::source::identify::{Event, Identify, Input, Target};
-use mcpm_rich::rich;
+use kacco::operations::mods::source::identify::{Event, Identify, Input, Target};
+use kacco_rich::rich;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -177,9 +177,9 @@ pub(in crate::commands) fn run(args: IdentifyArgs, ssh: crate::ssh::SshArgs) -> 
 
 pub(in crate::commands) fn run_selection_at(
     options: IdentifyOptions,
-    scope: mcpm_backend::operations::mods::loading::ScopeInput,
-    selection: mcpm_backend::operations::mods::loading::selection::SelectionInput,
-    executor: &mcpm_exec::service::Executor,
+    scope: kacco::operations::mods::loading::ScopeInput,
+    selection: kacco::operations::mods::loading::selection::SelectionInput,
+    executor: &kacco_exec::service::Executor,
 ) -> Result<()> {
     present_target(
         options,

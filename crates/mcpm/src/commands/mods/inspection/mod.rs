@@ -9,12 +9,12 @@ use crate::{
     ssh::SshArgs,
 };
 use anyhow::Result;
-use mcpm_backend::operations::mods::loading::{
+use kacco::operations::mods::loading::{
     ScopeInput,
     inspection::Input,
     selection::{Selection, SelectionInput},
 };
-use mcpm_lib::local::cache::mods::ModsCacheSelection;
+use kacco_lib::local::cache::mods::ModsCacheSelection;
 use std::{num::NonZeroUsize, path::PathBuf};
 
 pub(super) fn run(

@@ -4,8 +4,8 @@ use std::{io, num::NonZeroUsize, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::backup::{Verify, VerifyEvent, VerifyInput};
-use mcpm_rich::rich;
+use kacco::operations::mods::backup::{Verify, VerifyEvent, VerifyInput};
+use kacco_rich::rich;
 
 use super::{DisplayArgs, input};
 use crate::{display::backup::Presentation, help::Help};

@@ -67,8 +67,8 @@ try {
     $installDir = Join-Path $env:LOCALAPPDATA 'Programs\mcpm'
     $binDir = Join-Path $installDir 'bin'
     $manifestPath = Join-Path $installDir 'manifest'
-    $recordPath = Join-Path $env:LOCALAPPDATA 'mcpm\mcpmd.path'
-    $daemonPath = Join-Path $binDir 'mcpmd.exe'
+    $recordPath = Join-Path $env:LOCALAPPDATA 'kacco\daemon.path'
+    $daemonPath = Join-Path $binDir 'kaccod.exe'
     foreach ($version in @('v0.1.0-dev.26w45a', 'v0.1.0-rc0', 'v0.1.0-rc.1', 'v0.1.0-alpha', 'v0.0.9')) {
         Invoke-Installer -Version $version -ExpectFailure
     }
@@ -96,7 +96,7 @@ try {
     Remove-Item -LiteralPath $files[0].FullName
     Invoke-Installer
     Assert-True ((Get-ChildItem -LiteralPath $binDir).Count -eq $expectedFiles) 'Repair did not restore a missing binary.'
-    $foreignRecord = "C:\custom path\mcpmd.exe`n"
+    $foreignRecord = "C:\custom path\kaccod.exe`n"
     [IO.File]::WriteAllText($recordPath, $foreignRecord)
     $testState.FailCommit = $true
     Invoke-Installer -ExpectFailure

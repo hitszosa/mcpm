@@ -3,8 +3,8 @@
 use super::{batch::Parallelism, input::Inputs};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use mcpm_backend::operations::cache::{ContentStatus, Verify, VerifyEvent, VerifyInput};
-use mcpm_rich::rich;
+use kacco::operations::cache::{ContentStatus, Verify, VerifyEvent, VerifyInput};
+use kacco_rich::rich;
 use std::io::{self, Write};
 
 use crate::{

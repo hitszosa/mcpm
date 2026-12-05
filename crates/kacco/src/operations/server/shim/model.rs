@@ -1,0 +1,542 @@
+//! Transport models shared by Host operations, private shim IPC and terminal flows.
+
+use kacco_exec::error::ErrorReport;
+use kacco_lib::local::mc::server::{
+    authlib_injector::JarPolicy, config::ConfigurationOverrides, properties::RconEndpointConfig,
+    restart::ExitKind,
+};
+pub use kacco_lib::local::mc::{
+    crash_report::{CrashReportAnalysis, CrashReportType},
+    server::{
+        config::{JvmOptionSource, JvmOverrideWarning},
+        launch::LaunchExit,
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, num::NonZeroU16, path::PathBuf};
+
+#[derive(Serialize, Deserialize)]
+pub struct LaunchInput {
+    pub server: PathBuf,
+    pub overrides: ConfigurationOverrides,
+    pub auth_jar_policy: Option<JarPolicy>,
+    /// `None` resolves to Host `backend/server.toml` `[defaults].communication`.
+    #[serde(default)]
+    pub communication: Option<Communication>,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
+    pub launch_request_id: String,
+}
+#[derive(Serialize, Deserialize)]
+pub enum LaunchEvent {
+    Progress {
+        message: String,
+        bytes: Option<(u64, Option<u64>)>,
+    },
+    /// Non-blocking configuration warning observed during launch preparation.
+    Warning(JvmOverrideWarning),
+    /// Preparation finished and validated; Host is entering the shim spawn window.
+    Starting,
+    Launched(Launched),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Launched {
+    pub reference: ShimRef,
+    pub initial_cursor: u64,
+    pub state: State,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShimRef {
+    pub server: PathBuf,
+    pub run_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectInput {
+    pub server: Option<PathBuf>,
+    pub run_id: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub reference: ShimRef,
+    pub state: State,
+    pub communication: Communication,
+    pub actual_channel: Channel,
+    pub logs: CursorRange,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullStatusInput {
+    pub server: PathBuf,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One snapshot per query; keep the managed result inline to avoid a heap allocation"
+)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FullStatusOutput {
+    NoManagedRun { server: PathBuf },
+    Managed(FullStatusSnapshot),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullStatusSnapshot {
+    pub snapshot: Snapshot,
+    /// Absent when the status came from a finished receipt.
+    pub live: Option<LiveRuntimeStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveRuntimeStatus {
+    pub listeners: usize,
+    pub process: Option<LiveProcessStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveProcessStatus {
+    pub pid: u32,
+    pub uptime_ms: u64,
+    pub planned_game_port: Option<PlannedGamePortInfo>,
+    pub rcon_config: RconEndpointConfig,
+    pub network: NetworkObservation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedGamePortInfo {
+    pub port: NonZeroU16,
+    pub source: PlannedPortSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlannedPortSource {
+    Argument,
+    Properties,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum NetworkObservation {
+    Observed {
+        game_listen: Vec<SocketAddr>,
+        /// `None` when RCON is not configured or its host could not be resolved.
+        rcon_listen: Option<Vec<SocketAddr>>,
+        java_listen: Vec<SocketAddr>,
+    },
+    Unavailable,
+}
+
+/// Lifecycle state of the managed Java process; state-specific data lives strictly on its variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum State {
+    /// Java is running; `server_status` tracks log-observed startup progress and `rcon_status` tracks RCON connectivity.
+    Running {
+        server_status: ServerStatus,
+        rcon_status: RconStatus,
+    },
+    /// Graceful `stop` was requested; Java is shutting down.
+    Stopping {
+        server_status: ServerStatus,
+        rcon_status: RconStatus,
+    },
+    /// Force-kill was requested (`@kill` / second Ctrl+C).
+    Killing,
+    /// Java exited and matched a restart rule; waiting for the configured delay before respawning.
+    Restarting {
+        previous_exit: ExitReason,
+        rule: String,
+        attempt: u32,
+        delay_ms: u64,
+        /// Remaining delay when the snapshot was taken, used by newly attached clients as initial seed.
+        remaining_ms: u64,
+    },
+    /// Java has exited with an authoritative exit classification.
+    Exited { reason: ExitReason },
+}
+
+impl State {
+    pub fn is_exited(&self) -> bool {
+        matches!(self, Self::Exited { .. })
+    }
+
+    pub fn exit_reason(&self) -> Option<&ExitReason> {
+        match self {
+            Self::Exited { reason } => Some(reason),
+            _ => None,
+        }
+    }
+
+    pub fn server_status(&self) -> ServerStatus {
+        match self {
+            Self::Running { server_status, .. } | Self::Stopping { server_status, .. } => {
+                *server_status
+            }
+            Self::Killing => ServerStatus::Stopping,
+            Self::Restarting { .. } | Self::Exited { .. } => ServerStatus::Exited,
+        }
+    }
+
+    pub fn rcon_status(&self) -> RconStatus {
+        match self {
+            Self::Running { rcon_status, .. } | Self::Stopping { rcon_status, .. } => *rcon_status,
+            Self::Killing | Self::Restarting { .. } | Self::Exited { .. } => RconStatus::Unknown,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Running { .. } => "Running",
+            Self::Stopping { .. } => "Stopping",
+            Self::Killing => "Killing",
+            Self::Restarting { .. } => "Restarting",
+            Self::Exited { .. } => "Exited",
+        }
+    }
+}
+
+/// Crash report detected from console logs and its Host-side analysis outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedCrashReport {
+    pub path: String,
+    pub analysis: Result<CrashReportAnalysis, ErrorReport>,
+}
+
+impl DetectedCrashReport {
+    pub fn is_watchdog(&self) -> bool {
+        matches!(
+            &self.analysis,
+            Ok(analysis) if analysis.report_type == CrashReportType::Watchdog
+        )
+    }
+}
+
+/// Classified termination reason of the managed Java process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExitReason {
+    /// Java exited cleanly with code 0 and no crash report was detected.
+    Exited,
+    /// Java exited with a non-zero exit code, a non-`SIGKILL` signal, or after saving a crash report.
+    Crashed {
+        code: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        crash_reports: Vec<DetectedCrashReport>,
+    },
+    /// Java was terminated by kacco (`@kill` / `Kill` RPC).
+    #[serde(alias = "killed_by_mcpm", alias = "KilledByMcpm")]
+    KilledByKacco { exit: LaunchExit },
+    /// Java was terminated externally by `SIGKILL`.
+    KilledByUser,
+}
+
+impl ExitReason {
+    /// POSIX `SIGKILL` signal number, invariant across Unix hosts and cross-OS clients.
+    pub const SIGKILL: i32 = ExitKind::SIGKILL;
+
+    /// Classifies Java's process exit from the raw wait outcome, whether kacco invoked kill,
+    /// and any crash reports detected and analysed on the Host.
+    pub fn from_launch_exit(
+        exit: LaunchExit,
+        killed_by_kacco: bool,
+        crash_reports: Vec<DetectedCrashReport>,
+    ) -> Self {
+        let has_valid_crash_report = crash_reports.iter().any(|report| report.analysis.is_ok());
+        match ExitKind::classify(exit, killed_by_kacco, has_valid_crash_report) {
+            ExitKind::Exit => Self::Exited,
+            ExitKind::Crash => Self::Crashed {
+                code: exit.shell_code(),
+                crash_reports,
+            },
+            ExitKind::KilledByKacco => Self::KilledByKacco { exit },
+            ExitKind::KilledByUser => Self::KilledByUser,
+        }
+    }
+
+    /// Fallback classification when reading legacy receipts that only stored `exit_code`.
+    pub(crate) fn from_legacy_code(code: u32) -> Self {
+        if code == 0 {
+            Self::Exited
+        } else {
+            Self::Crashed {
+                code,
+                crash_reports: Vec::new(),
+            }
+        }
+    }
+
+    /// Shell-compatible exit code propagated by frontends.
+    pub fn shell_code(&self) -> u32 {
+        match self {
+            Self::Exited => 0,
+            Self::Crashed { code, .. } => *code,
+            Self::KilledByKacco { exit } => exit.shell_code(),
+            Self::KilledByUser => LaunchExit::Signal(Self::SIGKILL).shell_code(),
+        }
+    }
+}
+
+/// One persistent status subscription, with event-driven snapshots and periodic liveness updates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusInput {
+    pub reference: ShimRef,
+    /// `None` resolves to Host `backend/shim.toml` `[runtime].status_interval`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_ms: Option<u64>,
+}
+impl StatusInput {
+    pub const DEFAULT_INTERVAL_MS: u64 = 1000;
+    pub fn interval(&self) -> std::time::Duration {
+        self.interval_with_default(Self::DEFAULT_INTERVAL_MS)
+    }
+    pub fn interval_with_default(&self, default_ms: u64) -> std::time::Duration {
+        let ms = self.interval_ms.unwrap_or(default_ms);
+        std::time::Duration::from_millis(ms.clamp(100, 60_000))
+    }
+    /// Allow scheduling/transport slack, but do not leave a silent half-open Channel unbounded.
+    pub fn timeout(&self) -> std::time::Duration {
+        self.timeout_with_default(Self::DEFAULT_INTERVAL_MS)
+    }
+    pub fn timeout_with_default(&self, default_ms: u64) -> std::time::Duration {
+        self.interval_with_default(default_ms) * 3 + std::time::Duration::from_secs(2)
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandInput {
+    pub reference: ShimRef,
+    pub listener_id: String,
+    pub visibility: CommandVisibility,
+    pub command_id: String,
+    pub text: String,
+    /// When true, refuse falling back to Java stdin if RCON is unavailable.
+    #[serde(default)]
+    pub require_rcon: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandResult {
+    pub status: CommandStatus,
+    pub channel: Channel,
+    pub output: Option<String>,
+    pub result: CommandOutcome,
+    pub diagnostic: Option<String>,
+}
+
+/// Internal help responses remain private to their requesting frontend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandVisibility {
+    User,
+    Internal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandsInput {
+    pub reference: ShimRef,
+}
+
+/// Ready establishes the live-only subscription boundary; Done follows final results.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CommandEvent {
+    Ready,
+    Completed {
+        listener_id: String,
+        command_id: String,
+        text: String,
+        result: CommandResult,
+    },
+    Gap {
+        missed: u64,
+    },
+    Done,
+}
+
+/// Maximum source read block and maximum payload in one log batch (1 MiB).
+pub const MAX_LOG_BLOCK_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogsInput {
+    pub reference: ShimRef,
+    pub cursor: Option<u64>,
+    pub tail: Option<usize>,
+    pub max_bytes: usize,
+    pub max_items: usize,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogBatch {
+    pub batch: Vec<LogChunk>,
+    pub next_cursor: u64,
+    pub gap: Option<Gap>,
+    pub finished: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogChunk {
+    pub seq: u64,
+    pub source: Source,
+    pub bytes: Vec<u8>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Gap {
+    pub from: u64,
+    pub to: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursorRange {
+    pub oldest: u64,
+    pub latest: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlInput {
+    pub reference: ShimRef,
+    pub listener_id: String,
+    pub command_id: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KillResult {
+    Accepted,
+    AlreadyExited,
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Communication {
+    #[default]
+    Auto,
+    Rcon,
+    Stdin,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Rcon,
+    Stdin,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Stdout,
+    Stderr,
+}
+
+/// Best-effort Minecraft server lifecycle parsed from server console logs and process exit state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerStatus {
+    StartingOrUnknown,
+    GeneratingChunks(u8),
+    Done,
+    Stopping,
+    Exited,
+}
+
+/// RCON availability and live connection evidence, independent of the launch policy label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RconStatus {
+    Unavailable,
+    Unknown,
+    Connected,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandStatus {
+    Accepted,
+    Exited,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandOutcome {
+    Completed,
+    Sent,
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_java_exit_reasons_and_shell_codes() {
+        assert_eq!(
+            ExitReason::from_launch_exit(LaunchExit::Code(0), false, vec![]),
+            ExitReason::Exited
+        );
+        assert_eq!(
+            ExitReason::from_launch_exit(LaunchExit::Code(0), true, vec![]),
+            ExitReason::Exited
+        );
+        assert_eq!(ExitReason::Exited.shell_code(), 0);
+
+        let report = DetectedCrashReport {
+            path: "/srv/mc/crash-reports/crash-2026.txt".to_owned(),
+            analysis: Ok(CrashReportAnalysis {
+                report_type: CrashReportType::Watchdog,
+                desc: Some("Watching Server".to_owned()),
+                time: None,
+            }),
+        };
+        let crashed_with_zero =
+            ExitReason::from_launch_exit(LaunchExit::Code(0), false, vec![report.clone()]);
+        assert_eq!(
+            crashed_with_zero,
+            ExitReason::Crashed {
+                code: 0,
+                crash_reports: vec![report.clone()],
+            }
+        );
+        assert_eq!(crashed_with_zero.shell_code(), 0);
+
+        let mcpm_unix =
+            ExitReason::from_launch_exit(LaunchExit::Signal(ExitReason::SIGKILL), true, vec![]);
+        assert_eq!(
+            mcpm_unix,
+            ExitReason::KilledByKacco {
+                exit: LaunchExit::Signal(ExitReason::SIGKILL),
+            }
+        );
+        assert_eq!(mcpm_unix.shell_code(), 137);
+
+        let mcpm_windows = ExitReason::from_launch_exit(LaunchExit::Code(1), true, vec![]);
+        assert_eq!(
+            mcpm_windows,
+            ExitReason::KilledByKacco {
+                exit: LaunchExit::Code(1),
+            }
+        );
+        assert_eq!(mcpm_windows.shell_code(), 1);
+
+        let user_kill =
+            ExitReason::from_launch_exit(LaunchExit::Signal(ExitReason::SIGKILL), false, vec![]);
+        assert_eq!(user_kill, ExitReason::KilledByUser);
+        assert_eq!(user_kill.shell_code(), 137);
+
+        let crashed_code =
+            ExitReason::from_launch_exit(LaunchExit::Code(37), false, vec![report.clone()]);
+        assert_eq!(
+            crashed_code,
+            ExitReason::Crashed {
+                code: 37,
+                crash_reports: vec![report],
+            }
+        );
+        assert_eq!(crashed_code.shell_code(), 37);
+
+        let crashed_sigterm = ExitReason::from_launch_exit(LaunchExit::Signal(15), false, vec![]);
+        assert_eq!(
+            crashed_sigterm,
+            ExitReason::Crashed {
+                code: 143,
+                crash_reports: vec![],
+            }
+        );
+        assert_eq!(crashed_sigterm.shell_code(), 143);
+
+        let crashed_sigsegv_racing_kill =
+            ExitReason::from_launch_exit(LaunchExit::Signal(11), true, vec![]);
+        assert_eq!(
+            crashed_sigsegv_racing_kill,
+            ExitReason::Crashed {
+                code: 139,
+                crash_reports: vec![],
+            }
+        );
+    }
+}

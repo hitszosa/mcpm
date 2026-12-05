@@ -7,11 +7,11 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use mcpm_lib::local::cache::mods::CacheStatus;
-use mcpm_lib::local::cache::mods::CacheUnavailableReason;
-use mcpm_lib::local::cache::mods::ModsCacheDir;
-use mcpm_lib::local::cache::mods::meta::CachedIdentification;
-use mcpm_lib::local::files::FileIdentity;
+use kacco_lib::local::cache::mods::CacheStatus;
+use kacco_lib::local::cache::mods::CacheUnavailableReason;
+use kacco_lib::local::cache::mods::ModsCacheDir;
+use kacco_lib::local::cache::mods::meta::CachedIdentification;
+use kacco_lib::local::files::FileIdentity;
 use serde_json::Value;
 
 fn fixture(relative: &str) -> PathBuf {
@@ -62,6 +62,7 @@ fn rows(output: &Output) -> Vec<Value> {
 }
 
 fn setup() -> (tempfile::TempDir, ModsCacheDir) {
+    mcpm::init_layout();
     let root = tempfile::tempdir().unwrap();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     (root, cache)

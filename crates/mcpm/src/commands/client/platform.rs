@@ -3,7 +3,7 @@
 use std::process::Command;
 
 use anyhow::{Context, Result};
-use mcpm_lib::local::mc::client::{ClientPlatform, RuleEnvironment};
+use kacco_lib::local::mc::client::{ClientPlatform, RuleEnvironment};
 use thiserror::Error;
 
 #[derive(Debug, Error)]

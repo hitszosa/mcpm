@@ -7,10 +7,10 @@ use std::{
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use mcpm_backend::operations::cache::CacheInput;
-use mcpm_exec::service::Executor;
-use mcpm_lib::local::cache::mods::ModsCacheSelection;
-use mcpm_rich::rich;
+use kacco::operations::cache::CacheInput;
+use kacco_exec::service::Executor;
+use kacco_lib::local::cache::mods::ModsCacheSelection;
+use kacco_rich::rich;
 use tokio::sync::OnceCell;
 
 use crate::{

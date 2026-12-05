@@ -22,7 +22,7 @@ mcpm logs [OPTIONS]
 | `--since-cursor <SEQ>` | Print only bytes produced at or after monotonic byte cursor `SEQ`. |
 | `--print-cursor` | Print the final byte cursor and run ID to stderr after finishing. |
 
-`-n`, `--all`, and `--since-cursor` are mutually exclusive. Common options `--ssh`, `--ssh-mcpmd`, `--raw`, `--log-level`, and `--remote-logs` are documented in the [README](../README.md).
+`-n`, `--all`, and `--since-cursor` are mutually exclusive. Common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` are documented in the [README](../README.md).
 
 ## Examples
 

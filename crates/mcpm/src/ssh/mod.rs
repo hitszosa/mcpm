@@ -1,4 +1,4 @@
-//! Shared SSH target options; transport construction belongs to mcpmd link.
+//! Shared SSH target options; transport construction belongs to kaccod link.
 
 use std::path::PathBuf;
 
@@ -18,20 +18,20 @@ pub(crate) struct SshArgs {
         help_heading = "Global options"
     )]
     ssh: Option<String>,
-    /// Remote mcpmd executable path; requires --ssh. Windows SSH must use cmd as its default shell.
+    /// Remote kaccod executable path; requires --ssh. Windows SSH must use cmd as its default shell.
     #[arg(
         long,
         global = true,
         value_name = "PATH",
-        help = "Remote mcpmd executable path; requires --ssh. Defaults to the remote installer record, then PATH with a warning if the record is missing. Windows SSH requires cmd as its default shell and Windows PowerShell.",
+        help = "Remote kaccod daemon executable path; requires --ssh. Defaults to the remote daemon.path record, then PATH with a warning if the record is missing. Windows SSH requires cmd as its default shell and Windows PowerShell.",
         help_heading = "Global options"
     )]
-    ssh_mcpmd: Option<String>,
+    ssh_daemon: Option<String>,
 }
 
 impl SshArgs {
     pub(crate) fn is_requested(&self) -> bool {
-        self.ssh.is_some() || self.ssh_mcpmd.is_some()
+        self.ssh.is_some() || self.ssh_daemon.is_some()
     }
 
     /// Best-effort display identity without revealing the full connection command.
@@ -43,24 +43,23 @@ impl SshArgs {
     pub(crate) fn explicit_arguments(&self) -> impl Iterator<Item = (&'static str, &str)> {
         [
             ("--ssh", self.ssh.as_deref()),
-            ("--ssh-mcpmd", self.ssh_mcpmd.as_deref()),
+            ("--ssh-daemon", self.ssh_daemon.as_deref()),
         ]
         .into_iter()
         .filter_map(|(name, value)| Some((name, value?)))
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        if self.ssh_mcpmd.is_some() && self.ssh.is_none() {
-            bail!("--ssh-mcpmd requires --ssh");
+        if self.ssh_daemon.is_some() && self.ssh.is_none() {
+            bail!("--ssh-daemon requires --ssh");
         }
         Ok(())
     }
 
-    pub(crate) fn explicit_connection(&self) -> Result<Option<mcpm_exec::service::Connection>> {
+    pub(crate) fn explicit_connection(&self) -> Result<Option<kacco_exec::service::Connection>> {
         self.validate()?;
-        Ok(self.ssh.as_ref().map(|ssh| mcpm_exec::service::Connection {
-            ssh: ssh.clone(),
-            mcpmd: self.ssh_mcpmd.clone(),
+        Ok(self.ssh.as_ref().map(|ssh| {
+            kacco_exec::service::Connection::new(ssh.clone(), self.ssh_daemon.clone())
         }))
     }
 
@@ -69,16 +68,16 @@ impl SshArgs {
         &self,
         path: Option<PathBuf>,
     ) -> Result<(
-        mcpm_exec::service::Executor,
+        kacco_exec::service::Executor,
         Option<PathBuf>,
         Option<crate::server::RemoteInfo>,
     )> {
-        use mcpm_exec::service::{Executor, Target};
+        use kacco_exec::service::{Executor, Target};
         let explicit = self.explicit_connection()?;
         let from_workspace = explicit.is_none() && path.is_some();
         let (target, path) = match path {
             Some(path) => {
-                let (target, path) = mcpm_backend::workspace::resolve(path, explicit).await?;
+                let (target, path) = kacco::workspace::resolve(path, explicit).await?;
                 (target, Some(path))
             }
             None => (explicit.map(Target::Remote).unwrap_or(Target::Local), None),
@@ -92,13 +91,21 @@ impl SshArgs {
                     .unwrap_or_default(),
                 ssh: connection.ssh.clone(),
                 destination: connection::destination(&connection.ssh),
-                executable: connection.mcpmd.clone().unwrap_or_else(|| "mcpmd".into()),
+                executable: connection.daemon.clone().unwrap_or_else(|| "kaccod".into()),
             }),
             Target::Remote(_) => None,
         };
-        if matches!(target, Target::Local) {
-            crate::config::ensure_local_backend_initialized()?;
-        }
+        let target = match target {
+            Target::Local => {
+                crate::config::ensure_local_backend_initialized()?;
+                Target::Local
+            }
+            Target::Remote(connection) => Target::Remote(
+                connection
+                    .with_app_name("mcpm")
+                    .with_user_agent(crate::config::default_user_agent()),
+            ),
+        };
         let executor = Executor::open_with_config(target, &crate::config::get().link).await?;
         crate::logging::subscribe_executor(&executor).await?;
         Ok((executor, path, remote))

@@ -1,8 +1,8 @@
 //! Explicit rebuilding of the generic derived content lookup index.
 
 use anyhow::Result;
-use mcpm_backend::operations::cache::RebuildIndex;
-use mcpm_rich::rich;
+use kacco::operations::cache::RebuildIndex;
+use kacco_rich::rich;
 use std::io::Write;
 
 use crate::help::Help;

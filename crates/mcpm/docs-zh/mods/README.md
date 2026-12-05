@@ -55,7 +55,7 @@ mcpm-tools mods [OPTIONS] <COMMAND>
 
 ### 远程执行（`--ssh`）
 
-全局选项 `--ssh <COMMAND>` 与 `--ssh-mcpmd <PATH>` 可放在子命令之前或之后。指定 `--ssh` 后，目标目录、文件路径、缓存读写与远程来源查询均在目标主机上执行，本机仅负责交互与结果展示。
+全局选项 `--ssh <COMMAND>` 与 `--ssh-daemon <PATH>` 可放在子命令之前或之后。指定 `--ssh` 后，目标目录、文件路径、缓存读写与远程来源查询均在目标主机上执行，本机仅负责交互与结果展示。
 
 ```sh
 mcpm-tools --ssh 'ssh -i key -p 2222 user@host' mods list /srv/mods -N

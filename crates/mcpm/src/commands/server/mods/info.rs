@@ -7,7 +7,7 @@ use crate::{
     commands::supports::mods::{inspect, reuse::QueryArgs},
     help::Help,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::input::FileArgs;
 

@@ -4,11 +4,11 @@ use std::{io, num::NonZeroUsize, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use mcpm_backend::operations::mods::backup::{Checksum, ChecksumEvent, ChecksumInput};
+use kacco::operations::mods::backup::{Checksum, ChecksumEvent, ChecksumInput};
 
 use super::{DisplayArgs, input};
 use crate::{display::backup::Presentation, help::Help};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();

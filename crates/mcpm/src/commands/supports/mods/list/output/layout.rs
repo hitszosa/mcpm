@@ -289,12 +289,12 @@ mod tests {
     use std::{path::PathBuf, sync::Arc};
 
     use clap::Parser;
-    use mcpm_backend::operations::mods::loading::{
+    use kacco::operations::mods::loading::{
         scan::{FailedIdentification, ScannedFile},
         selection::SelectedFile,
     };
-    use mcpm_exec::error::ErrorReport;
-    use mcpm_lib::local::{
+    use kacco_exec::error::ErrorReport;
+    use kacco_lib::local::{
         mcmod::{ModEntry, ModFile, ModInfo, ModMeta, NestedModMeta},
         modloader::ModLoaderKind,
     };

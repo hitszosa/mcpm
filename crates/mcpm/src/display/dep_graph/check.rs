@@ -3,11 +3,11 @@
 use std::io::Write;
 
 use anyhow::{Context, Result};
-use mcpm_backend::operations::mods::dep_graph::{
+use kacco::operations::mods::dep_graph::{
     BuildOutput, CandidateState, ProblemKind, ProblemRecord,
 };
-use mcpm_lib::local::mcmod::dependency::DependencyKind;
-use mcpm_rich::rich;
+use kacco_lib::local::mcmod::dependency::DependencyKind;
+use kacco_rich::rich;
 
 use crate::{
     display::{

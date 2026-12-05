@@ -3,8 +3,8 @@
 use std::ffi::OsString;
 
 use clap::{Args, ValueEnum};
-use mcpm_lib::local::mc::client::launch::{LaunchOptions, ProcessStream};
-use mcpm_rich::rich;
+use kacco_lib::local::mc::client::launch::{LaunchOptions, ProcessStream};
+use kacco_rich::rich;
 
 use crate::help;
 
@@ -105,10 +105,10 @@ impl ProcessArgs {
         }
         let client_config = &crate::config::get().client;
         let policy = match self.verify {
-            Some(Verify::None) => mcpm_lib::local::mc::client::ClientVerifyPolicy::None,
-            Some(Verify::Default) => mcpm_lib::local::mc::client::ClientVerifyPolicy::Default,
-            Some(Verify::Strict) => mcpm_lib::local::mc::client::ClientVerifyPolicy::Hash,
-            Some(Verify::Shallow) => mcpm_lib::local::mc::client::ClientVerifyPolicy::Size,
+            Some(Verify::None) => kacco_lib::local::mc::client::ClientVerifyPolicy::None,
+            Some(Verify::Default) => kacco_lib::local::mc::client::ClientVerifyPolicy::Default,
+            Some(Verify::Strict) => kacco_lib::local::mc::client::ClientVerifyPolicy::Hash,
+            Some(Verify::Shallow) => kacco_lib::local::mc::client::ClientVerifyPolicy::Size,
             None => client_config.launch.verify,
         };
         options.verification = policy.into_check_options(client_config.check);

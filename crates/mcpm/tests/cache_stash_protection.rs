@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use mcpm_lib::local::{
+use kacco_lib::local::{
     cache::{CacheLinkPreference, hash::Blake3Hash, mods::ModsCacheDir},
     mc::server::{MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION, stash},
 };
@@ -20,13 +20,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        mcpm::init_layout();
         let root = tempfile::tempdir().unwrap();
         let server = MinecraftServer::create(
             root.path(),
             MinecraftServerMetadata {
                 version: SERVER_METADATA_VERSION,
                 minecraft_version: "1.21.1".into(),
-                loader: mcpm_lib::local::mc::server::ServerLoader::Vanilla,
+                loader: kacco_lib::local::mc::server::ServerLoader::Vanilla,
             },
         )
         .unwrap();

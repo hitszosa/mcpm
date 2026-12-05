@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use clap::{Args, builder::StyledStr};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::{
     commands::{

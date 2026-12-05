@@ -1,8 +1,8 @@
 //! Explicit cache initialization on the selected execution host.
 
 use anyhow::Result;
-use mcpm_backend::operations::cache::Init;
-use mcpm_rich::rich;
+use kacco::operations::cache::Init;
+use kacco_rich::rich;
 use std::io::Write;
 
 use crate::help::Help;

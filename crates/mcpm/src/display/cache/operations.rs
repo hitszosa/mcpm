@@ -3,10 +3,10 @@
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
-use mcpm_backend::operations::cache::VerificationSummary;
-use mcpm_lib::local::cache::{ImportOutcome, TransferMethod, hash::Blake3Hash};
+use kacco::operations::cache::VerificationSummary;
+use kacco_lib::local::cache::{ImportOutcome, TransferMethod, hash::Blake3Hash};
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::super::{
     console::ConsoleWriter,

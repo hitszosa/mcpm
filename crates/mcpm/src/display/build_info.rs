@@ -2,7 +2,7 @@
 
 use std::io;
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::{console::ConsoleWriter, rich::block, style::OutputStyle};
 

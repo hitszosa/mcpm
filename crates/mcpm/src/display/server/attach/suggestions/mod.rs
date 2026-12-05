@@ -1,8 +1,8 @@
 //! Session-local command catalog, completion, and unified plain/checked syntax assistance.
 
 use crate::theme::widgets::style;
-use mcpm_backend::operations::server::shim::ServerStatus;
-use mcpm_rich::Role;
+use kacco::operations::server::shim::ServerStatus;
+use kacco_rich::Role;
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},

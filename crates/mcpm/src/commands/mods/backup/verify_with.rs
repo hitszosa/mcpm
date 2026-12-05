@@ -4,10 +4,10 @@ use std::{collections::HashSet, io, num::NonZeroUsize, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum, builder::StyledStr};
-use mcpm_backend::operations::mods::backup::{
+use kacco::operations::mods::backup::{
     Target, VerifyWith, VerifyWithEvent, VerifyWithInput,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::DisplayArgs;
 use crate::{commands::stdin, display::backup::Presentation, help::Help};

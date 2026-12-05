@@ -24,7 +24,7 @@ def package(binary_dir, output_dir, asset, target, tag=None):
     names = sorted(
         item['name']
         for package in metadata['packages']
-        if package['name'] in {'mcpm', 'mcpmd'}
+        if package['name'] in {'mcpm', 'kaccod'}
         for item in package['targets']
         if item['kind'] == ['bin']
     )

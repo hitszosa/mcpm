@@ -2,9 +2,9 @@
 
 use std::io::{self, Write};
 
-use mcpm_backend::operations::server::init::InitRconOutcome;
-use mcpm_lib::local::mc::server::identify::SkippedStatement;
-use mcpm_rich::rich;
+use kacco::operations::server::init::InitRconOutcome;
+use kacco_lib::local::mc::server::identify::SkippedStatement;
+use kacco_rich::rich;
 
 use crate::{
     display::{
@@ -33,7 +33,7 @@ pub(super) fn write_skipped_statement(
 /// Import diagnostics stay on stderr, including Raw mode, leaving server records unchanged.
 pub(super) fn write_publication(
     output: &mut impl Write,
-    publication: &mcpm_backend::operations::server::init::Publication,
+    publication: &kacco::operations::server::init::Publication,
 ) -> io::Result<()> {
     let style = OutputStyle::stderr();
     let mut output = ConsoleWriter::new(output);

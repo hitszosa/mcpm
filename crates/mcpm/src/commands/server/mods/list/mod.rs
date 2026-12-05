@@ -14,7 +14,7 @@ use crate::{
     help::{self, Help},
     ssh::SshArgs,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -77,13 +77,13 @@ pub(super) struct ListArgs {
 pub(super) fn run(args: ListArgs, ssh: SshArgs) -> Result<()> {
     let selection = args.selection.with_stdin()?.into_selection();
     list::run(
-        mcpm_backend::operations::mods::list::Input {
-            scope: mcpm_backend::operations::mods::loading::ScopeInput::Server {
+        kacco::operations::mods::list::Input {
+            scope: kacco::operations::mods::loading::ScopeInput::Server {
                 path: args.path,
                 no_cache: args.cache.no_cache,
             },
-            selection: mcpm_backend::operations::mods::list::Selection::Queries(
-                mcpm_backend::operations::mods::loading::selection::SelectionInput::from_selection(
+            selection: kacco::operations::mods::list::Selection::Queries(
+                kacco::operations::mods::loading::selection::SelectionInput::from_selection(
                     selection,
                 )?,
             ),

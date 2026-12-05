@@ -84,7 +84,7 @@ file; `partial-unknown` retains the known candidate alongside the unknown comman
 `loader-version-conflict` and `game-version-conflict` are historical examples;
 an FML component version or dependency JAR's game metadata is not a distribution
 version source. Distribution-coordinate conflicts and legacy Forge constants are
-covered in `mcpm-lib/tests/fml_server.rs`.
+covered in `kacco-lib/tests/fml_server.rs`.
 
 Use `--log-level debug` to see scripts, argument-file expansion, identity evidence,
 and failure reasons; `info` shows identification progress and recognized versions.
@@ -110,7 +110,7 @@ are retained in the full command and do not themselves cause rejection.
 `dynamic-control`, `dynamic-batch`, `dynamic-command`, and `nested-shell` remain
 manual inspection examples, not assertions of the old syntax-error behavior.
 Unsupported lines/blocks are skipped; command substitution is never evaluated.
-Scanner boundary regressions use minimal inline fixtures in `mcpm-lib/tests/server.rs`.
+Scanner boundary regressions use minimal inline fixtures in `kacco-lib/tests/server.rs`.
 
 Fabric server identification trusts declared loader/intermediary coordinates without
 opening dependency JARs. `fabric-version-conflict` succeeds using the intermediary

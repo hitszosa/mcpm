@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use console::Term;
-use mcpm_backend::operations::server::init::Candidate;
+use kacco::operations::server::init::Candidate;
 
 use super::presentation;
 use crate::{commands::terminal_input, display::style::OutputStyle};

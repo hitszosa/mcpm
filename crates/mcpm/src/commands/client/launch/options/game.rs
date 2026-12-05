@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 
 use clap::Args;
-use mcpm_lib::local::mc::client::{
+use kacco_lib::local::mc::client::{
     MinecraftVersion,
     launch::{LaunchOptions, LoggingOptions, QuickPlay, QuickPlayTarget, ServerOptions},
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::help;
 

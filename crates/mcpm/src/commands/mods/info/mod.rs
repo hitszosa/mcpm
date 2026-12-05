@@ -9,7 +9,7 @@ use crate::{
     commands::supports::mods::{inspect, loaders::LoaderArgs},
     help::Help,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();

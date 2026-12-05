@@ -11,7 +11,7 @@ mcpm manages Minecraft servers, clients, mods, and caches.
 | `mcpm`, `mcpm-server` | Server command family | `mcpm status` |
 | `mcpmc`, `mcpm-client` | Local client command family | `mcpmc list` |
 | `mcpm-tools` | Complete command tree (`server`, `client`, `mods`, `cache`, `crash-report`, `customize`, `debug`) | `mcpm-tools mods list` |
-| `mcpmd` | Remote execution and SSH multiplexing daemon | See [mcpmd docs](../../mcpmd/docs/README.md) |
+| `kaccod` | Remote execution and SSH multiplexing daemon | See [kaccod docs](../../kaccod/docs/README.md) |
 
 ## Documentation map
 
@@ -21,8 +21,8 @@ mcpm manages Minecraft servers, clients, mods, and caches.
 | [Mod commands](mods/README.md) | Standalone mod inspection (`list`, `info`, `deps`, `digest`), lifecycle (`enable`, `disable`, `remove`), dependency check and graph (`check`, `dep-graph`), caching, backups, and [remote mod sources](mods/source.md). |
 | [Legacy command reference](legacy/README.md) | Reference docs not yet migrated to the new layout (`client`, `cache`, `customize`, and others). |
 | [Recursive command help: `debug all-help`](debug/all-help.md) | Export long help for every command in the active binary. |
-| [mcpmd](../../mcpmd/docs/README.md) | Remote worker (`serve`) and local SSH connection multiplexer (`link`). |
-| [Backend modules](../../mcpm-backend/docs/README.md) | Backend operations and workspace conventions (developer reference). |
+| [kaccod](../../kaccod/docs/README.md) | Remote worker (`serve`) and local SSH connection multiplexer (`link`). |
+| [Backend modules](../../kacco/docs/README.md) | Backend operations and workspace conventions (developer reference). |
 
 > Run `mcpm-tools debug hello` for a concise quick start on server setup, migration, and launch.
 
@@ -33,7 +33,7 @@ The server and Tools entry points accept the following options before or after a
 | Option | Description |
 | --- | --- |
 | `--ssh <COMMAND>` | SSH connection command (for example `ssh -i key user@host`). Target paths are resolved on that host. |
-| `--ssh-mcpmd <PATH>` | Remote `mcpmd` path; requires `--ssh`. Defaults to the remote installation record, then `PATH`. |
+| `--ssh-daemon <PATH>` | Remote `kaccod` path; requires `--ssh`. Defaults to the remote installation record, then `PATH`. |
 | `--log-level <LEVEL>` | Diagnostic level on stderr: `off`, `error`, `warn`, `info`, `debug`, `trace`. Falls back to `MCPM_LOG_LEVEL`, then `warn`. |
 | `--remote-logs` | Forward remote logs to local stderr (filtered by `--log-level`; remote errors are always shown). |
 | `--raw` | Force Raw output mode. |
@@ -43,7 +43,7 @@ The server and Tools entry points accept the following options before or after a
 Notes:
 
 - **SSH requirements**: uses non-interactive key or `ssh-agent` authentication; accept unknown host keys manually first. Windows SSH hosts must use `cmd` as the default shell. Connection failure never falls back to local execution.
-- **Diagnostics**: stderr logs prefix the source crate before the severity (for example `[mcpm-lib] INFO …`); local log files record full module paths.
+- **Diagnostics**: stderr logs prefix the source crate before the severity (for example `[kacco-lib] INFO …`); local log files record full module paths.
 
 ## Output modes
 
@@ -65,11 +65,11 @@ flowchart LR
     subgraph local_host["Local machine"]
         cmd["mcpm command"] --> exe["Executor"]
         exe -->|"Local / Shallow"| local["Local Operation::run"]
-        exe -->|"Remote Host"| link["mcpmd link"]
+        exe -->|"Remote Host"| link["kaccod link"]
         local --> localdata["Local registration / target data"]
     end
     subgraph remote_host["Remote host"]
-        serve["mcpmd serve"] --> remote["Remote Operation::run"]
+        serve["kaccod serve"] --> remote["Remote Operation::run"]
         remote --> remotedata["Remote target data"]
     end
     link -->|"Reuse SSH connection"| serve
@@ -81,12 +81,12 @@ flowchart LR
 | --- | --- |
 | **mcpm** | Argument parsing, target selection, interaction, and terminal presentation. |
 | **Operation** | Backend unit of work, classified as **Shallow** (local registration data only) or **Host** (target-host files and processes). |
-| **Executor** | Runs locally or delegates to remote `mcpmd` based on explicit `--ssh` or local workspace registration. |
-| **mcpmd link / serve** | Reuses one local SSH connection per target and runs multiple operations on the remote host. |
+| **Executor** | Runs locally or delegates to remote `kaccod` based on explicit `--ssh` or local workspace registration. |
+| **kaccod link / serve** | Reuses one local SSH connection per target and runs multiple operations on the remote host. |
 
 ### Coverage
 
-- **Runs on `Operation + Executor + mcpmd`**: all remote/Host-capable commands, including all `server` commands, `mods`, `cache`, `crash-report`, and `debug lock`. Remote hosts only need `mcpmd`.
+- **Runs on `Operation + Executor + kaccod`**: all remote/Host-capable commands, including all `server` commands, `mods`, `cache`, `crash-report`, and `debug lock`. Remote hosts only need `kaccod`.
 - **Local-only commands**: `client` (`list`, `check`, `launch`), `customize`, and local `debug` utilities (`hello`, `palette`, `all-help`, `validate`) run purely locally and do not accept `--ssh`.
 
 ## Terms
@@ -99,4 +99,4 @@ flowchart LR
 | **Remote workspace** | Lightweight local directory storing an SSH connection and remote server path without local server files. |
 | **Registration** | Workspace type, remote connection, and server identity stored in `.mcpm/mcpm.json` and `.mcpm/server.json`. |
 | **Loader** | Server mod loader (`fabric`, `forge`, `neoforge`); `vanilla` denotes an unmodded server. |
-| **mcpmd / link** | Remote worker (`mcpmd serve`) and local SSH connection multiplexer (`mcpmd link`). |
+| **kaccod / link** | Remote worker (`kaccod serve`) and local SSH connection multiplexer (`kaccod link`). |

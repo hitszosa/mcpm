@@ -4,8 +4,8 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Result, bail};
 use clap::{Args, ValueEnum, builder::StyledStr};
-use mcpm_backend::operations::server::shim::{FullStatusOutput, State};
-use mcpm_rich::rich;
+use kacco::operations::server::shim::{FullStatusOutput, State};
+use kacco_rich::rich;
 
 use super::shim_support::{self, WaitOutcome, WaitTarget};
 use crate::{

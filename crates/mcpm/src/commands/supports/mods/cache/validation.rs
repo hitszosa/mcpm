@@ -2,8 +2,8 @@
 
 use super::{Event, Stage, Status};
 use anyhow::{Result, ensure};
-use mcpm_backend::operations::mods::loading::scan::{self, ProgressState};
-use mcpm_lib::local::cache::hash::Blake3Hash;
+use kacco::operations::mods::loading::scan::{self, ProgressState};
+use kacco_lib::local::cache::hash::Blake3Hash;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -129,11 +129,11 @@ impl Validator {
                     }
                 }
                 match file.overall_status() {
-                    mcpm_backend::operations::mods::identification::QueryStatus::Success => {}
-                    mcpm_backend::operations::mods::identification::QueryStatus::PartialFailed => {
+                    kacco::operations::mods::identification::QueryStatus::Success => {}
+                    kacco::operations::mods::identification::QueryStatus::PartialFailed => {
                         self.partial_failed += 1
                     }
-                    mcpm_backend::operations::mods::identification::QueryStatus::Failed => {
+                    kacco::operations::mods::identification::QueryStatus::Failed => {
                         self.failed += 1
                     }
                 }
@@ -180,7 +180,7 @@ impl Validator {
 mod tests {
     use super::*;
     use crate::commands::supports::mods::cache::{Record, Summary};
-    use mcpm_backend::operations::mods::cache::record::Method;
+    use kacco::operations::mods::cache::record::Method;
 
     fn progress(completed: usize) -> Event {
         Event::Progress {

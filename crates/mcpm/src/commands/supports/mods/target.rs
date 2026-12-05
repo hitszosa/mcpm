@@ -2,8 +2,8 @@
 
 use crate::ssh::SshArgs;
 use anyhow::{Context, Result};
-use mcpm_backend::operations::mods::loading::ScopeInput;
-use mcpm_exec::service::Executor;
+use kacco::operations::mods::loading::ScopeInput;
+use kacco_exec::service::Executor;
 
 pub(in crate::commands) async fn executor(
     scope: &mut ScopeInput,

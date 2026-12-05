@@ -8,10 +8,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, ValueEnum};
-use mcpm_backend::operations::server::shim;
-use mcpm_lib::local::mc::server::authlib_injector::JarPolicy;
-use mcpm_lib::local::mc::server::config::{ConfigurationOverrides, ConfigurationShortcut};
-use mcpm_rich::rich;
+use kacco::operations::server::shim;
+use kacco_lib::local::mc::server::authlib_injector::JarPolicy;
+use kacco_lib::local::mc::server::config::{ConfigurationOverrides, ConfigurationShortcut};
+use kacco_rich::rich;
 use std::path::PathBuf;
 
 /// Builds launch modes, process lifecycle, built-in commands, hints, and input rules.

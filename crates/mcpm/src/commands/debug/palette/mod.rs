@@ -4,7 +4,7 @@ use std::io;
 
 use anyhow::{Context, Result};
 use clap::Args;
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::{help::Help, terminal};
 

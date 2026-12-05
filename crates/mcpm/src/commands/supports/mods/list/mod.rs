@@ -13,7 +13,7 @@ use crate::{progress, terminal};
 use super::source_path::PathArgs;
 use columns::ColumnArgs;
 use filter::Filter;
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::{
         list::{Event, Input, List},
@@ -72,8 +72,8 @@ pub(in crate::commands) struct ListDisplayArgs {
 }
 
 /// Shared TUI keybinding summary for `mods list` and `server mods list`.
-pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
-    mcpm_rich::rich!(
+pub(in crate::commands) fn tui_controls_help() -> kacco_rich::Rich {
+    kacco_rich::rich!(
         "
         - `Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End` navigate; `Left`/`Right` or `Space` expands or collapses one level; `e` expands all.
         - `f`/`F` opens Filter (`@name`, `@modid`, `@version`, `@file`, `@status`, `@loaders`; `Esc`/`Q` closes); `r` clears the active filter.
@@ -84,8 +84,8 @@ pub(in crate::commands) fn tui_controls_help() -> mcpm_rich::Rich {
 }
 
 /// Shared mode summary for `mods list` and `server mods list`.
-pub(in crate::commands) fn modes_help() -> mcpm_rich::Rich {
-    mcpm_rich::rich!(
+pub(in crate::commands) fn modes_help() -> kacco_rich::Rich {
+    kacco_rich::rich!(
         "
         - [TUI](primary) (terminal default): browse, filter, and inspect mods; identifies outer JARs on configured sources (override with `--source`/`--sources`; default parallelism: `10`).
         - [Console](primary) (`-N`/`--no-ui`): prints a formatted table; ignores `--source`/`--sources` and `--mirrors`/`--mirror-timeout`.
@@ -118,7 +118,7 @@ type ListedFile = SelectedFile;
 pub(in crate::commands) struct Counts {
     pub input_errors: usize,
     pub failed: usize,
-    pub cache: Option<mcpm_backend::operations::mods::loading::scan::CacheSummary>,
+    pub cache: Option<kacco::operations::mods::loading::scan::CacheSummary>,
 }
 
 /// Acquire from the selected Host, then render while its Executor remains alive for TUI queries.
@@ -197,8 +197,8 @@ fn present_with_sources(
     source_loaders: Vec<String>,
     selected_sources: Option<(
         Vec<(
-            mcpm_backend::operations::mods::source::Configuration,
-            mcpm_backend::operations::mods::source::Description,
+            kacco::operations::mods::source::Configuration,
+            kacco::operations::mods::source::Description,
         )>,
         MirrorOverrides,
     )>,

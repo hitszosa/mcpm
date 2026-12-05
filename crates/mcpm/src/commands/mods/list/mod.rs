@@ -13,7 +13,7 @@ use crate::commands::supports::mods::{
     loaders::LoaderArgs,
 };
 use crate::help::Help;
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -73,13 +73,13 @@ pub(super) fn run(args: ListArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
     }
     debug!(?paths, "Resolved mod list input paths");
     let result = list::run(
-        mcpm_backend::operations::mods::list::Input {
-            scope: mcpm_backend::operations::mods::loading::ScopeInput::Directory {
+        kacco::operations::mods::list::Input {
+            scope: kacco::operations::mods::loading::ScopeInput::Directory {
                 directory: PathBuf::from("."),
                 loaders: args.loaders.ids(),
                 cache: args.cache.selection(),
             },
-            selection: mcpm_backend::operations::mods::list::Selection::Paths(paths),
+            selection: kacco::operations::mods::list::Selection::Paths(paths),
             parallelism: args.loading.parallelism(),
         },
         args.display,

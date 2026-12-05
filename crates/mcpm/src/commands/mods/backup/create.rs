@@ -4,10 +4,10 @@ use std::{io, num::NonZeroUsize, path::PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::backup::{
+use kacco::operations::mods::backup::{
     Create, CreateInput, CreateStorage, PublicationEvent,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::DisplayArgs;
 use crate::{

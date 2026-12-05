@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::server::shim::{
+use kacco::operations::server::shim::{
     ExitReason, FullStatusOutput, KillResult, State,
 };
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use super::shim_support::{self, WaitOutcome, WaitTarget};
 use crate::{

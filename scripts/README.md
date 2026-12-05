@@ -5,7 +5,7 @@
 
 ## Pinned release artifacts
 
-- Cargo builds of `mcpm` and `mcpmd` require Python 3.11+ on the build host (`python3` on Unix, `python` on Windows). `mcpm-backend/build.rs` calls `prepare_artifacts.py --cargo-env` to read `artifacts.toml` and inject compile-time SHA-256 pins without touching Cargo's `OUT_DIR` layout or performing network I/O.
+- Release packaging and artifact staging require Python 3.11+ (`python3` on Unix, `python` on Windows). `crates/kacco/artifacts.toml` is the single source of truth for pinned release artifacts: `kacco` embeds it directly via `include_str!` (no build script or Python required for `cargo build`), while `prepare_artifacts.py` reads the same file to stage verified artifacts beside executables.
 - `package.py` stages and verifies every pinned artifact into `--binary-dir` (reusing a verified copy from `target/artifacts/<sha256>/` or downloading from the pinned URL) and includes it alongside the executables in the platform ZIP.
 - When running locally built binaries directly (for example from `target/debug/` or `target/release/`), stage the artifacts beside them with `python3 scripts/prepare_artifacts.py target/debug` (also run automatically by `debug/activate`).
 - To update or add an artifact, edit `artifacts.toml`: the key is the distributed filename, and the entry supplies its HTTPS URL and lowercase SHA-256.
@@ -53,7 +53,7 @@ Uninstall removes recorded executables and artifacts, both installed manifests, 
 
 ### Daemon location record
 
-- Install, upgrade, and repair write the final absolute `mcpmd` path to `~/.mcpm/mcpmd.path` on Unix or `%LOCALAPPDATA%\mcpm\mcpmd.path` on Windows. Packages must include the daemon.
+- Install, upgrade, and repair write the final absolute `kaccod` path to `~/.kacco/daemon.path` on Unix or `%LOCALAPPDATA%\kacco\daemon.path` on Windows. Packages must include the daemon.
 - The file is UTF-8 text with one absolute executable path and a trailing LF; readers also accept CRLF or no final newline. It is not shell code and does not modify `settings.toml`.
 - Publication uses a temporary file in the record directory and same-filesystem replacement. Failed installs restore the previous record, or remove the new record if none existed.
 - Uninstall removes the record only when it still contains this installer's daemon path. Records pointing at another installation and all user settings remain untouched.

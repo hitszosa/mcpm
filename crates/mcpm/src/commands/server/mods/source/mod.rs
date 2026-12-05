@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::{help::Help, ssh::SshArgs};
 use anyhow::Result;
 use clap::{Args, Subcommand, builder::StyledStr};
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 mod download;
 mod files;
@@ -66,8 +66,8 @@ struct CompatibilityArgs {
 }
 
 impl CompatibilityArgs {
-    fn context(self, path: PathBuf) -> mcpm_backend::operations::mods::source::server::Context {
-        mcpm_backend::operations::mods::source::server::Context {
+    fn context(self, path: PathBuf) -> kacco::operations::mods::source::server::Context {
+        kacco::operations::mods::source::server::Context {
             path,
             default_version: !self.all_versions,
             default_loader: !self.all_versions,

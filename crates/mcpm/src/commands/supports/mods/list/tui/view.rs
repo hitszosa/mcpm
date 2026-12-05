@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::{Browser, DetailField, Focus, Summary, filter, identify};
 use crate::theme::widgets::{self, style};
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},

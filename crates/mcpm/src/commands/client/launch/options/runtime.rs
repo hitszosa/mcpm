@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
-use mcpm_lib::local::mc::client::launch::{JavaVersionCheck, LaunchOptions};
-use mcpm_rich::rich;
+use kacco_lib::local::mc::client::launch::{JavaVersionCheck, LaunchOptions};
+use kacco_rich::rich;
 
 use crate::help;
 

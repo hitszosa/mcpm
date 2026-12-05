@@ -4,8 +4,8 @@ use std::io::Write;
 
 use anyhow::Result;
 use clap::Args;
-use mcpm_backend::operations::cache::{Info, InfoInput, List, Selection};
-use mcpm_rich::rich;
+use kacco::operations::cache::{Info, InfoInput, List, Selection};
+use kacco_rich::rich;
 
 use super::columns::{self, Columns};
 use crate::{
@@ -85,7 +85,7 @@ pub(super) async fn run(
     }
     let options = columns::read_options(&columns);
     let mut first = true;
-    let mut render = |entry: &mcpm_backend::operations::cache::Entry| -> Result<()> {
+    let mut render = |entry: &kacco::operations::cache::Entry| -> Result<()> {
         if !first && terminal::stdout_is_tty() && columns.len() > 1 {
             writeln!(out)?;
         }
@@ -96,7 +96,7 @@ pub(super) async fn run(
     };
     if options.sha256 || (options.metadata && options.metadata_details) {
         let mut selected = context.cache.clone();
-        selected.selection = mcpm_lib::local::cache::mods::ModsCacheSelection::Directory {
+        selected.selection = kacco_lib::local::cache::mods::ModsCacheSelection::Directory {
             path: inventory.directory,
         };
         let mut stream = executor

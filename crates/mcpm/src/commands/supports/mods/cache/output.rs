@@ -49,10 +49,10 @@ impl Presentation {
         self.validator.accept(&event)?;
         match event {
             Event::Selection(event) => {
-                if let mcpm_backend::operations::mods::loading::scan::Event::Diagnostic { error } =
+                if let kacco::operations::mods::loading::scan::Event::Diagnostic { error } =
                     &event
                 {
-                    self.remote_failure |= mcpm_exec::error::contains::<diagnostics::RemoteError>(
+                    self.remote_failure |= kacco_exec::error::contains::<diagnostics::RemoteError>(
                         error.as_inner().as_ref(),
                     );
                 }
@@ -113,10 +113,10 @@ impl Presentation {
         Ok(())
     }
 
-    fn report(&mut self, error: &mcpm_exec::error::PortableError) {
+    fn report(&mut self, error: &kacco_exec::error::PortableError) {
         let error = error.as_inner();
         self.remote_failure |=
-            mcpm_exec::error::contains::<diagnostics::RemoteError>(error.as_ref());
+            kacco_exec::error::contains::<diagnostics::RemoteError>(error.as_ref());
         match &self.progress {
             Some(progress) => progress.report(&error),
             None => diagnostics::error(&error),
@@ -157,7 +157,7 @@ fn write_file(out: &mut impl Write, file: &Record) -> Result<()> {
                 reason: file.reason.as_deref(),
                 identifications: file.identification.iter().flat_map(|result| &result.sources)
                     .map(|source| (source.source.0.as_str(), match &source.resolution {
-                        mcpm_backend::operations::mods::identification::SourceResolution::Cached(_) => "cached",
+                        kacco::operations::mods::identification::SourceResolution::Cached(_) => "cached",
                         _ => source.match_status(),
                     })).collect(),
             },
@@ -167,9 +167,9 @@ fn write_file(out: &mut impl Write, file: &Record) -> Result<()> {
         struct RawFile<'a> {
             #[serde(flatten)]
             file: &'a Record,
-            overall_status: mcpm_backend::operations::mods::identification::QueryStatus,
-            query_status: Option<mcpm_backend::operations::mods::identification::QueryStatus>,
-            cache_coverage: Option<mcpm_backend::operations::mods::identification::CacheCoverage>,
+            overall_status: kacco::operations::mods::identification::QueryStatus,
+            query_status: Option<kacco::operations::mods::identification::QueryStatus>,
+            cache_coverage: Option<kacco::operations::mods::identification::CacheCoverage>,
         }
         crate::display::cache::write::raw(
             out,

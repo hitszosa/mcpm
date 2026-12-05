@@ -5,7 +5,7 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-use mcpm_exec::service::control::BroadcastRecord;
+use kacco_exec::service::control::BroadcastRecord;
 
 use crate::{
     display::{self, console::ConsoleWriter, style::OutputStyle},
@@ -14,7 +14,7 @@ use crate::{
 
 /// Registers the local CLI broadcast handler with the execution layer.
 pub(crate) fn init() {
-    mcpm_exec::broadcast::set_local_handler(handle);
+    kacco_exec::broadcast::set_local_handler(handle);
 }
 
 /// Deduplicates, renders, and writes a broadcast record through the coordinated console sink.
@@ -59,8 +59,8 @@ impl BroadcastTracker {
 
 #[cfg(test)]
 mod tests {
-    use mcpm_exec::service::control::{BroadcastLevel, BroadcastRecord};
-    use mcpm_rich::rich;
+    use kacco_exec::service::control::{BroadcastLevel, BroadcastRecord};
+    use kacco_rich::rich;
 
     use super::{BroadcastTracker, handle};
     use crate::logging;

@@ -9,14 +9,14 @@ use super::{
 use crate::commands::{execution::Runtime, source_support::identify::Location};
 use anyhow::{Context, Result};
 use crossterm::event;
-use mcpm_backend::{
+use kacco::{
     config::MirrorOverrides,
     operations::mods::{
         identification::{CacheCoverage, QueryResult, QuerySummary},
         source::{Configuration, Description},
     },
 };
-use mcpm_lib::source::FileRef;
+use kacco_lib::source::FileRef;
 use ratatui::widgets::TableState;
 use std::{
     collections::{HashMap, HashSet},
@@ -41,7 +41,7 @@ pub(super) struct Summary<'a> {
     pub ignored_files: &'a [PathBuf],
     pub input_errors: usize,
     pub failed: usize,
-    pub cache: Option<mcpm_backend::operations::mods::loading::scan::CacheSummary>,
+    pub cache: Option<kacco::operations::mods::loading::scan::CacheSummary>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,8 +359,8 @@ impl Browser {
     }
     fn identification_cache_summary(
         &self,
-    ) -> mcpm_backend::operations::mods::loading::scan::CacheSummary {
-        use mcpm_backend::operations::mods::loading::scan::CacheSummary;
+    ) -> kacco::operations::mods::loading::scan::CacheSummary {
+        use kacco::operations::mods::loading::scan::CacheSummary;
         self.identification_results
             .values()
             .filter_map(|result| result.as_ref().ok())

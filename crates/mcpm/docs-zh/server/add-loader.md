@@ -52,7 +52,7 @@ mcpm --ssh 'ssh user@host' add-loader fabric --server /srv/minecraft
 ## 下载源与镜像
 
 - **元数据与 installer JAR**：按 `--mirrors` 顺序依次尝试并应用 `--mirror-timeout`。若所有配置源均无法提供 `.sha1` 校验和（例如仅用 `--mirrors bmclapi`），mcpm 会在 stderr 发出警告并跳过校验继续下载。
-- **installer 内部下载**：通过随 `mcpm` / `mcpmd` 分发的代理按 `--mirrors` 中所有兼容源的顺序执行：
+- **installer 内部下载**：通过随 `mcpm` / `kaccod` 分发的代理按 `--mirrors` 中所有兼容源的顺序执行：
   - 单个文件遇到连接错误、超时、HTTP `4xx`/`5xx` 或传输截断时，自动回退到下一个已配置源。
   - 直连源（`official`）同样以直通模式经代理运行，以统一上报实时下载文件步骤。
   - 若代理文件缺失或损坏，可运行 `mcpm-tools debug validate` 检查或重新安装。
@@ -60,6 +60,6 @@ mcpm --ssh 'ssh user@host' add-loader fabric --server /srv/minecraft
 ## 输出与执行位置
 
 - **Console**：交互终端上运行 installer 时，在主进度条下方显示 4 行动态日志（前 3 行为最近下载与切源回退的文件，第 4 行以暗色显示最新 stdout 日志行）。完成后显示更新后的服务端摘要（与 `info`、`init`、`new` 一致，支持 `--full-command`）。进度、警告和错误输出到 stderr。
-- **Raw**（`--raw` 或 stdout 重定向）：输出 6 列服务端快照 TSV（`name`、`path`、`mc_version`、`loader`、`loader_version`、`command`）。远端目标前置 `remote_path`、脱敏后的 `remote_ssh` 和 `remote_mcpmd` 3 列。
+- **Raw**（`--raw` 或 stdout 重定向）：输出 6 列服务端快照 TSV（`name`、`path`、`mc_version`、`loader`、`loader_version`、`command`）。远端目标前置 `remote_path`、脱敏后的 `remote_ssh` 和 `remote_daemon` 3 列。
 
-默认在本机执行，目标为 Remote workspace 或传入 `--ssh` 时经远端 `mcpmd` 执行。通用选项与输出模式见 [README](../README.md)。
+默认在本机执行，目标为 Remote workspace 或传入 `--ssh` 时经远端 `kaccod` 执行。通用选项与输出模式见 [README](../README.md)。

@@ -10,7 +10,7 @@ pub(crate) mod logs;
 pub(crate) mod status;
 pub(crate) mod text;
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 use std::io::{self, Write};
 
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
     server::RemoteInfo,
     terminal,
 };
-use mcpm_backend::operations::server::{
+use kacco::operations::server::{
     info::{RconInfo, ServerInfo, ServerLoaderInfo, StartCommand},
     shim::{ExitReason, LaunchExit},
 };
@@ -31,10 +31,10 @@ use mcpm_backend::operations::server::{
 pub(crate) fn format_exit(exit: &ExitReason) -> String {
     match exit {
         ExitReason::KilledByUser => "KilledByUser".into(),
-        ExitReason::KilledByMcpm {
+        ExitReason::KilledByKacco {
             exit: LaunchExit::Signal(ExitReason::SIGKILL),
-        } => "KilledByMcpm(SIGKILL)".into(),
-        ExitReason::KilledByMcpm { .. } => "KilledByMcpm".into(),
+        } => "KilledByKacco(SIGKILL)".into(),
+        ExitReason::KilledByKacco { .. } => "KilledByKacco".into(),
         ExitReason::Exited => "EXITED(0)".into(),
         ExitReason::Crashed {
             code,
@@ -106,7 +106,7 @@ pub(crate) fn write_snapshot(
         for (label, value) in [
             ("Remote path: ", text(&remote.path)),
             ("Remote SSH: ", text(&remote_ssh(remote))),
-            ("Remote mcpmd: ", text(remote.executable.as_str())),
+            ("Remote daemon: ", text(remote.executable.as_str())),
         ] {
             writeln!(output, "{}{}", style.muted(label), style.muted(value))?;
         }

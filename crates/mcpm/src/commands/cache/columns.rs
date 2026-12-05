@@ -40,8 +40,8 @@ impl Columns {
     }
 }
 
-pub(super) fn read_options(columns: &[Column]) -> mcpm_backend::operations::cache::ReadOptions {
-    mcpm_backend::operations::cache::ReadOptions {
+pub(super) fn read_options(columns: &[Column]) -> kacco::operations::cache::ReadOptions {
+    kacco::operations::cache::ReadOptions {
         sha256: columns.contains(&Column::Sha256),
         metadata: columns.contains(&Column::Metadatas),
         metadata_details: crate::terminal::stdout_is_tty(),

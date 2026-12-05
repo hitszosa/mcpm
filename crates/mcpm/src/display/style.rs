@@ -1,6 +1,6 @@
 //! Console rendering policy and semantic styles shared by command frontends.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use std::fmt::Display;
 
 use owo_colors::Style;

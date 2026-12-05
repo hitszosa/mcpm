@@ -2,27 +2,27 @@
 
 # 远程执行与旧会话协议
 PUT <3:
-## server info/init 的 mcpmd 执行路径
+## server info/init 的 kaccod 执行路径
 
 - 显式 `--ssh` 优先，传入路径属于指定主机；仅在没有 `--ssh` 时才用 workspace 决定 Local 或 Remote。连接失败不回退本地。
 - `SshArgs::create_executor(Some(path))` 解析路径并为 flow 创建一个 Executor；`None` 不检查 workspace，只根据显式 SSH 或 Local 创建，适用于无路径命令。
-- 本地直接执行 operation，不经过 serde；远端连接本机 per-user `mcpmd link`，复用其持有的 SSH 子进程和远端 `mcpmd serve`。多个客户端使用独立 IPC 流，共享 SSH Session 时 JSON 帧不交错。
-- 已迁移操作在远端仅需 `mcpmd`。显式 `--ssh-mcpmd PATH` 优先；否则按远端 OS 读取安装位置记录，仅在文件不存在时发出 warning 并尝试远端 PATH。详见[远端程序查找](../../../mcpmd/docs-zh/README.md#远端程序查找)。本机依次查找同目录程序、安装位置记录、PATH。
-- 进度、候选选择与输出留在本机。`mcpmd.logs` 传回结构化日志；`--remote-logs` 控制控制台显示，进程日志仍保存 debug 记录。
+- 本地直接执行 operation，不经过 serde；远端连接本机 per-user `kaccod link`，复用其持有的 SSH 子进程和远端 `kaccod serve`。多个客户端使用独立 IPC 流，共享 SSH Session 时 JSON 帧不交错。
+- 已迁移操作在远端仅需 `kaccod`。显式 `--ssh-daemon PATH` 优先；否则按远端 OS 读取安装位置记录，仅在文件不存在时发出 warning 并尝试远端 PATH。详见[远端程序查找](../../../kaccod/docs-zh/README.md#远端程序查找)。本机依次查找同目录程序、安装位置记录、PATH。
+- 进度、候选选择与输出留在本机。`daemon.logs` 传回结构化日志；`--remote-logs` 控制控制台显示，进程日志仍保存 debug 记录。
 
 ### 认证与启动
 
 OpenSSH 强制 `RequestTTY=no`、`-T`、`BatchMode=yes`。先配置密钥、ssh-agent、IdentityFile 或 ProxyJump；不支持密码及 keyboard-interactive 提示。未知 host key 需先手动 SSH 接受。无法识别的连接工具保持原 argv。SSH stderr、退出码和握手错误保留完整原因链。
 
-link 使用继承的启动管道报告 ready 或原因链，mcpm 不轮询端点。Unix 使用私有目录和 UID 校验的 socket，Windows 使用仅授权当前用户且拒绝远程客户端的 Named pipe。`mcpmd serve` 的 stdout 只允许协议帧。
+link 使用继承的启动管道报告 ready 或原因链，mcpm 不轮询端点。Unix 使用私有目录和 UID 校验的 socket，Windows 使用仅授权当前用户且拒绝远程客户端的 Named pipe。`kaccod serve` 的 stdout 只允许协议帧。
 
 ### Link 生命周期
 
 ```sh
-mcpmd link list
-mcpmd link stop 'ssh user@host'
-mcpmd link stop 'ssh user@host' --force
-mcpmd link stop --all
+kaccod link list
+kaccod link stop 'ssh user@host'
+kaccod link stop 'ssh user@host' --force
+kaccod link stop --all
 ```
 
 优雅停止拒绝新调用并等待在途调用完成，force 直接中止。客户端断开仅取消自身调用。SSH 关闭导致 link 退出，下次调用重新拉起。Unix SIGTERM/SIGINT 和 Windows CTRL_CLOSE/CTRL_BREAK 请求优雅停止。list 查询实时状态并清理 stale 状态文件。
@@ -34,7 +34,7 @@ mcpmd link stop --all
 idle_timeout = 600
 ```
 
-仅在无客户端且无在途调用时计时，0 表示不按空闲退出。已运行 link 保留启动值，修改后需先 stop。手动启动可使用 `mcpmd link --idle-timeout SECS SSH`；mcpmd 不读取 mcpm 设置。
+仅在无客户端且无在途调用时计时，0 表示不按空闲退出。已运行 link 保留启动值，修改后需先 stop。手动启动可使用 `kaccod link --idle-timeout SECS SSH`；kaccod 不读取 mcpm 设置。
 
 ## 未迁移命令的旧协议
 
@@ -246,21 +246,21 @@ SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本�
 
 ### 已迁移的服务端 operation
 
-`server.info`、`server.init.recognize`、`server.init`、`server.init.prepare_remote` 通过 `mcpmd` 使用 backend operation registry，不再注册到旧协议。工作区检查与 stub 登记属于 Shallow，即使 Executor 指向远端仍在本机执行；Git 和实际服务端准备均属于 Host operation。
+`server.info`、`server.init.recognize`、`server.init`、`server.init.prepare_remote` 通过 `kaccod` 使用 backend operation registry，不再注册到旧协议。工作区检查与 stub 登记属于 Shallow，即使 Executor 指向远端仍在本机执行；Git 和实际服务端准备均属于 Host operation。
 
-识别流依次返回阶段和包含配置草稿的候选，初始化流返回阶段和提交结果。本地执行使用相同类型但不经过 serde，远端复用既有 operation 帧格式。参见[初始化行为](../server/basics.md#mcpm-init)与[执行层](../../../mcpm-exec/README.md)。
+识别流依次返回阶段和包含配置草稿的候选，初始化流返回阶段和提交结果。本地执行使用相同类型但不经过 serde，远端复用既有 operation 帧格式。参见[初始化行为](../server/basics.md#mcpm-init)与[执行层](../../../kacco-exec/README.md)。
 
 ## 模块注册与 SSH
 
 各模块通过 `inventory::submit! { Initcall(init) }` 提交自己的 initcall。程序启动统一执行 initcall，模块在自己的 init 中调用 `remote::registry::register::<Command>()`。Remote 不引用业务实现，中央入口不逐项列举命令。重复 command ID 在启动时明确报错。命令自己定义业务类型，通过 `Output::send(业务值)` 发送回复；序列化由 `Reply::new` 封装，接收端通过 `Reply::decode::<业务类型>()` 解码。Remote 仅选择握手和全局错误类型，不认识业务字段；处理器使用 checkpoint 响应取消。
 
-未迁移命令保留 `src/ssh/` 适配器，继续使用全局 `--ssh`、`--ssh-mcpmd`。本节旧传输适用于 mods list/info/deps/source identify 和已支持的 server mods，不包括已迁移的 server info/init。默认远端程序为 PATH 中的 mcpm-tools；这些旧命令的显式覆盖必须指向 tools 可执行文件。已迁移命令则按上文使用 mcpmd。列表和来源 TUI 仍在本机，server mods check/dep-graph 拒绝 SSH。
+未迁移命令保留 `src/ssh/` 适配器，继续使用全局 `--ssh`、`--ssh-daemon`。本节旧传输适用于 mods list/info/deps/source identify 和已支持的 server mods，不包括已迁移的 server info/init。默认远端程序为 PATH 中的 mcpm-tools；这些旧命令的显式覆盖必须指向 tools 可执行文件。已迁移命令则按上文使用 kaccod。列表和来源 TUI 仍在本机，server mods check/dep-graph 拒绝 SSH。
 
 SSH 默认 shell 直接启动 `mcpm-tools remote`。Windows 连接要求默认 shell 为 cmd；可执行文件路径自动加双引号，不能包含双引号、换行、NUL、`%` 或 `!`。POSIX 可执行文件使用 shell 引号转义。业务参数通过 JSON 传输，不依赖 shell 语法。
 
 ```sh
 mcpm-tools --ssh 'ssh -i key user@host' mods list mods/ --no-ui
-mcpm-tools --ssh 'ssh user@windows' --ssh-mcpmd 'C:\mcpm-tools.exe' --raw mods list 'C:\mods'
+mcpm-tools --ssh 'ssh user@windows' --ssh-daemon 'C:\mcpm-tools.exe' --raw mods list 'C:\mods'
 ```
 
 [命令参考](README.md) · [列表命令](../mods/list.md) · [English](../../docs/legacy/remote.md)

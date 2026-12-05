@@ -6,12 +6,12 @@ use std::{
 };
 
 use anyhow::Result;
-use mcpm_backend::operations::mods::backup::{
+use kacco::operations::mods::backup::{
     BackupOperation as Operation, Comparison, DirectoryChecksum, FileDisposition, FileSource,
     Manifest, Outcome, VerifiedBackup,
 };
-use mcpm_lib::local::mcmod::backup::{ChecksumMismatch, Event, Stage, VerificationError};
-use mcpm_rich::rich;
+use kacco_lib::local::mcmod::backup::{ChecksumMismatch, Event, Stage, VerificationError};
+use kacco_rich::rich;
 
 use super::{
     console::ConsoleWriter,

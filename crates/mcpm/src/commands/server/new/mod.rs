@@ -6,11 +6,11 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use mcpm_backend::operations::server::new::{
+use kacco::operations::server::new::{
     New, NewEvent, NewInput, NewTarget, Prepared, RconOptions,
 };
-use mcpm_lib::download::eula::EulaPreview;
-use mcpm_rich::rich;
+use kacco_lib::download::eula::EulaPreview;
+use kacco_rich::rich;
 
 use super::loader_spec::NewLoaderSpec;
 use crate::{
@@ -300,7 +300,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
 
 /// Resolve and freeze exact Minecraft (and optional loader) artifacts before EULA consent.
 async fn prepare(
-    executor: &mcpm_exec::service::Executor,
+    executor: &kacco_exec::service::Executor,
     input: NewInput,
 ) -> Result<(Prepared, Option<EulaPreview>)> {
     let mut progress = LoaderProgress::new(

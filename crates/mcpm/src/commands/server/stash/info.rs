@@ -4,8 +4,8 @@ use std::io::Write;
 
 use anyhow::{Result, ensure};
 use clap::builder::StyledStr;
-use mcpm_backend::operations::server::stash::{Info, InfoInput};
-use mcpm_rich::rich;
+use kacco::operations::server::stash::{Info, InfoInput};
+use kacco_rich::rich;
 
 use super::{Context, columns, input, query};
 use crate::{display::stash, help::Help};

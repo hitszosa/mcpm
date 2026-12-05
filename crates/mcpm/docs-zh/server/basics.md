@@ -26,7 +26,7 @@ mcpm info [OPTIONS] [PATH]
 
 - **服务端**：名称、路径、Minecraft 版本、Loader 及版本。
 - **配置**：`launch.toml` 和 `conf.toml` 是否存在。
-- **远端连接**：Remote 工作区额外显示远端路径、脱敏后的 SSH 命令和 mcpmd 路径。
+- **远端连接**：Remote 工作区额外显示远端路径、脱敏后的 SSH 命令和 kaccod 路径。
 
 #### RCON 状态
 
@@ -44,7 +44,7 @@ Raw 使用无表头 TSV，字段依次为：
 名称 路径 Minecraft版本 Loader Loader版本 启动命令
 ```
 
-Remote 工作区在这些字段前添加远端路径、脱敏后的 SSH 命令和 mcpmd 路径。未请求生成启动命令或缺少启动配置时，命令字段为 `unavailable`。
+Remote 工作区在这些字段前添加远端路径、脱敏后的 SSH 命令和 kaccod 路径。未请求生成启动命令或缺少启动配置时，命令字段为 `unavailable`。
 
 #### 登记异常
 
@@ -170,7 +170,7 @@ mcpm init -FIg ./server
 | `--foverride-conf` | 重新生成 `conf.toml`，覆盖设置和注释。与 `--force` 一起使用。 |
 | `-g`, `--git` / `-G`, `--no-git` | 要求服务端目录自身具有 Git 仓库，或完全跳过 Git；两项互斥。 |
 | `--full-command` | 显示按最终配置生成的完整启动命令。 |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | 显式指定服务端主机；此时 `[PATH]` 是远端路径。mcpmd 路径可省略，指定时要求 `--ssh`。 |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | 显式指定服务端主机；此时 `[PATH]` 是远端路径。kaccod 路径可省略，指定时要求 `--ssh`。 |
 
 #### 启动命令扫描
 
@@ -191,7 +191,7 @@ mcpm init -FIg ./server
 - **匹配多个 Loader**：每个 Loader 分别生成一个候选，由用户选择采用哪一种服务端身份。
 - **未匹配 Loader**：仅当命令以 `java -jar` 启动、且 JAR 的主类是受支持的原版服务端入口时，才尝试识别原版版本。
 
-Forge 和 NeoForge 根据启动声明和引用的 Maven 路径识别，不打开依赖 JAR。旧版 Forge 使用启动 JAR 的常量；FML 家族或版本冲突会拒绝该命令，不会生成相互矛盾的候选。详见 [Forge 与 NeoForge 识别](../../../mcpm-lib/docs-zh/server/forge.md)。
+Forge 和 NeoForge 根据启动声明和引用的 Maven 路径识别，不打开依赖 JAR。旧版 Forge 使用启动 JAR 的常量；FML 家族或版本冲突会拒绝该命令，不会生成相互矛盾的候选。详见 [Forge 与 NeoForge 识别](../../../kacco-lib/docs-zh/server/forge.md)。
 
 Paper、Purpur、Folia 与 Leaves 通过 Paperclip/Leavesclip 启动 JAR 内的静态元数据（`META-INF/MANIFEST.MF`、`META-INF/versions.list`、`META-INF/build-info`、`patch.properties` 等）直接识别，不执行 Java。确认为 Paperclip/Leavesclip 核心但内部元数据损坏或冲突时，直接拒绝该启动命令，不会回退误判为原版。
 
@@ -269,7 +269,7 @@ mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --load
 | `--foverride-conf` | 重新生成 `conf.toml`，覆盖设置和注释。与 `--force` 一起使用。 |
 | `-g`, `--git` / `-G`, `--no-git` | 要求服务端目录自身具有 Git 仓库，或完全跳过 Git；两项互斥。 |
 | `--full-command` | 若有可用启动配置，则显示完整启动命令。 |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | 显式指定服务端主机；此时 `[PATH]` 是远端路径。mcpmd 路径可省略，指定时要求 `--ssh`。 |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | 显式指定服务端主机；此时 `[PATH]` 是远端路径。kaccod 路径可省略，指定时要求 `--ssh`。 |
 
 身份选项缺项时报错。
 
@@ -305,7 +305,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 | --- | --- |
 | `[PATH]` | 已存在的本地工作区目录，默认 `.`。 |
 | `-r`, `--remote <REMOTE_PATH>` | 必填：SSH 主机上已登记为 Local Server 的服务端目录。 |
-| `--ssh <COMMAND>` / `--ssh-mcpmd <PATH>` | 必须显式指定 `--ssh`；可选指定远端 mcpmd 路径。 |
+| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | 必须显式指定 `--ssh`；可选指定远端 kaccod 路径。 |
 | `-f`, `--force` | 替换已有 Remote 工作区保存的连接和服务端路径；不能将 Local 工作区转成 Remote。 |
 | `-g`, `--git` / `-G`, `--no-git` | 要求远端服务端目录自身具有 Git 仓库，或完全跳过 Git；两项互斥。 |
 | `--full-command` | 若远端服务端有可用启动配置，则显示完整启动命令。 |
@@ -313,7 +313,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 登记顺序：
 
 1. 在 SSH 主机上校验目标是已登记的 Local Server，并准备 Git。
-2. 在本机写入连接登记：SSH 命令、可选 mcpmd 路径和远端目录。
+2. 在本机写入连接登记：SSH 命令、可选 kaccod 路径和远端目录。
 
 要沿用已保存的连接初始化服务端，请不带 `--remote`，使用脚本识别或手动初始化模式。
 

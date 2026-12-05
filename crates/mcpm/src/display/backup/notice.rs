@@ -4,7 +4,7 @@ use std::{io, path::Path};
 
 use anyhow::Result;
 
-use mcpm_rich::rich;
+use kacco_rich::rich;
 
 use crate::display::{console::ConsoleWriter, rich::block, style::OutputStyle};
 

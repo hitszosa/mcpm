@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use anyhow::{Result, ensure};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::mods::digest::DigestTarget;
-use mcpm_rich::rich;
+use kacco::operations::mods::digest::DigestTarget;
+use kacco_rich::rich;
 
 use crate::{
     commands::{execution::Runtime, stdin, supports::mods::digest},

@@ -86,7 +86,7 @@ jobs:
 
       - name: Test Windows environment names
         if: runner.os == 'Windows'
-        run: cargo test --manifest-path crates/mcpm-lib/Cargo.toml --locked --lib env_name
+        run: cargo test --manifest-path crates/kacco-lib/Cargo.toml --locked --lib env_name
 
       - name: Build macOS or Windows binary
         if: runner.os != 'Linux'

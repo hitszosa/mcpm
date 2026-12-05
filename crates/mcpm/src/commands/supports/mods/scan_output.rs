@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use anyhow::Result;
 
 use crate::progress::Progress;
-use mcpm_backend::operations::mods::loading::scan::Event;
+use kacco::operations::mods::loading::scan::Event;
 
 #[derive(Default)]
 pub(in crate::commands) struct ScanOutput {

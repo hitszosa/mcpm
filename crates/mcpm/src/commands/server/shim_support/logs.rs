@@ -4,11 +4,11 @@
 use std::collections::VecDeque;
 
 use anyhow::Result;
-use mcpm_backend::operations::server::shim::{
+use kacco::operations::server::shim::{
     CursorRange, Gap, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, ShimRef, Source,
     SubscribeLogs,
 };
-use mcpm_exec::{operation::StreamingOutput, service::Executor};
+use kacco_exec::{operation::StreamingOutput, service::Executor};
 
 /// Optional filter limiting which Java output streams are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

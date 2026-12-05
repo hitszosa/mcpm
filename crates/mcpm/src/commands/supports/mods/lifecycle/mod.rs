@@ -2,7 +2,7 @@
 //! (`enable`, `disable`, `remove`).
 
 use clap::builder::StyledStr;
-use mcpm_rich::{Rich, rich};
+use kacco_rich::{Rich, rich};
 
 use crate::help::Help;
 

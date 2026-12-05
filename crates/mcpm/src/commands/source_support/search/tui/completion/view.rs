@@ -1,6 +1,6 @@
 //! Render the completion popup with ratatui list selection and shared browser styling.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use ratatui::{
     Frame,
     layout::Rect,

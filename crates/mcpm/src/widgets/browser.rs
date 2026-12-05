@@ -1,6 +1,6 @@
 //! Shared list/detail layout, table sizing, focus styling and terminal ownership.
 
-use mcpm_rich::Role;
+use kacco_rich::Role;
 use std::io;
 
 use crossterm::{

@@ -75,7 +75,7 @@ mcpm launch [OPTIONS]
 | `--no-ui` | 使用 Console/Raw 输出，不显示 TUI 输入区。 |
 | `--input-height <LINES>` | TUI 输入区初始高度，最小 3 行，默认 4。 |
 
-通用选项 `--ssh`、`--ssh-mcpmd`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md)。
+通用选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md)。
 
 ### 示例
 

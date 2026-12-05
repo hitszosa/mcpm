@@ -21,7 +21,7 @@ mcpm exec [OPTIONS] -i
 | `-f`, `--force` | Send even when the server has not reached `Done`. |
 | `--command-id <ID>` | Explicit idempotency key for single-command execution (1–128 bytes). Defaults to a fresh UUID. |
 
-Common options `--ssh`, `--ssh-mcpmd`, `--raw`, `--log-level`, and `--remote-logs` are documented in the [README](../README.md).
+Common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` are documented in the [README](../README.md).
 
 ## Examples
 

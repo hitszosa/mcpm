@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use mcpm_lib::local::{
+use kacco_lib::local::{
     mcmod::{self, IdentificationErrorAction, ModEntry, ModMeta},
     modloader::ModLoaderKind,
 };
@@ -15,7 +15,7 @@ fn complex_mod_tree_and_output_match_reviewed_expectations() {
     let file = mcmod::open(
         ModEntry::new(fixtures.join("complex-mod.jar")).unwrap(),
         ModLoaderKind::ALL,
-        &mcpm_lib::local::runtime::RuntimeEnvironment::new().with_mods_cache(None),
+        &kacco_lib::local::runtime::RuntimeEnvironment::new().with_mods_cache(None),
         |_, _, _, _| IdentificationErrorAction::Abort,
     )
     .expect("failed to identify composite archive")

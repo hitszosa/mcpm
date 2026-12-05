@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use mcpm_exec::service::{DEFAULT_LINK_IDLE_TIMEOUT, LinkConfig};
+use kacco_exec::service::{DEFAULT_LINK_IDLE_TIMEOUT, LinkConfig};
 use serde::Deserialize;
 
 use super::{frontend_dir, theme_dir};

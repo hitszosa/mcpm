@@ -266,7 +266,7 @@ api_key = ""
 
 ### 远端执行（SSH）
 
-全部四个 `mods source` 子命令均支持全局 `--ssh <COMMAND>` 与 `--ssh-mcpmd <PATH>` 选项：
+全部四个 `mods source` 子命令均支持全局 `--ssh <COMMAND>` 与 `--ssh-daemon <PATH>` 选项：
 
 ```sh
 mcpm-tools --ssh 'ssh user@host' mods source search sodium -N

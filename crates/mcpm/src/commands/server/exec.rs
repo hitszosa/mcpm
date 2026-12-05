@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, builder::StyledStr};
-use mcpm_backend::operations::server::shim::{CommandVisibility, ServerStatus, State};
-use mcpm_rich::rich;
+use kacco::operations::server::shim::{CommandVisibility, ServerStatus, State};
+use kacco_rich::rich;
 
 use super::shim_support;
 use crate::{

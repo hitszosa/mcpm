@@ -2,9 +2,9 @@
 
 use anyhow::{Context, Result};
 use console::Term;
-use mcpm_backend::operations::server::init::InitRconRequest;
-use mcpm_lib::local::mc::server::properties::{DEFAULT_RCON_PORT, parse_rcon_port};
-use mcpm_rich::rich;
+use kacco::operations::server::init::InitRconRequest;
+use kacco_lib::local::mc::server::properties::{DEFAULT_RCON_PORT, parse_rcon_port};
+use kacco_rich::rich;
 
 use crate::{
     commands::terminal_input,
