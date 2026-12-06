@@ -56,9 +56,12 @@ Server 命令族覆盖 Minecraft 服务端的创建、登记、加载器安装�
 
 | 命令 | 用途 | 文档 |
 | --- | --- | --- |
+| `node` | 创建、登记、查看和运维 Velocity 代理节点（`mcpm node <命令>`）。 | [Node 命令族](../node/README.md) |
 | `crash-report` | 解析 Minecraft 崩溃报告文件（`crash-report info <FILE>`）。 | `mcpm crash-report --help` |
 | `debug` | 导出递归帮助、预览终端调色板、校验安装包与调试锁。 | [递归命令帮助](../debug/all-help.md) |
 | `help` | 显示指定子命令的帮助信息。 | `mcpm --help` |
+
+> **Velocity 节点自动路由**：顶层 9 个命令（`info`、`launch`、`attach`、`status`、`logs`、`exec`、`stop`、`kill`、`wait`）在目标 Host 上自动识别 Velocity 节点工作区并路由到节点流程，同时拒绝 Minecraft 专属选项。`new`、`init`、`add-loader`、`mods` 与 `stash` 绝不自动路由；创建或登记 Velocity 节点请使用 [`mcpm node`](../node/README.md)。
 
 ## 常见使用流
 

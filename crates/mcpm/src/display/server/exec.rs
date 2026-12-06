@@ -3,8 +3,9 @@
 use std::io::{self, Write};
 
 use anyhow::{Result, bail};
-use kacco::operations::server::shim::{
-    Channel, CommandOutcome, CommandResult, CommandStatus,
+use kacco::{
+    operations::shim::{Channel, CommandOutcome, CommandResult, CommandStatus},
+    workspace::HostDomain,
 };
 
 use super::text;
@@ -12,7 +13,7 @@ use crate::{display::style::OutputStyle, terminal};
 
 /// Renders one `mcpm exec` outcome to stdout/stderr and returns an error when execution failed
 /// or ended with an unknown outcome.
-pub(crate) fn write_result(result: &CommandResult) -> Result<()> {
+pub(crate) fn write_result(result: &CommandResult, domain: HostDomain) -> Result<()> {
     if result.status != CommandStatus::Accepted {
         let detail = result
             .diagnostic
@@ -88,11 +89,15 @@ pub(crate) fn write_result(result: &CommandResult) -> Result<()> {
                     Channel::Rcon => "rcon",
                     Channel::Stdin => "stdin",
                 };
+                let logs_cmd = match domain {
+                    HostDomain::Server => crate::program::roots().server.command("logs"),
+                    HostDomain::Node => crate::program::roots().node.command("logs"),
+                };
                 writeln!(
                     stderr,
                     "{}",
                     style.muted(format_args!(
-                        "Sent via {channel} (no synchronous output; inspect logs with `mcpm logs`)"
+                        "Sent via {channel} (no synchronous output; inspect logs with `{logs_cmd}`)"
                     ))
                 )?;
             }

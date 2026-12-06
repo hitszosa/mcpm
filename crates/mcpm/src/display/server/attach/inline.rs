@@ -5,6 +5,7 @@ use crossterm::{
     queue,
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
+use kacco::workspace::HostDomain;
 use kacco_rich::Role;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -36,6 +37,7 @@ pub(super) struct ConfirmationView<'a> {
 }
 
 pub(super) struct DrawFrame<'a> {
+    pub domain: HostDomain,
     pub draft: &'a str,
     pub cursor: usize,
     pub status: Line<'a>,
@@ -268,6 +270,7 @@ impl Screen {
     }
     pub fn draw(&mut self, frame_data: DrawFrame<'_>) -> io::Result<()> {
         let DrawFrame {
+            domain,
             draft,
             cursor,
             status,
@@ -342,7 +345,14 @@ impl Screen {
             .min(size.height.max(1));
         let leading_spaces = draft.len() - draft.trim_start_matches(' ').len();
         let diagnostic = suggestions.diagnostic.as_ref();
-        let leading_warning = "Leading spaces: Minecraft may not recognize this command";
+        let leading_warning = match domain {
+            HostDomain::Server => "Leading spaces: Minecraft may not recognize this command",
+            HostDomain::Node => "Leading spaces: Velocity may not recognize this command",
+        };
+        let input_heading = match domain {
+            HostDomain::Server => "Command Input",
+            HostDomain::Node => "Velocity Command Input",
+        };
         let confirming = confirmation.is_some();
         let title = if let Some(confirm) = confirmation {
             Line::styled(
@@ -360,18 +370,18 @@ impl Screen {
             };
             Line::styled(
                 format!(
-                    " Command Input · {} · Enter still sends{prefix} ",
+                    " {input_heading} · {} · Enter still sends{prefix} ",
                     diagnostic.message
                 ),
                 style(Role::Danger),
             )
         } else if leading_spaces > 0 {
             Line::styled(
-                format!(" Command Input · {leading_warning} "),
+                format!(" {input_heading} · {leading_warning} "),
                 style(Role::Warning),
             )
         } else {
-            Line::from(format!(" Command Input · {}+↑/↓ height ", modifier_name()))
+            Line::from(format!(" {input_heading} · {}+↑/↓ height ", modifier_name()))
         };
         let mut spans = Vec::new();
         if leading_spaces > 0 {
@@ -574,6 +584,7 @@ fn exit_report_widget<'a>(
 }
 
 /// Console uses the same standard Block/Paragraph widgets without opening an interactive terminal.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn console_response(
     output: &mut impl Write,
     label: &str,

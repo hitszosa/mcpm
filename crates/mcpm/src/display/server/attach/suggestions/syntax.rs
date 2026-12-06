@@ -1,7 +1,7 @@
 //! Command syntax abstraction for attach suggestions: plain hints, checked argument parsers,
 //! and server-state-aware command recommendation validity.
 
-use kacco::operations::server::shim::ServerStatus;
+use kacco::operations::shim::{NodeStage, RuntimeState, ServerStage};
 use std::{borrow::Cow, ops::Range};
 
 const BOOLEAN_VALUES: &[&str] = &["true", "false"];
@@ -16,29 +16,45 @@ pub(in super::super) enum Recommendation {
 /// Policy determining when a command suggestion is recommended for submission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum ValidityPolicy {
-    /// Always recommended regardless of Minecraft server status.
+    /// Always recommended regardless of runtime lifecycle stage.
     Always,
-    /// Only recommended when `ServerStatus == Done` (all Minecraft commands and `@stop`).
-    RequiresServerDone,
+    /// Only recommended when the managed Server or Node runtime has reached `Done`.
+    RequiresDone,
 }
 
 impl ValidityPolicy {
-    pub fn evaluate(self, status: ServerStatus) -> Recommendation {
+    pub fn evaluate(self, runtime: RuntimeState) -> Recommendation {
         match self {
             Self::Always => Recommendation::Valid,
-            Self::RequiresServerDone => match status {
-                ServerStatus::Done => Recommendation::Valid,
-                ServerStatus::StartingOrUnknown => Recommendation::Invalid {
-                    reason: Cow::Borrowed("Server is still starting"),
+            Self::RequiresDone => match runtime {
+                RuntimeState::Server { stage, .. } => match stage {
+                    ServerStage::Done => Recommendation::Valid,
+                    ServerStage::StartingOrUnknown => Recommendation::Invalid {
+                        reason: Cow::Borrowed("Server is still starting"),
+                    },
+                    ServerStage::GeneratingChunks(progress) => Recommendation::Invalid {
+                        reason: Cow::Owned(format!(
+                            "Server is generating chunks ({progress}%)"
+                        )),
+                    },
+                    ServerStage::Stopping => Recommendation::Invalid {
+                        reason: Cow::Borrowed("Server is stopping"),
+                    },
+                    ServerStage::Exited => Recommendation::Invalid {
+                        reason: Cow::Borrowed("Server has exited"),
+                    },
                 },
-                ServerStatus::GeneratingChunks(progress) => Recommendation::Invalid {
-                    reason: Cow::Owned(format!("Server is generating chunks ({progress}%)")),
-                },
-                ServerStatus::Stopping => Recommendation::Invalid {
-                    reason: Cow::Borrowed("Server is stopping"),
-                },
-                ServerStatus::Exited => Recommendation::Invalid {
-                    reason: Cow::Borrowed("Server has exited"),
+                RuntimeState::Node { stage } => match stage {
+                    NodeStage::Done => Recommendation::Valid,
+                    NodeStage::Starting => Recommendation::Invalid {
+                        reason: Cow::Borrowed("Node is still starting"),
+                    },
+                    NodeStage::Stopping => Recommendation::Invalid {
+                        reason: Cow::Borrowed("Node is stopping"),
+                    },
+                    NodeStage::Exited => Recommendation::Invalid {
+                        reason: Cow::Borrowed("Node has exited"),
+                    },
                 },
             },
         }

@@ -1,0 +1,90 @@
+//! Strict version-one schema for Velocity `node.toml` configuration.
+
+use kacco_macros::ConfigFields;
+use serde::{Deserialize, Serialize};
+
+pub use crate::local::java::command::JavaEntry;
+pub use crate::local::managed::jvm::{Collector, Java, Platform, Process};
+use crate::local::managed::restart::RestartPolicy;
+
+/// Single-file managed configuration for a local Velocity node (`node.toml`).
+/// Missing fields never activate defaults or generate implicit JVM/proxy flags.
+///
+/// # Implementations
+/// - [`Self::with_entry`]: constructs a minimal configuration for a launcher entry.
+/// - [`Self::validate`], [`Self::jvm_arguments`], [`Self::proxy_arguments`]: validation and argv
+///   generation in the node configuration module.
+#[derive(Debug, Clone, Serialize, Deserialize, ConfigFields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeConfig {
+    #[serde(default = "version")]
+    pub version: u32,
+    #[serde(default)]
+    #[config(nested)]
+    pub java: Java,
+    #[config(skip)]
+    pub entry: JavaEntry,
+    #[serde(default)]
+    #[config(skip)]
+    pub process: Process,
+    #[serde(default)]
+    #[config(nested)]
+    pub jvm: NodeJvm,
+    #[serde(default)]
+    #[config(nested)]
+    pub proxy: NodeProxy,
+    #[serde(
+        default,
+        rename = "restart_on",
+        skip_serializing_if = "RestartPolicy::is_empty"
+    )]
+    #[config(skip)]
+    pub restart_on: RestartPolicy,
+}
+
+impl NodeConfig {
+    /// Constructs a minimal v1 [`NodeConfig`] with only `entry` set and all optional settings empty.
+    pub fn with_entry(entry: JavaEntry) -> Self {
+        Self {
+            version: 1,
+            java: Java::default(),
+            entry,
+            process: Process::default(),
+            jvm: NodeJvm::default(),
+            proxy: NodeProxy::default(),
+            restart_on: RestartPolicy::default(),
+        }
+    }
+}
+
+/// Flat JVM settings tailored for Velocity / Netty proxy workloads.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeJvm {
+    pub initial_heap: Option<String>,
+    pub maximum_heap: Option<String>,
+    pub max_direct_memory: Option<String>,
+    /// Garbage collector used by the JVM.
+    #[config(command = "gc", command_short = 'G')]
+    pub collector: Option<Collector>,
+    pub always_pre_touch: Option<bool>,
+    #[serde(default)]
+    /// Additional JVM arguments appended after structured settings, in their supplied order.
+    #[config(command = "extra", command_short = 'E')]
+    pub extra_arguments: Vec<String>,
+}
+
+/// Per-launch Velocity proxy CLI overrides (never modifies `velocity.toml`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeProxy {
+    /// Port on which the Velocity proxy listens (1..=65535).
+    #[config(name = "port", command = "port", command_short = 'p')]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub extra_arguments: Vec<String>,
+}
+
+fn version() -> u32 {
+    1
+}

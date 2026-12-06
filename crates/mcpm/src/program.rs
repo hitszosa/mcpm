@@ -29,6 +29,10 @@ impl Program {
             Self::McpmTools => CommandRoot::new(self, &["server"]),
             _ => CommandRoot::new(Self::Mcpm, &[]),
         };
+        let node = match self {
+            Self::McpmServer | Self::McpmTools => CommandRoot::new(self, &["node"]),
+            _ => CommandRoot::new(Self::Mcpm, &["node"]),
+        };
         let client = match self {
             Self::McpmClient | Self::Mcpmc => CommandRoot::new(self, &[]),
             Self::McpmTools => CommandRoot::new(self, &["client"]),
@@ -36,6 +40,7 @@ impl Program {
         };
         CommandRoots {
             server,
+            node,
             client,
             tools: CommandRoot::new(Self::McpmTools, &[]),
         }
@@ -46,6 +51,7 @@ impl Program {
 #[derive(Debug)]
 pub(crate) struct CommandRoots {
     pub(crate) server: CommandRoot,
+    pub(crate) node: CommandRoot,
     pub(crate) client: CommandRoot,
     pub(crate) tools: CommandRoot,
 }
@@ -94,4 +100,8 @@ pub(crate) fn roots() -> &'static CommandRoots {
     ROOTS
         .get()
         .expect("command roots must be initialized before use")
+}
+
+pub(crate) fn try_roots() -> Option<&'static CommandRoots> {
+    ROOTS.get()
 }

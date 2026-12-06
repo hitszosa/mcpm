@@ -1,6 +1,7 @@
 //! Host-only validation and Git preparation before a local Remote stub is registered.
 
-use super::{super::info::ServerInfo, Initialized, git};
+use super::{super::info::ServerInfo, Initialized};
+use crate::operations::git;
 use anyhow::Result;
 use kacco_exec::operation::Operation;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ impl Operation for PrepareRemote {
     async fn run(input: Self::Input) -> Result<Initialized> {
         tokio::task::spawn_blocking(move || {
             git::validate_options(input.git, input.no_git)?;
-            let server = crate::workspace::inspect_local(input.path)?;
+            let server = crate::workspace::inspect_server(input.path)?;
             let info = ServerInfo::from_server(&server)?;
             let git = if input.no_git {
                 None

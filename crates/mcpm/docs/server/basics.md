@@ -8,6 +8,8 @@ Registration and inspection commands. Target selection is defined in [README](RE
 mcpm info [OPTIONS] [PATH]
 ```
 
+When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm info` automatically routes to [Velocity Node info](../node/setup.md#mcpm-node-info) (passing `-u`/`--upgrade` against a Node workspace returns an error).
+
 ### Arguments
 
 | Argument | Description |
@@ -137,7 +139,7 @@ Only `.mcpm/server.json` changes. Vanilla and Unrecognized are displayed separat
 
 ## `mcpm init`
 
-Register an existing server or create a Remote workspace that points to one.
+Register an existing Minecraft server or create a Remote workspace that points to one. `mcpm init` always targets Minecraft Servers; to register a Velocity proxy node, use [`mcpm node init`](../node/setup.md#mcpm-node-init).
 
 After successful registration, Console output shows a Tip if the server is missing `launch.toml`. It explains how to import a startup script or supply the launch entry manually. Raw output omits the Tip.
 
@@ -221,7 +223,7 @@ Git preparation and writes start after a candidate is selected. The import write
 | File | Contents |
 | --- | --- |
 | `.mcpm/server.json` | Version 5 server identity. |
-| `.mcpm/mcpm.json` | Local workspace type. |
+| `.mcpm/mcpm.json` | Workspace manifest (version 2, `"type": "server"`). |
 | `.mcpm/.gitignore` | Metadata ignore rules. |
 | `launch.toml` | Entry, fixed arguments, working directory, and explicit environment overrides. |
 | `conf.toml` | Recognized Java, memory, GC, JVM tuning (`-XX:` / `-X*`, with unstructured flags in `jvm.extraArguments`), and server options. |
@@ -313,7 +315,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 Registration order:
 
 1. On the SSH host, verify that the target is a registered Local Server and prepare Git.
-2. Write the connection registration on this machine: the SSH command, optional kaccod path, and remote directory.
+2. Write the connection registration on this machine (`.mcpm/remote.json` v1 and `.mcpm/mcpm.json` v2 `"type": "remote"`): the SSH command, optional kaccod path, and remote directory.
 
 To initialize the server through a saved connection, use script recognition or manual initialization without `--remote`.
 

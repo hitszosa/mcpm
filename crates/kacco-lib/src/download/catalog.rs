@@ -74,6 +74,17 @@ pub trait Catalog: Send + Sync {
     ) -> Result<Option<CatalogEndpoint<PurpurBuildDetail>>> {
         Ok(None)
     }
+
+    fn velocity_versions(&self) -> Result<Option<CatalogEndpoint<CoreVersionList>>> {
+        Ok(None)
+    }
+
+    fn velocity_builds(
+        &self,
+        _version: &str,
+    ) -> Result<Option<CatalogEndpoint<Vec<CoreBuildEntry>>>> {
+        Ok(None)
+    }
 }
 
 /// Pure description of one catalog query: target URL and pure byte decoder.

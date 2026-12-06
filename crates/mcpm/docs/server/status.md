@@ -2,6 +2,8 @@
 
 `mcpm status` inspects a server's current managed run state, including its lifecycle, Java process, port listeners, RCON status, and active listener count. It is read-only and suited for routine checks after detached launches, diagnostics, and scripts.
 
+> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `mcpm status` automatically routes to [Velocity Node status](../node/operations.md#mcpm-node-status) (showing proxy port and Java listeners without RCON or crash-report fields).
+
 See [README](README.md) for target selection.
 
 ## Usage
@@ -83,7 +85,7 @@ Fields are shown according to the current state:
 The planned game port is resolved in this order:
 
 1. **Launch arguments (`argument`)**: `server.port` in `conf.toml`, launch overrides such as `-p` or `-O`, or an explicit `--port` in extra arguments.
-2. **Server properties (`properties`)**: `server-port` in `<Java working directory>/server.properties`, used when no argument port is specified and argument boundaries are known.
+2. **Server properties (`properties`)**: `server-port` in `<Java working directory>/server.properties`, used when no argument port is specified and argument boundaries are known. On a first boot where `server.properties` did not exist at startup, subsequent `status` calls automatically pick up `server-port` once the server writes the file.
 
 A port of `0`, an invalid or missing value, or unrecognized options in extra arguments result in `unknown`.
 

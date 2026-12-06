@@ -14,7 +14,7 @@ impl Operation for List {
     type Output = ListOutput;
     async fn run(input: Self::Input) -> Result<Self::Output> {
         tokio::task::spawn_blocking(move || {
-            let server = crate::workspace::inspect_local(input.path)?;
+            let server = crate::workspace::inspect_server(input.path)?;
             let store = StashStore::read(&server)?;
             let head = store
                 .head()
@@ -46,7 +46,7 @@ impl Operation for Info {
     type Output = InfoOutput;
     async fn run(input: Self::Input) -> Result<Self::Output> {
         tokio::task::spawn_blocking(move || {
-            let server = crate::workspace::inspect_local(input.path)?;
+            let server = crate::workspace::inspect_server(input.path)?;
             let store = StashStore::read(&server)?;
             let head = store
                 .head()
@@ -84,7 +84,7 @@ impl Operation for Rename {
     type Output = StashSnapshot;
     async fn run(input: Self::Input) -> Result<Self::Output> {
         tokio::task::spawn_blocking(move || {
-            let server = crate::workspace::inspect_local(input.path)?;
+            let server = crate::workspace::inspect_server(input.path)?;
             let mut store = StashStore::write(&server)?;
             let stash = store.rename(&(&input.selector).into(), input.new_name)?;
             Ok((&stash).into())
@@ -101,7 +101,7 @@ impl Operation for Delete {
     type Output = Vec<DeletionResult>;
     async fn run(input: Self::Input) -> Result<Self::Output> {
         tokio::task::spawn_blocking(move || {
-            let server = crate::workspace::inspect_local(input.path)?;
+            let server = crate::workspace::inspect_server(input.path)?;
             let mut store = StashStore::write(&server)?;
             let selectors: Vec<_> = input.selectors.iter().map(Into::into).collect();
             Ok(store

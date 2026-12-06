@@ -17,7 +17,8 @@ pub(super) use application::argument_port;
 mod authlib_injector;
 pub use authlib_injector::{AuthlibInjector, FeatureOption};
 pub(crate) mod tuning;
-pub(crate) use tuning::validate_arguments;
+pub(crate) use crate::local::managed::jvm::{nonempty, validate_arguments};
+pub use crate::local::managed::process::ConfigurationRevision;
 pub use tuning::{JvmOptionSource, JvmOverrideWarning, detect_jvm_overrides};
 mod import;
 pub use import::{
@@ -115,13 +116,6 @@ pub fn read_snapshot_locked(
         },
         conf_hash,
     })
-}
-
-/// Content revision of server registration and launch structure, independent of conf.toml.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ConfigurationRevision {
-    pub metadata_hash: String,
-    pub launch_hash: String,
 }
 
 /// Reads the current registration and launch content revision under a shared server lock.
@@ -233,21 +227,7 @@ impl LaunchConfig {
             self.version
         );
         self.entry.validate()?;
-        if let Some(path) = &self.process.working_directory {
-            nonempty(path, "process.workingDirectory")?;
-            ensure!(
-                !Path::new(path).is_absolute(),
-                "workingDirectory must be relative to the server root"
-            );
-        }
-        for (name, value) in &self.process.environment {
-            nonempty(name, "environment key")?;
-            ensure!(
-                !name.contains('='),
-                "environment key contains '=': {name:?}"
-            );
-            ensure!(!value.contains('\0'), "NUL in environment value for {name}");
-        }
+        self.process.validate("server")?;
         command::validate_jvm(&self.jvm.extra_arguments)?;
         ensure!(
             self.jvm
@@ -305,14 +285,6 @@ pub(crate) fn validate_pair(launch: &LaunchConfig, conf: &ServerConfig) -> Resul
     if let Some(auth) = &conf.authlib_injector {
         auth.validate_properties(&launch.jvm.extra_arguments)?;
     }
-    Ok(())
-}
-
-pub(crate) fn nonempty(value: &str, field: &str) -> Result<()> {
-    ensure!(
-        !value.trim().is_empty() && !value.contains('\0'),
-        "{field} must be nonempty and contain no NUL"
-    );
     Ok(())
 }
 

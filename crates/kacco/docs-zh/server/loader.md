@@ -25,7 +25,7 @@ Host 侧流式 operation，为已登记的 v5 原版（Vanilla）服务端原地
 
 ## 执行流程
 
-1. **预检**：校验支持静态转发的下载源，按 SHA-256 校验 Host 可执行文件旁的 `mcloader-injector-agent.jar`，检查 `workspace::require_local` 与无活跃 `running.lock`，并快照 `.mcpm/server.json`、`launch.toml`、`conf.toml` 与原版 JAR。若存在未完成的 v1 发布日志，持 `.mcpm/server.lock` 恢复旧配置后报错退出。
+1. **预检**：校验支持静态转发的下载源，按 SHA-256 校验 Host 可执行文件旁的 `mcloader-injector-agent.jar`，检查 `workspace::require_server` 与无活跃 `running.lock`，并快照 `.mcpm/server.json`、`launch.toml`、`conf.toml` 与原版 JAR。若存在未完成的 v1 发布日志，持 `.mcpm/server.lock` 恢复旧配置后报错退出。
 2. **解析**：经 `download::loader` 解析并固定 installer 工件。阶段 1–2 不写磁盘（恢复残留发布日志除外）。
 3. **下载与安装**：补齐 `.mcpm/.gitignore` 中的 `/loader-install`，创建 `.mcpm/loader-install/<id>/`（含隔离的 `tmp/` 溢写临时目录），下载 installer JAR，复制代理 JAR 到暂存目录，并在断流取消监听下执行 installer，同时流式推送结构化下载事件与 stdout 行。
 4. **验证**：按需展开平台参数文件、合并 `launch.toml`（不修改 `conf.toml`），经 `LoaderKind` 验证加载器身份。

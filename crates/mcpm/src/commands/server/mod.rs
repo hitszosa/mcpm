@@ -6,7 +6,6 @@ use clap::{Args, Subcommand};
 mod add_loader;
 mod attach;
 mod exec;
-mod git_output;
 mod info;
 mod init;
 mod kill;
@@ -15,7 +14,6 @@ mod loader_spec;
 mod logs;
 pub(crate) mod mods;
 mod new;
-mod shim_support;
 pub(crate) mod stash;
 mod status;
 mod stop;
@@ -35,24 +33,26 @@ enum ServerCommand {
     Init(init::InitArgs),
     /// Install a mod loader onto a registered Vanilla server in place (Console, Raw).
     AddLoader(add_loader::AddLoaderArgs),
-    /// Launch the server as an independent background process; attach by default (TUI, Console, Raw).
+    /// Launch a Minecraft server or Velocity node in the background; attach by default (TUI, Console, Raw).
     Launch(launch::LaunchArgs),
-    /// Attach to an existing Java instance without starting it (TUI, Console, Raw).
+    /// Attach to an existing managed Minecraft server or Velocity node (TUI, Console, Raw).
     Attach(attach::AttachArgs),
-    /// Inspect or follow managed server logs without sending commands (Console, Raw).
+    /// Inspect or follow managed server or Velocity node logs without sending commands (Console, Raw).
     Logs(logs::LogsArgs),
-    /// Execute Minecraft server commands without entering attach (Console, Raw).
+    /// Execute console commands on a running Minecraft server or Velocity node (Console, Raw).
     Exec(exec::ExecArgs),
-    /// Gracefully stop a running server or cancel a pending auto-restart (Console, Raw).
+    /// Gracefully stop a running server or Velocity node, or cancel a pending auto-restart (Console, Raw).
     Stop(stop::StopArgs),
-    /// Force-kill a managed Java process or cancel a pending auto-restart (Console, Raw).
+    /// Force-kill a managed server or Velocity node, or cancel a pending auto-restart (Console, Raw).
     Kill(kill::KillArgs),
-    /// Wait until a managed server reaches done, rcon, or exited (Console, Raw).
+    /// Wait until a managed server or Velocity node reaches a target state (Console, Raw).
     Wait(wait::WaitArgs),
-    /// Show server metadata from .mcpm/server.json.
+    /// Show server or Velocity node metadata and configuration (Console, Raw).
     Info(info::InfoArgs),
-    /// Show current server status without changing it (Console, Raw).
+    /// Show current server or Velocity node status without changing it (Console, Raw).
     Status(status::StatusArgs),
+    /// Create, inspect, and manage Velocity proxy nodes.
+    Node(crate::commands::node::NodeArgs),
     /// Inspect, install, and manage mods for a registered server.
     Mods(mods::ModsArgs),
     /// Save, inspect and switch complete Mod snapshots (Console, Raw).
@@ -68,11 +68,12 @@ pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Setup & Inspection", &["new", "init", "info"]),
     ("Configuration", &["add-loader"]),
     (
-        "Server Operations",
+        "Server & Node Operations",
         &[
             "launch", "attach", "status", "logs", "exec", "stop", "kill", "wait",
         ],
     ),
+    ("Proxy Nodes", &["node"]),
     ("Mod Management", &["mods", "stash"]),
     ("Other", &["crash-report", "debug", "help"]),
 ];
@@ -88,6 +89,9 @@ pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap
     let command = command
         .mut_subcommand("launch", |launch| {
             launch::configure_shortcuts(launch, &globals)
+        })
+        .mut_subcommand("node", |node| {
+            crate::commands::node::configure(node, &globals)
         })
         .mut_subcommand("mods", mods::configure);
     crate::help::grouped_subcommands(command, HELP_GROUPS)
@@ -119,6 +123,7 @@ pub(crate) fn run(
         ServerCommand::AddLoader(args) => add_loader::run(args, ssh),
         ServerCommand::Info(args) => return info::run(args, ssh),
         ServerCommand::Status(args) => return status::run(args, ssh),
+        ServerCommand::Node(args) => return crate::commands::node::run(args, ssh),
         ServerCommand::Mods(args) => return mods::run(args, ssh),
         ServerCommand::Stash(args) => stash::run(args, ssh),
         ServerCommand::CrashReport(args) => crate::commands::crash_report::run(args, ssh),

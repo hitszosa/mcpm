@@ -1,0 +1,497 @@
+//! Shared managed launch execution stream and dynamic configuration shortcut registration.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
+
+use anyhow::{Context, Result};
+use clap::{Arg, ArgAction, ArgMatches, builder::StyledStr};
+use kacco::operations::shim::{self, LaunchOverrides, LaunchTarget, ShortcutOverride};
+use kacco_lib::local::managed::overrides::ConfigurationShortcut;
+use kacco_rich::rich;
+
+use super::{
+    attach,
+    shim_support::{self, WaitOutcome, WaitTarget},
+};
+use crate::{
+    commands::{CommandOutcome, execution::Runtime},
+    help,
+    ssh::SshArgs,
+};
+
+/// Arg ID prefix used by [`register_shortcuts`] and [`extract_shortcuts`].
+pub(crate) const SHORTCUT_ID_PREFIX: &str = "configuration:";
+
+/// Help heading for domain-neutral launch override options.
+pub(crate) const OVERRIDE_OPTIONS_HEADING: &str = "Override options";
+
+/// Help heading for Minecraft Server authentication and authlib-injector download options.
+pub(crate) const AUTH_OPTIONS_HEADING: &str = "Auth options [Minecraft Server Only]";
+
+/// Parameters for starting a managed Java instance through the Host shim.
+pub(crate) struct LaunchRequest {
+    pub(crate) server: PathBuf,
+    pub(crate) target: LaunchTarget,
+    pub(crate) overrides: LaunchOverrides,
+    pub(crate) detach: bool,
+    pub(crate) wait: Option<WaitTarget>,
+    pub(crate) wait_timeout: Option<Duration>,
+    pub(crate) no_ui: bool,
+    pub(crate) input_height: u16,
+}
+
+/// Runs Host-routed streaming launch, optional detached wait, and interactive attachment.
+pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    let runtime = Runtime::new()?;
+    runtime.block_on(async move {
+        let (executor, server, _) = shim_support::connect(ssh, request.server, "launch").await?;
+        let mut events = executor
+            .call::<shim::Launch>(shim::LaunchInput {
+                server,
+                target: request.target,
+                overrides: request.overrides,
+                launch_request_id: uuid::Uuid::new_v4().to_string(),
+            })
+            .await?;
+        let mut progress = crate::display::server::launch::LaunchProgress::default();
+        let mut starting = false;
+        let mut launched = None;
+        let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
+        loop {
+            tokio::select! {
+                biased;
+                signal = &mut interrupt => {
+                    signal?;
+                    if starting {
+                        interrupt.set(tokio::signal::ctrl_c());
+                        continue;
+                    }
+                    return Ok(CommandOutcome::Exited(130));
+                }
+                event = events.next() => match event {
+                    Some(Ok(shim::LaunchEvent::Progress { message, bytes })) => {
+                        progress.host_event(&message, bytes);
+                    }
+                    Some(Ok(shim::LaunchEvent::Warning(warning))) => {
+                        progress.warning(&warning);
+                    }
+                    Some(Ok(shim::LaunchEvent::Starting)) => {
+                        starting = true;
+                        progress.starting();
+                    }
+                    Some(Ok(shim::LaunchEvent::Launched(value))) => launched = Some(value),
+                    Some(Err(error)) => return Err(error),
+                    None => break,
+                }
+            }
+        }
+        drop(progress);
+        let launched = launched.context("launch ended without a shim handle")?;
+        if request.detach {
+            if let Some(wait_target) = request.wait {
+                match shim_support::wait_until(
+                    &executor,
+                    &launched.reference,
+                    Some(launched.domain),
+                    wait_target,
+                    request.wait_timeout,
+                )
+                .await?
+                {
+                    WaitOutcome::Reached(_) => {}
+                    WaitOutcome::Interrupted => {
+                        return Ok(CommandOutcome::Exited(130));
+                    }
+                }
+            }
+            println!("{}", launched.reference.run_id);
+            return Ok(CommandOutcome::Completed);
+        }
+        attach::flow(
+            executor,
+            launched.reference,
+            Some(launched.domain),
+            Some(launched.initial_cursor),
+            None,
+            request.no_ui,
+            request.input_height,
+        )
+        .await
+    })
+}
+
+/// Registers non-conflicting configuration shortcut CLI options onto a single-domain `launch` command.
+pub(crate) fn register_shortcuts(
+    mut command: clap::Command,
+    inherited: &[Arg],
+    shortcuts: Vec<ConfigurationShortcut>,
+) -> clap::Command {
+    let (long_counts, short_counts) = shortcut_name_counts(&shortcuts);
+    let (occupied_long, occupied_short) = occupied_option_names(&command, inherited);
+    for shortcut in shortcuts {
+        let long = shortcut
+            .command
+            .filter(|name| long_counts[name] == 1 && !occupied_long.contains(*name));
+        let short = shortcut
+            .command_short
+            .filter(|name| short_counts[name] == 1 && !occupied_short.contains(name));
+        if long.is_none() && short.is_none() {
+            continue;
+        }
+        command = command.arg(build_shortcut_arg(
+            format!("{SHORTCUT_ID_PREFIX}{}", shortcut.path),
+            long,
+            short,
+            StyledStr::from(shortcut.help),
+            shortcut.list,
+            OVERRIDE_OPTIONS_HEADING,
+        ));
+    }
+    command
+}
+
+const ROUTED_LONG_ID_PREFIX: &str = "configuration:long:";
+const ROUTED_SHORT_ID_PREFIX: &str = "configuration:short:";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ShortcutKey {
+    Long(&'static str),
+    Short(char),
+}
+
+impl ShortcutKey {
+    fn from_names(long: Option<&'static str>, short: Option<char>) -> Option<Self> {
+        long.map(Self::Long).or_else(|| short.map(Self::Short))
+    }
+
+    fn arg_id(self) -> String {
+        match self {
+            Self::Long(name) => format!("{ROUTED_LONG_ID_PREFIX}{name}"),
+            Self::Short(ch) => format!("{ROUTED_SHORT_ID_PREFIX}{ch}"),
+        }
+    }
+}
+
+struct RoutedShortcutEntry {
+    key: ShortcutKey,
+    long: Option<&'static str>,
+    short: Option<char>,
+    help: StyledStr,
+    list: bool,
+    heading: &'static str,
+}
+
+/// Registers auto-routed `launch` shortcuts into functional groups:
+/// `-A`/`--auth` joins `Auth options [Minecraft Server Only]`; all other shortcuts stay under
+/// `Override options` with highlighted `[Minecraft Server Only]` / `[Velocity Node Only]` tags
+/// when supported by only one domain.
+pub(crate) fn register_routed_shortcuts(
+    mut command: clap::Command,
+    inherited: &[Arg],
+    server_shortcuts: Vec<ConfigurationShortcut>,
+    node_shortcuts: Vec<ConfigurationShortcut>,
+) -> clap::Command {
+    let (server_long_counts, server_short_counts) = shortcut_name_counts(&server_shortcuts);
+    let (node_long_counts, node_short_counts) = shortcut_name_counts(&node_shortcuts);
+    let (occupied_long, occupied_short) = occupied_option_names(&command, inherited);
+
+    let mut resolved_node = HashMap::new();
+    let mut node_order = Vec::new();
+    for shortcut in node_shortcuts {
+        let long = shortcut
+            .command
+            .filter(|name| node_long_counts[name] == 1 && !occupied_long.contains(*name));
+        let short = shortcut
+            .command_short
+            .filter(|name| node_short_counts[name] == 1 && !occupied_short.contains(name));
+        let Some(key) = ShortcutKey::from_names(long, short) else {
+            continue;
+        };
+        node_order.push(key);
+        resolved_node.insert(key, (shortcut, long, short));
+    }
+
+    let mut entries = Vec::new();
+    let mut matched_node = HashSet::new();
+    for shortcut in server_shortcuts {
+        let long = shortcut
+            .command
+            .filter(|name| server_long_counts[name] == 1 && !occupied_long.contains(*name));
+        let short = shortcut
+            .command_short
+            .filter(|name| server_short_counts[name] == 1 && !occupied_short.contains(name));
+        let Some(key) = ShortcutKey::from_names(long, short) else {
+            continue;
+        };
+        let (heading, help, list, merged_short) =
+            if let Some((node_shortcut, _, node_short)) = resolved_node.get(&key) {
+                matched_node.insert(key);
+                let help = if shortcut.help == node_shortcut.help {
+                    StyledStr::from(shortcut.help)
+                } else if long == Some("port") {
+                    StyledStr::from("Port on which the Minecraft server or Velocity proxy listens.")
+                } else {
+                    StyledStr::from(format!("{} (Velocity: {})", shortcut.help, node_shortcut.help))
+                };
+                let merged_short = match (short, *node_short) {
+                    (Some(a), Some(b)) if a == b => Some(a),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    _ => None,
+                };
+                (
+                    OVERRIDE_OPTIONS_HEADING,
+                    help,
+                    shortcut.list || node_shortcut.list,
+                    merged_short,
+                )
+            } else if long == Some("auth") {
+                (
+                    AUTH_OPTIONS_HEADING,
+                    StyledStr::from(shortcut.help),
+                    shortcut.list,
+                    short,
+                )
+            } else {
+                let text = shortcut.help.trim_end_matches('.');
+                let badge = help::SERVER_ONLY_TAG;
+                (
+                    OVERRIDE_OPTIONS_HEADING,
+                    help::inline(&rich!("{text} [{badge}](warning)")),
+                    shortcut.list,
+                    short,
+                )
+            };
+        entries.push(RoutedShortcutEntry {
+            key,
+            long,
+            short: merged_short,
+            help,
+            list,
+            heading,
+        });
+    }
+
+    for key in node_order {
+        if matched_node.contains(&key) {
+            continue;
+        }
+        if let Some((shortcut, long, short)) = resolved_node.remove(&key) {
+            let text = shortcut.help.trim_end_matches('.');
+            let badge = help::NODE_ONLY_TAG;
+            entries.push(RoutedShortcutEntry {
+                key,
+                long,
+                short,
+                help: help::inline(&rich!("{text} [{badge}](warning)")),
+                list: shortcut.list,
+                heading: OVERRIDE_OPTIONS_HEADING,
+            });
+        }
+    }
+
+    let mut cross_short_counts = HashMap::new();
+    for entry in &entries {
+        if let Some(short) = entry.short {
+            *cross_short_counts.entry(short).or_insert(0usize) += 1;
+        }
+    }
+
+    for entry in entries {
+        let short = entry
+            .short
+            .filter(|ch| cross_short_counts.get(ch).copied() == Some(1));
+        if entry.long.is_none() && short.is_none() {
+            continue;
+        }
+        let mut arg = build_shortcut_arg(
+            entry.key.arg_id(),
+            entry.long,
+            short,
+            entry.help,
+            entry.list,
+            entry.heading,
+        );
+        if entry.heading == AUTH_OPTIONS_HEADING {
+            arg = arg.display_order(0);
+        }
+        command = command.arg(arg);
+    }
+
+    command
+}
+
+/// Extracts matched dynamic shortcut CLI arguments registered by [`register_routed_shortcuts`].
+pub(crate) fn extract_routed_shortcuts(matches: &ArgMatches) -> Vec<ShortcutOverride> {
+    matches
+        .ids()
+        .filter_map(|id| {
+            let key = id
+                .as_str()
+                .strip_prefix(ROUTED_LONG_ID_PREFIX)
+                .or_else(|| id.as_str().strip_prefix(ROUTED_SHORT_ID_PREFIX))?;
+            let value = matches.get_one::<String>(id.as_str())?;
+            Some(ShortcutOverride {
+                key: key.to_owned(),
+                value: value.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Extracts matched dynamic shortcut CLI arguments as domain-neutral [`ShortcutOverride`] entries.
+pub(crate) fn extract_shortcuts(
+    matches: &ArgMatches,
+    shortcuts: &[ConfigurationShortcut],
+) -> Vec<ShortcutOverride> {
+    let (long_counts, short_counts) = shortcut_name_counts(shortcuts);
+    matches
+        .ids()
+        .filter_map(|id| {
+            let path = id.as_str().strip_prefix(SHORTCUT_ID_PREFIX)?;
+            let value = matches.get_one::<String>(id.as_str())?;
+            let key = shortcuts
+                .iter()
+                .find(|shortcut| shortcut.path == path)
+                .and_then(|shortcut| {
+                    shortcut
+                        .command
+                        .filter(|name| long_counts.get(name).copied() == Some(1))
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            shortcut
+                                .command_short
+                                .filter(|name| short_counts.get(name).copied() == Some(1))
+                                .map(|ch| ch.to_string())
+                        })
+                })
+                .unwrap_or_else(|| path.to_owned());
+            Some(ShortcutOverride {
+                key,
+                value: value.clone(),
+            })
+        })
+        .collect()
+}
+
+fn shortcut_name_counts(
+    shortcuts: &[ConfigurationShortcut],
+) -> (HashMap<&'static str, usize>, HashMap<char, usize>) {
+    let mut long_counts = HashMap::new();
+    let mut short_counts = HashMap::new();
+    for shortcut in shortcuts {
+        if let Some(long) = shortcut.command {
+            *long_counts.entry(long).or_insert(0usize) += 1;
+        }
+        if let Some(short) = shortcut.command_short {
+            *short_counts.entry(short).or_insert(0usize) += 1;
+        }
+    }
+    (long_counts, short_counts)
+}
+
+fn occupied_option_names(
+    command: &clap::Command,
+    inherited: &[Arg],
+) -> (HashSet<String>, HashSet<char>) {
+    let mut occupied_long = HashSet::from(["help".to_owned()]);
+    let mut occupied_short = HashSet::from(['h']);
+    for arg in command.get_arguments().chain(inherited.iter()) {
+        if let Some(long) = arg.get_long() {
+            occupied_long.insert(long.to_owned());
+        }
+        for alias in arg.get_all_aliases().unwrap_or_default() {
+            occupied_long.insert(alias.to_owned());
+        }
+        if let Some(short) = arg.get_short() {
+            occupied_short.insert(short);
+        }
+        occupied_short.extend(arg.get_all_short_aliases().unwrap_or_default());
+    }
+    (occupied_long, occupied_short)
+}
+
+fn build_shortcut_arg(
+    id: String,
+    long: Option<&'static str>,
+    short: Option<char>,
+    help: StyledStr,
+    list: bool,
+    heading: &'static str,
+) -> Arg {
+    let mut arg = Arg::new(id)
+        .action(ArgAction::Set)
+        .num_args(1)
+        .help(help)
+        .help_heading(heading)
+        .value_name(if list { "ARGUMENT" } else { "VALUE" })
+        .allow_hyphen_values(list);
+    if let Some(long) = long {
+        arg = arg.long(long);
+    }
+    if let Some(short) = short {
+        arg = arg.short(short);
+    }
+    arg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflicting_shortcut_names_are_suppressed_independently() {
+        let field = |path: &str, command, command_short| ConfigurationShortcut {
+            path: path.into(),
+            command,
+            command_short,
+            help: "",
+            list: false,
+        };
+        let shortcuts = vec![
+            field("server.port", Some("shared"), Some('p')),
+            field("jvm.gc.parallelThreads", Some("shared"), Some('q')),
+            field("java.executable", Some("java"), Some('x')),
+            field("server.world", Some("world"), Some('x')),
+        ];
+        let argv = register_shortcuts(
+            clap::Command::new("launch"),
+            &[Arg::new("ancestor").long("parent").alias("world")],
+            shortcuts.clone(),
+        );
+        let matched = argv
+            .clone()
+            .try_get_matches_from(["launch", "-p25565", "-q2", "--java", "java"])
+            .unwrap();
+        for (id, value) in [
+            ("configuration:server.port", "25565"),
+            ("configuration:jvm.gc.parallelThreads", "2"),
+            ("configuration:java.executable", "java"),
+        ] {
+            assert_eq!(matched.get_one::<String>(id).unwrap(), value);
+        }
+        let extracted = extract_shortcuts(&matched, &shortcuts);
+        assert!(extracted.contains(&ShortcutOverride {
+            key: "p".into(),
+            value: "25565".into(),
+        }));
+        assert!(extracted.contains(&ShortcutOverride {
+            key: "q".into(),
+            value: "2".into(),
+        }));
+        assert!(extracted.contains(&ShortcutOverride {
+            key: "java".into(),
+            value: "java".into(),
+        }));
+        for option in ["--shared", "-x", "--world"] {
+            let error = argv
+                .clone()
+                .try_get_matches_from(["launch", option, "1"])
+                .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
+    }
+}

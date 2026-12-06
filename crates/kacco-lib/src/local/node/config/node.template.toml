@@ -1,0 +1,46 @@
+# Optional. Node configuration format version; omitted means 1.
+version = 1
+
+[java]                                # Optional table.
+executable = "java"                   # Omit to use Host default / PATH; relative paths resolve from node root.
+                                      # Velocity 4.x requires Java 21+.
+
+[entry]                               # Required table.
+type = "jar"                          # "jar", "class", or "module".
+path = "velocity.jar"                 # Resolved from workingDirectory (default ".").
+
+[process]                             # Optional process environment & working directory.
+workingDirectory = "."                # Must be relative to the node workspace root.
+environment = { TZ = "Asia/Shanghai" }
+
+[jvm]                                 # Optional flat JVM settings tailored for Netty proxy workloads.
+initialHeap = "512M"                  # Emits -Xms
+maximumHeap = "1G"                    # Emits -Xmx
+maxDirectMemory = "512M"              # Emits -XX:MaxDirectMemorySize (Netty off-heap packet buffer limit)
+collector = "g1"                      # Optional: serial, parallel, g1, zgc, shenandoah, or epsilon
+alwaysPreTouch = true                 # Emits +/-AlwaysPreTouch
+extraArguments = [                    # Appended in order after structured JVM flags.
+    # PaperMC recommended Velocity G1GC flags (uncomment with collector = "g1"):
+    # "-XX:G1HeapRegionSize=4M",
+    # "-XX:+UnlockExperimentalVMOptions",
+    # "-XX:+ParallelRefProcEnabled",
+    # "-XX:MaxInlineLevel=15",
+]
+
+[proxy]                               # Optional per-launch CLI overrides (never modifies velocity.toml).
+port = 25577                          # Integer 1..=65535; emits --port <PORT> to override `bind` port for this run.
+extraArguments = []                   # Additional Velocity CLI arguments appended after generated options.
+
+# Conditional auto-restart rules ([[restart_on]]).
+# Omit all [[restart_on]] blocks to disable auto-restart.
+# Valid Velocity exit_type matchers: "crash" (default), "exit", "killed_by_user", "killed_by_kacco", "any".
+
+[[restart_on]]
+name = "crash-backoff"
+type = "backoff"
+exit_type = "crash"
+initial_delay = "3s"
+max_delay = "2m"
+multiplier = 2.0
+reset_after = "5m"
+max_consecutive = 5

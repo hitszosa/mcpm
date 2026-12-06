@@ -1,11 +1,18 @@
 //! Inline/Console/Raw attach output; Minecraft prefix coloring is exclusively frontend presentation.
 
-use crate::{logging, terminal, theme::widgets::style};
+use crate::{
+    logging, terminal,
+    theme::widgets::{loader as loader_style, style},
+};
 use anyhow::Result;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
-use kacco::operations::server::shim::{
-    Channel, CommandOutcome, CommandResult, CrashReportType, DetectedCrashReport, ExitReason,
-    LaunchExit, RconStatus, ServerStatus, Source, State,
+use kacco::{
+    operations::shim::{
+        Channel, CommandOutcome, CommandResult, CrashReportType, DetectedCrashReport, ExitReason,
+        LaunchExit, NodeStage, RconStatus, RuntimeChannel, RuntimeState, ServerStage, Source,
+        State,
+    },
+    workspace::HostDomain,
 };
 use kacco_exec::messaging::SessionTrafficStats;
 use kacco_rich::Role;
@@ -177,7 +184,7 @@ impl SendConfirmGuard {
         self.pending = None;
     }
 
-    fn refresh(&mut self, now: Instant, status: ServerStatus) {
+    fn refresh(&mut self, now: Instant, runtime: RuntimeState) {
         let Some(pending) = &mut self.pending else {
             return;
         };
@@ -185,7 +192,7 @@ impl SendConfirmGuard {
             self.pending = None;
             return;
         }
-        match suggestions::Suggestions::server_command_recommendation(status) {
+        match suggestions::Suggestions::command_recommendation(runtime) {
             suggestions::Recommendation::Valid => self.pending = None,
             suggestions::Recommendation::Invalid { reason } => pending.reason = reason,
         }
@@ -214,7 +221,7 @@ pub(crate) struct Display {
     pub draft: String,
     pub cursor: usize,
     pub state: State,
-    pub channel: Channel,
+    pub channel: RuntimeChannel,
     restart_countdown: Option<RestartCountdown>,
     suggestions: suggestions::Suggestions,
     confirm: SendConfirmGuard,
@@ -229,7 +236,7 @@ impl Display {
         no_ui: bool,
         height: u16,
         state: State,
-        channel: Channel,
+        channel: RuntimeChannel,
         traffic: Option<SessionTrafficStats>,
     ) -> Result<Self> {
         let tui =
@@ -256,13 +263,16 @@ impl Display {
             restart_countdown: None,
             state,
             channel,
-            suggestions: suggestions::Suggestions::default(),
+            suggestions: suggestions::Suggestions::new(channel.domain()),
             confirm: SendConfirmGuard::default(),
             speed_full: false,
             debug: debug::DebugVariables::default(),
             diagnostics,
             _console: guard,
         })
+    }
+    fn effective_runtime(&self) -> RuntimeState {
+        effective_runtime(&self.state, self.channel.domain())
     }
     pub fn set_state(&mut self, state: State) {
         if !matches!(state, State::Restarting { .. }) {
@@ -305,7 +315,7 @@ impl Display {
                     _ => suggestions::Syntax::plain(""),
                 };
                 let validity = match name {
-                    "@stop" => suggestions::ValidityPolicy::RequiresServerDone,
+                    "@stop" => suggestions::ValidityPolicy::RequiresDone,
                     _ => suggestions::ValidityPolicy::Always,
                 };
                 (name, description, syntax, validity)
@@ -316,10 +326,10 @@ impl Display {
         text: &str,
         builtin_name: Option<&str>,
     ) -> SendDecision {
-        let status = self.state.server_status();
+        let runtime = self.effective_runtime();
         let recommendation = match builtin_name {
-            Some(name) => self.suggestions.builtin_recommendation(name, status),
-            None => suggestions::Suggestions::server_command_recommendation(status),
+            Some(name) => self.suggestions.builtin_recommendation(name, runtime),
+            None => suggestions::Suggestions::command_recommendation(runtime),
         };
         self.confirm.evaluate(text, recommendation, Instant::now())
     }
@@ -328,10 +338,10 @@ impl Display {
     }
     pub fn expire_confirmation(&mut self) {
         self.confirm
-            .refresh(Instant::now(), self.state.server_status());
+            .refresh(Instant::now(), self.effective_runtime());
     }
     pub fn help_result(&mut self, pages: Option<&[String]>) {
-        if self.is_tui() {
+        if self.is_tui() && self.channel.domain() == HostDomain::Server {
             self.suggestions.help_result(pages);
         }
     }
@@ -703,8 +713,8 @@ impl Display {
     }
     pub fn draw(&mut self, traffic: Option<SessionTrafficStats>) -> Result<()> {
         let now = Instant::now();
-        let server_status = self.state.server_status();
-        self.confirm.refresh(now, server_status);
+        let runtime = self.effective_runtime();
+        self.confirm.refresh(now, runtime);
         let Some(screen) = &mut self.screen else {
             if let Some(countdown) = &self.restart_countdown {
                 countdown.update_console_bar();
@@ -726,13 +736,14 @@ impl Display {
             .find(|stream| !stream.partial().is_empty())
             .map_or("", text::Stream::partial);
         screen.draw(inline::DrawFrame {
+            domain: self.channel.domain(),
             draft: &self.draft,
             cursor: self.cursor,
             status,
             partial,
             restart: restart_view,
             confirmation: self.confirm.view(now),
-            suggestions: self.suggestions.view(&self.draft, server_status),
+            suggestions: self.suggestions.view(&self.draft, runtime),
             speed: speed::lines(traffic, self.speed_full),
         })?;
         Ok(())
@@ -764,7 +775,6 @@ impl Drop for Display {
     }
 }
 /// Formats a restarting banner block for inline TUI and Console output.
-
 fn restart_info_lines(rule: &str, delay_ms: u64, waiting: bool) -> Vec<Line<'static>> {
     let field = |label: &str, value: String| {
         Line::from(vec![
@@ -936,66 +946,139 @@ fn exit_report(exit: &ExitReason) -> (&'static str, Role, Vec<Line<'static>>) {
     }
 }
 
-fn server_status_badge(server_status: ServerStatus) -> (String, Role) {
-    match server_status {
-        ServerStatus::StartingOrUnknown => ("Starting".to_owned(), Role::Primary),
-        ServerStatus::GeneratingChunks(progress) => {
-            (format!("Generating {progress}%"), Role::Primary)
-        }
-        ServerStatus::Done => ("Done".to_owned(), Role::Success),
-        ServerStatus::Stopping => ("Stopping".to_owned(), Role::Warning),
-        ServerStatus::Exited => ("Exited".to_owned(), Role::Muted),
+fn effective_runtime(state: &State, domain: HostDomain) -> RuntimeState {
+    if let Some(runtime) = state.runtime() {
+        return runtime;
+    }
+    match domain {
+        HostDomain::Server => RuntimeState::Server {
+            stage: match state {
+                State::Killing => ServerStage::Stopping,
+                State::Restarting { .. } | State::Exited { .. } => ServerStage::Exited,
+                State::Running { .. } | State::Stopping { .. } => unreachable!(),
+            },
+            rcon: RconStatus::Unknown,
+        },
+        HostDomain::Node => RuntimeState::Node {
+            stage: match state {
+                State::Killing => NodeStage::Stopping,
+                State::Restarting { .. } | State::Exited { .. } => NodeStage::Exited,
+                State::Running { .. } | State::Stopping { .. } => unreachable!(),
+            },
+        },
     }
 }
 
-fn status_line(state: &State, channel: Channel) -> Line<'static> {
-    let (server_label, server_role) = server_status_badge(state.server_status());
-    match state {
-        State::Restarting { attempt, .. } => Line::from(vec![
-            Span::styled("Java Restarting · Server ", style(Role::Muted)),
-            Span::styled(server_label, style(server_role)),
-            Span::styled(
-                format!(
-                    " · attempt #{attempt} · @stop / @kill / Ctrl+C: cancel · @detach / Ctrl+D: detach"
+fn runtime_stage_badge(runtime: RuntimeState) -> (String, Role) {
+    match runtime {
+        RuntimeState::Server { stage, .. } => match stage {
+            ServerStage::StartingOrUnknown => ("Starting".to_owned(), Role::Primary),
+            ServerStage::GeneratingChunks(progress) => {
+                (format!("Generating {progress}%"), Role::Primary)
+            }
+            ServerStage::Done => ("Done".to_owned(), Role::Success),
+            ServerStage::Stopping => ("Stopping".to_owned(), Role::Warning),
+            ServerStage::Exited => ("Exited".to_owned(), Role::Muted),
+        },
+        RuntimeState::Node { stage } => match stage {
+            NodeStage::Starting => ("Starting".to_owned(), Role::Primary),
+            NodeStage::Done => ("Done".to_owned(), Role::Success),
+            NodeStage::Stopping => ("Stopping".to_owned(), Role::Warning),
+            NodeStage::Exited => ("Exited".to_owned(), Role::Muted),
+        },
+    }
+}
+
+fn status_line(state: &State, channel: RuntimeChannel) -> Line<'static> {
+    let runtime = effective_runtime(state, channel.domain());
+    let (stage_label, stage_role) = runtime_stage_badge(runtime);
+    match channel {
+        RuntimeChannel::Node => match state {
+            State::Restarting { attempt, .. } => Line::from(vec![
+                Span::styled("Java Restarting · ", style(Role::Muted)),
+                Span::styled("Velocity", loader_style("velocity")),
+                Span::styled(" ", style(Role::Muted)),
+                Span::styled(stage_label, style(stage_role)),
+                Span::styled(
+                    format!(
+                        " · attempt #{attempt} · @stop / @kill / Ctrl+C: cancel · @detach / Ctrl+D: detach"
+                    ),
+                    style(Role::Muted),
                 ),
-                style(Role::Muted),
-            ),
-        ]),
-        State::Running { rcon_status, .. } | State::Stopping { rcon_status, .. } => {
-            let (rcon_label, rcon_role) = match rcon_status {
-                RconStatus::Unavailable => ("Unavailable", Role::Muted),
-                RconStatus::Unknown => ("Unknown", Role::Primary),
-                RconStatus::Connected => ("Connected", Role::Success),
-            };
-            Line::from(vec![
+            ]),
+            State::Running { .. }
+            | State::Stopping { .. }
+            | State::Killing
+            | State::Exited { .. } => Line::from(vec![
+                Span::styled(format!("Java {} · ", state.label()), style(Role::Muted)),
+                Span::styled("Velocity", loader_style("velocity")),
+                Span::styled(" ", style(Role::Muted)),
+                Span::styled(stage_label, style(stage_role)),
+                Span::styled(
+                    " · stdin · @detach / Ctrl+D: detach · Ctrl+C: shutdown / kill",
+                    style(Role::Muted),
+                ),
+            ]),
+        },
+        RuntimeChannel::Server { actual, .. } => match state {
+            State::Restarting { attempt, .. } => Line::from(vec![
+                Span::styled("Java Restarting · Server ", style(Role::Muted)),
+                Span::styled(stage_label, style(stage_role)),
+                Span::styled(
+                    format!(
+                        " · attempt #{attempt} · @stop / @kill / Ctrl+C: cancel · @detach / Ctrl+D: detach"
+                    ),
+                    style(Role::Muted),
+                ),
+            ]),
+            State::Running {
+                runtime: RuntimeState::Server { rcon, .. },
+            }
+            | State::Stopping {
+                runtime: RuntimeState::Server { rcon, .. },
+            } => {
+                let (rcon_label, rcon_role) = match rcon {
+                    RconStatus::Unavailable => ("Unavailable", Role::Muted),
+                    RconStatus::Unknown => ("Unknown", Role::Primary),
+                    RconStatus::Connected => ("Connected", Role::Success),
+                };
+                Line::from(vec![
+                    Span::styled(
+                        format!("Java {} · Server ", state.label()),
+                        style(Role::Muted),
+                    ),
+                    Span::styled(stage_label, style(stage_role)),
+                    Span::styled(" · RCON ", style(Role::Muted)),
+                    Span::styled(rcon_label, style(rcon_role)),
+                    Span::styled(
+                        format!(
+                            " · {actual:?} · @detach / Ctrl+D: detach · Ctrl+C: stop / kill"
+                        ),
+                        style(Role::Muted),
+                    ),
+                ])
+            }
+            State::Running {
+                runtime: RuntimeState::Node { .. },
+            }
+            | State::Stopping {
+                runtime: RuntimeState::Node { .. },
+            }
+            | State::Killing
+            | State::Exited { .. } => Line::from(vec![
                 Span::styled(
                     format!("Java {} · Server ", state.label()),
                     style(Role::Muted),
                 ),
-                Span::styled(server_label, style(server_role)),
-                Span::styled(" · RCON ", style(Role::Muted)),
-                Span::styled(rcon_label, style(rcon_role)),
+                Span::styled(stage_label, style(stage_role)),
                 Span::styled(
                     format!(
-                        " · {channel:?} · @detach / Ctrl+D: detach · Ctrl+C: stop / kill"
+                        " · {actual:?} · @detach / Ctrl+D: detach · Ctrl+C: stop / kill"
                     ),
                     style(Role::Muted),
                 ),
-            ])
-        }
-        State::Killing | State::Exited { .. } => Line::from(vec![
-            Span::styled(
-                format!("Java {} · Server ", state.label()),
-                style(Role::Muted),
-            ),
-            Span::styled(server_label, style(server_role)),
-            Span::styled(
-                format!(
-                    " · {channel:?} · @detach / Ctrl+D: detach · Ctrl+C: stop / kill"
-                ),
-                style(Role::Muted),
-            ),
-        ]),
+            ]),
+        },
     }
 }
 
@@ -1062,11 +1145,15 @@ mod tests {
 
     #[test]
     fn confirm_guard_requires_uninterrupted_double_submit_within_window() {
+        let server_runtime = |stage: ServerStage| RuntimeState::Server {
+            stage,
+            rcon: RconStatus::Unknown,
+        };
         let mut guard = SendConfirmGuard::default();
         let t0 = Instant::now();
-        let invalid = suggestions::Suggestions::server_command_recommendation(
-            ServerStatus::StartingOrUnknown,
-        );
+        let invalid = suggestions::Suggestions::command_recommendation(server_runtime(
+            ServerStage::StartingOrUnknown,
+        ));
 
         // First attempt holds submission and exposes a countdown view.
         assert!(matches!(
@@ -1101,12 +1188,15 @@ mod tests {
         guard.clear();
         assert!(guard.view(t0 + Duration::from_secs(3)).is_none());
 
-        // Transitioning to ServerStatus::Done clears pending confirmation and sends immediately.
+        // Transitioning to ServerStage::Done clears pending confirmation and sends immediately.
         assert!(matches!(
             guard.evaluate("say hi", invalid, t0),
             SendDecision::NeedsConfirmation { .. }
         ));
-        guard.refresh(t0 + Duration::from_secs(1), ServerStatus::GeneratingChunks(55));
+        guard.refresh(
+            t0 + Duration::from_secs(1),
+            server_runtime(ServerStage::GeneratingChunks(55)),
+        );
         assert!(
             guard
                 .view(t0 + Duration::from_secs(1))
@@ -1114,12 +1204,12 @@ mod tests {
                 .reason
                 .contains("55%")
         );
-        guard.refresh(t0 + Duration::from_secs(1), ServerStatus::Done);
+        guard.refresh(t0 + Duration::from_secs(1), server_runtime(ServerStage::Done));
         assert!(guard.view(t0 + Duration::from_secs(1)).is_none());
         assert_eq!(
             guard.evaluate(
                 "say hi",
-                suggestions::Suggestions::server_command_recommendation(ServerStatus::Done),
+                suggestions::Suggestions::command_recommendation(server_runtime(ServerStage::Done)),
                 t0 + Duration::from_secs(1),
             ),
             SendDecision::Send

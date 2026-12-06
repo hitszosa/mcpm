@@ -359,32 +359,30 @@ fn parse_requested_version<'a>(
 fn parse_requested_build(kind: CoreKind, input: Option<&str>) -> Result<RequestedBuild> {
     match input {
         None | Some("latest") => Ok(RequestedBuild::Latest),
-        Some(raw) => Ok(RequestedBuild::Exact(parse_build_number(kind, raw)?)),
+        Some(raw) => Ok(RequestedBuild::Exact(parse_build_number(kind.name(), raw)?)),
     }
 }
 
-fn parse_build_number(kind: CoreKind, raw: &str) -> Result<u64> {
-    ensure!(!raw.is_empty(), "{} build number is empty", kind.name());
+pub(crate) fn parse_build_number(project_name: &str, raw: &str) -> Result<u64> {
+    ensure!(!raw.is_empty(), "{project_name} build number is empty");
     ensure!(
         raw.bytes().all(|byte| byte.is_ascii_digit()),
-        "invalid {} build number {raw:?}; expected a positive integer",
-        kind.name()
+        "invalid {project_name} build number {raw:?}; expected a positive integer"
     );
     let build = raw
         .parse::<u64>()
-        .with_context(|| format!("invalid {} build number {raw:?}", kind.name()))?;
+        .with_context(|| format!("invalid {project_name} build number {raw:?}"))?;
     ensure!(
         build > 0,
-        "invalid {} build number {raw:?}; expected a positive integer",
-        kind.name()
+        "invalid {project_name} build number {raw:?}; expected a positive integer"
     );
     Ok(build)
 }
 
-/// Maximum newest-first release MC versions probed when resolving `latest` to find a stable build.
-pub(super) const MAX_LATEST_PROBE_VERSIONS: usize = 6;
+/// Maximum newest-first release versions probed when resolving `latest` to find a stable build.
+pub(crate) const MAX_LATEST_PROBE_VERSIONS: usize = 6;
 
-pub(super) fn is_safe_core_filename(filename: &str) -> bool {
+pub(crate) fn is_safe_core_filename(filename: &str) -> bool {
     is_valid_segment(filename) && !filename.contains(':') && !filename.chars().any(char::is_control)
 }
 

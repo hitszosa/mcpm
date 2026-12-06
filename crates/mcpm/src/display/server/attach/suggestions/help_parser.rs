@@ -40,7 +40,7 @@ pub(super) fn parse_pages(pages: &[String]) -> Vec<Command> {
                 name: Cow::Owned(entry.name),
                 description: None,
                 syntax,
-                validity: ValidityPolicy::RequiresServerDone,
+                validity: ValidityPolicy::RequiresDone,
                 alias,
             }
         })

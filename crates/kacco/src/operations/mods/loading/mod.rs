@@ -74,7 +74,7 @@ impl ScopeInput {
                 })
             }
             Self::Server { path, no_cache } => {
-                let server = crate::workspace::load_local(path)?;
+                let server = crate::workspace::load_server(path)?;
                 let container = server
                     .mods()
                     .with_context(|| super::source::server::no_mod_loader_reason(&server))?;

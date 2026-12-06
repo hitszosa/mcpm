@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use kacco_lib::config::{ByteSize, ensure_version, positive_duration};
 use serde::{Deserialize, Serialize};
 
-use crate::operations::server::shim::{MAX_LOG_BLOCK_BYTES, StatusInput};
+use crate::operations::shim::{MAX_LOG_BLOCK_BYTES, StatusInput};
 
 const DEFAULT_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_EVENTS_MAX_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;

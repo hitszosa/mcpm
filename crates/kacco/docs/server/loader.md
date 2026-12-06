@@ -25,7 +25,7 @@ Returns `StreamingOutput<AddLoaderEvent>`:
 
 ## Pipeline
 
-1. **Preflight**: validates static-forwarding download sources, verifies the bundled `mcloader-injector-agent.jar` beside the Host executable by SHA-256, checks `workspace::require_local`, confirms no active `running.lock`, and snapshots `.mcpm/server.json`, `launch.toml`, `conf.toml`, and the vanilla JAR. If a pending v1 publication journal exists, acquires `.mcpm/server.lock`, restores the previous configuration, and returns an error.
+1. **Preflight**: validates static-forwarding download sources, verifies the bundled `mcloader-injector-agent.jar` beside the Host executable by SHA-256, checks `workspace::require_server`, confirms no active `running.lock`, and snapshots `.mcpm/server.json`, `launch.toml`, `conf.toml`, and the vanilla JAR. If a pending v1 publication journal exists, acquires `.mcpm/server.lock`, restores the previous configuration, and returns an error.
 2. **Resolve**: resolves and freezes the installer artifact via `download::loader`. Stages 1–2 perform no disk writes (except pending-journal recovery).
 3. **Download and install**: ensures `/loader-install` in `.mcpm/.gitignore`, creates `.mcpm/loader-install/<id>/` (including an isolated `tmp/` spill directory), downloads the installer JAR, stages the verified agent JAR, and runs the installer inside the isolated staging tree while streaming live download/fallback events and stdout lines under cancellation monitoring.
 4. **Verify**: expands platform argument files when present, merges `launch.toml` without touching `conf.toml`, and verifies the resulting loader identity through `LoaderKind`.

@@ -56,9 +56,12 @@ Commands follow the five sections shown by `mcpm --help`:
 
 | Command | Purpose | Documentation |
 | --- | --- | --- |
+| `node` | Create, register, inspect, and operate Velocity proxy nodes (`mcpm node <command>`). | [Node commands](../node/README.md) |
 | `crash-report` | Analyze a Minecraft crash report file (`crash-report info <FILE>`). | `mcpm crash-report --help` |
 | `debug` | Export recursive help, preview terminal palette, validate installation, and debug locks. | [Recursive command help](../debug/all-help.md) |
 | `help` | Show help for a specific subcommand. | `mcpm --help` |
+
+> **Velocity Node auto-routing**: Nine top-level commands (`info`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`) automatically detect Velocity Node workspaces on the target Host and route to Node handling while rejecting Minecraft-only flags. `new`, `init`, `add-loader`, `mods`, and `stash` never auto-route; use [`mcpm node`](../node/README.md) to create or register Velocity nodes.
 
 ## Common workflows
 

@@ -34,7 +34,7 @@ pub(crate) fn no_mod_loader_reason(server: &MinecraftServer) -> String {
 
 /// Loads a registered local server and verifies that its host loader supports mods.
 pub(crate) fn load_modded_server(path: PathBuf) -> Result<(MinecraftServer, ModLoaderInfo)> {
-    let server = crate::workspace::load_local(path)?;
+    let server = crate::workspace::load_server(path)?;
     let loader = server
         .mod_loader()
         .with_context(|| no_mod_loader_reason(&server))?;
@@ -53,7 +53,7 @@ impl Context {
         let need_version = self.default_version && versions.is_empty();
         let need_loader = self.default_loader && loaders.is_empty();
         if !need_version && !need_loader {
-            crate::workspace::require_current_if_registered(&self.path)?;
+            crate::workspace::require_current_server_if_registered(&self.path)?;
             return Ok(());
         }
         let (server, loader) = load_modded_server(self.path)?;

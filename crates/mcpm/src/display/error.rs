@@ -118,11 +118,20 @@ fn frontend_tips(error: &ErrorReport) -> Vec<kacco_rich::Rich> {
     let mut has_upgrade = false;
     let mut has_artifact = false;
     let mut has_jar_entry = false;
+    let mut has_domain_mismatch = false;
+    let mut has_cross_type = false;
+    let (server_root, node_root) = match crate::program::try_roots() {
+        Some(roots) => (roots.server.to_string(), roots.node.to_string()),
+        None => ("mcpm".to_owned(), "mcpm node".to_owned()),
+    };
     for message in messages {
-        if !has_upgrade && message.contains("requires an upgrade") && message.contains("server metadata version") {
+        if !has_upgrade
+            && message.contains("requires an upgrade")
+            && message.contains("server metadata version")
+        {
             has_upgrade = true;
             tips.push(kacco_rich::rich!(
-                "Deprecated server metadata version; run `mcpm info --upgrade` in Console mode to upgrade the metadata version."
+                "Deprecated server metadata version; run `{server_root} info --upgrade` in Console mode to upgrade the metadata version."
             ));
         }
         if !has_artifact && message.contains("bundled mcloader-injector-agent.jar") {
@@ -134,7 +143,41 @@ fn frontend_tips(error: &ErrorReport) -> Vec<kacco_rich::Rich> {
         if !has_jar_entry && message.contains("add-loader requires a -jar entry in launch.toml") {
             has_jar_entry = true;
             tips.push(kacco_rich::rich!(
-                "Run `mcpm init --entry` first to configure a `-jar` launch entry."
+                "Run `{server_root} init --entry` first to configure a `-jar` launch entry."
+            ));
+        }
+        if !has_domain_mismatch
+            && message.contains("is a Velocity Node workspace; this operation requires a Minecraft Server workspace")
+        {
+            has_domain_mismatch = true;
+            tips.push(kacco_rich::rich!(
+                "This directory is a Velocity Node workspace; use `{node_root}` commands (or top-level `{server_root}` lifecycle commands)."
+            ));
+        }
+        if !has_domain_mismatch
+            && message.contains("is a Minecraft Server workspace; this operation requires a Velocity Node workspace")
+        {
+            has_domain_mismatch = true;
+            tips.push(kacco_rich::rich!(
+                "This directory is a Minecraft Server workspace; use top-level `{server_root}` commands instead of `{node_root}`."
+            ));
+        }
+        if !has_cross_type
+            && message.contains("cannot convert existing Velocity Node workspace")
+            && message.contains("into a Minecraft Server workspace")
+        {
+            has_cross_type = true;
+            tips.push(kacco_rich::rich!(
+                "Use `{node_root} init` to re-initialize this Velocity Node workspace, or initialize a Minecraft Server in a separate directory."
+            ));
+        }
+        if !has_cross_type
+            && message.contains("cannot convert existing Minecraft Server workspace")
+            && message.contains("into a Velocity Node workspace")
+        {
+            has_cross_type = true;
+            tips.push(kacco_rich::rich!(
+                "Use `{server_root} init` to re-initialize this Minecraft Server workspace, or initialize a Velocity Node in a separate directory."
             ));
         }
     }

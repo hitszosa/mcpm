@@ -1,10 +1,11 @@
 //! Strict version-one launch and tuning schemas; decoding is owned by the config facade.
 
-pub use crate::local::java::command::JavaEntry;
-use crate::local::mc::server::restart::RestartPolicy;
 use kacco_macros::ConfigFields;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+
+pub use crate::local::java::command::JavaEntry;
+pub use crate::local::managed::jvm::{Arguments, Collector, Java, Platform, Process};
+use crate::local::managed::restart::RestartPolicy;
 
 /// Fixed process structure; loader identity remains exclusively in server metadata.
 /// # Implementations
@@ -22,41 +23,6 @@ pub struct LaunchConfig {
     pub entry: JavaEntry,
     #[serde(default)]
     pub application: Arguments,
-}
-
-/// Source platform; omission in hand-written configuration means the current platform.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Platform {
-    Unix,
-    Windows,
-}
-
-impl Platform {
-    pub fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else {
-            Self::Unix
-        }
-    }
-}
-
-/// Explicit process environment overrides and server-root-relative working directory.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Process {
-    pub working_directory: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub environment: BTreeMap<String, String>,
-}
-
-/// Ordered argv region; each string denotes exactly one argument.
-#[derive(Debug, Default, Clone, Serialize, Deserialize, ConfigFields)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Arguments {
-    #[serde(default)]
-    pub extra_arguments: Vec<String>,
 }
 
 /// User settings. Missing fields never activate defaults or generate tuning flags.
@@ -103,15 +69,6 @@ impl Default for ServerConfig {
             restart_on: RestartPolicy::default(),
         }
     }
-}
-
-/// Java lookup is performed after applying the effective process environment.
-#[derive(Debug, Default, Clone, Serialize, Deserialize, ConfigFields)]
-#[serde(deny_unknown_fields)]
-pub struct Java {
-    /// Java executable used to launch the server.
-    #[config(command = "java", command_short = 'j')]
-    pub executable: Option<String>,
 }
 
 /// JVM tuning with structured settings followed by one ordered extra-argument region.
@@ -197,20 +154,6 @@ pub struct Gc {
     #[serde(default)]
     #[config(nested)]
     pub g1: G1,
-}
-
-/// Supported garbage collector names.
-/// # Implementations
-/// - [`Self::flag`], [`Self::as_str`]: Java flag and config name mapping in `tuning`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Collector {
-    Serial,
-    Parallel,
-    G1,
-    Zgc,
-    Shenandoah,
-    Epsilon,
 }
 
 /// G1 tuning does not implicitly select G1.

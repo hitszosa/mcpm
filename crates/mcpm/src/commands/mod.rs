@@ -9,10 +9,11 @@ pub(crate) mod customize;
 pub(crate) mod debug;
 mod execution;
 pub(crate) mod mods;
+pub(crate) mod node;
 pub(crate) mod server;
 mod source_support;
 mod stdin;
-mod supports;
+pub(crate) mod supports;
 mod terminal_input;
 
 use anyhow::Result;
@@ -21,7 +22,7 @@ use clap::Subcommand;
 
 use self::{
     client::ClientArgs, crash_report::CrashReportArgs, debug::DebugArgs, mods::ModsArgs,
-    server::ServerArgs,
+    node::NodeArgs, server::ServerArgs,
 };
 
 #[derive(Subcommand, Debug)]
@@ -36,6 +37,8 @@ pub(crate) enum Command {
     Debug(DebugArgs),
     /// Inspect and launch local Minecraft clients.
     Client(ClientArgs),
+    /// Create, inspect, and manage Velocity proxy nodes.
+    Node(NodeArgs),
     /// Inspect local Minecraft servers.
     Server(ServerArgs),
     /// Inspect local mod files and search remote sources.
@@ -55,13 +58,17 @@ pub(crate) fn run(
 ) -> Result<CommandOutcome> {
     ssh.validate()?;
     let supports_ssh = match &command {
-        Command::Mods(_) | Command::Server(_) | Command::Cache(_) | Command::CrashReport(_) => true,
+        Command::Mods(_)
+        | Command::Node(_)
+        | Command::Server(_)
+        | Command::Cache(_)
+        | Command::CrashReport(_) => true,
         Command::Debug(args) => args.supports_ssh(),
         Command::Customize(_) | Command::Client(_) => false,
     };
     if ssh.is_requested() && !supports_ssh {
         anyhow::bail!(
-            "--ssh and --ssh-daemon are supported by {} cache/mods/crash-report/debug lock and {} init/info/stash/mods/crash-report",
+            "--ssh and --ssh-daemon are supported by {} cache/mods/node/crash-report/debug lock and {} init/info/node/stash/mods/crash-report",
             crate::program::roots().tools,
             crate::program::roots().server
         );
@@ -73,6 +80,7 @@ pub(crate) fn run(
         Command::Mods(args) => return mods::run(args, ssh),
         Command::Client(args) => client::run(args),
         Command::Cache(args) => cache::run(args, ssh),
+        Command::Node(args) => return node::run(args, ssh),
         Command::Server(args) => return server::run(args, ssh, program),
     };
     result.map(|()| CommandOutcome::Completed)

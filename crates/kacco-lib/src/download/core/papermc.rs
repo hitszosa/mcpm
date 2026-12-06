@@ -1,4 +1,5 @@
-//! PaperMC Fill v3 core resolution for Paper and Folia server builds.
+//! PaperMC Fill v3 core resolution for Paper and Folia server builds, plus shared Fill v3
+//! catalog decoders reused by [`crate::download::velocity`].
 
 use std::{
     fmt,
@@ -22,12 +23,14 @@ use crate::download::{
     catalog::{CoreBuildEntry, CoreVersionList},
 };
 
-/// Canonical upstream endpoint and single decoder for a PaperMC Fill v3 project's versions.
-pub(crate) fn official_versions_endpoint(
+/// Minimum [`channel_rank`] representing a stable/recommended Fill v3 build.
+pub(crate) const STABLE_CHANNEL_RANK: u8 = 3;
+
+/// Canonical upstream endpoint and single decoder for any PaperMC Fill v3 project's versions.
+pub(crate) fn official_fill_versions_endpoint(
     endpoints: &OfficialEndpoints,
-    kind: CoreKind,
+    project: &str,
 ) -> Result<CatalogEndpoint<CoreVersionList>> {
-    let project = project_id(kind)?;
     Ok(CatalogEndpoint {
         url: append_path_segments(
             &endpoints.papermc_fill_api,
@@ -38,21 +41,38 @@ pub(crate) fn official_versions_endpoint(
     })
 }
 
-/// Canonical upstream endpoint and single decoder for a PaperMC Fill v3 version's build list.
+/// Canonical upstream endpoint and single decoder for any PaperMC Fill v3 version's build list.
+pub(crate) fn official_fill_builds_endpoint(
+    endpoints: &OfficialEndpoints,
+    project: &str,
+    version: &str,
+    version_label: &str,
+) -> Result<CatalogEndpoint<Vec<CoreBuildEntry>>> {
+    Ok(CatalogEndpoint {
+        url: append_path_segments(
+            &endpoints.papermc_fill_api,
+            &["projects", project, "versions", version, "builds"],
+            version_label,
+        )?,
+        decode: decode_builds,
+    })
+}
+
+/// Canonical upstream endpoint and single decoder for a PaperMC Fill v3 server core's versions.
+pub(crate) fn official_versions_endpoint(
+    endpoints: &OfficialEndpoints,
+    kind: CoreKind,
+) -> Result<CatalogEndpoint<CoreVersionList>> {
+    official_fill_versions_endpoint(endpoints, project_id(kind)?)
+}
+
+/// Canonical upstream endpoint and single decoder for a PaperMC Fill v3 server core's build list.
 pub(crate) fn official_builds_endpoint(
     endpoints: &OfficialEndpoints,
     kind: CoreKind,
     mc: &str,
 ) -> Result<CatalogEndpoint<Vec<CoreBuildEntry>>> {
-    let project = project_id(kind)?;
-    Ok(CatalogEndpoint {
-        url: append_path_segments(
-            &endpoints.papermc_fill_api,
-            &["projects", project, "versions", mc, "builds"],
-            "Minecraft version",
-        )?,
-        decode: decode_builds,
-    })
+    official_fill_builds_endpoint(endpoints, project_id(kind)?, mc, "Minecraft version")
 }
 
 pub(super) async fn resolve(
@@ -88,7 +108,7 @@ pub(super) async fn resolve(
                 .query_catalog_with_progress(
                     builds_ep,
                     |catalog| catalog.core_builds(kind, &mc),
-                    |entries| select_build(entries, kind, &mc, RequestedBuild::Latest),
+                    |entries| select_build(entries, kind.name(), &format!("Minecraft {mc}"), None),
                     &observed_progress,
                 )
                 .await;
@@ -141,13 +161,18 @@ pub(super) async fn resolve(
         }
     };
 
+    let requested_id = match requested_build {
+        RequestedBuild::Latest => None,
+        RequestedBuild::Exact(id) => Some(id),
+    };
     let builds_ep = official_builds_endpoint(downloader.official(), kind, &mc)?;
     downloader
         .query_catalog_with_progress(
             builds_ep,
             |catalog| catalog.core_builds(kind, &mc),
             |entries| {
-                let selected = select_build(entries, kind, &mc, requested_build)?;
+                let selected =
+                    select_build(entries, kind.name(), &format!("Minecraft {mc}"), requested_id)?;
                 build_release(downloader, kind, &mc, selected)
             },
             progress,
@@ -163,32 +188,29 @@ fn project_id(kind: CoreKind) -> Result<&'static str> {
     }
 }
 
-fn select_build(
+/// Selects either an explicit build id or the highest-ranked latest build for a Fill v3 version.
+pub(crate) fn select_build(
     entries: Vec<CoreBuildEntry>,
-    kind: CoreKind,
-    mc: &str,
-    requested: RequestedBuild,
+    project_name: &str,
+    version_desc: &str,
+    requested_id: Option<u64>,
 ) -> Result<CoreBuildEntry> {
-    match requested {
-        RequestedBuild::Exact(target_id) => entries
+    match requested_id {
+        Some(target_id) => entries
             .into_iter()
             .find(|entry| entry.build == target_id)
             .with_context(|| {
-                format!(
-                    "{} build {target_id} is not available for Minecraft {mc}",
-                    kind.name()
-                )
+                format!("{project_name} build {target_id} is not available for {version_desc}")
             }),
-        RequestedBuild::Latest => entries
+        None => entries
             .into_iter()
             .max_by_key(|entry| (channel_rank(&entry.channel), entry.build))
-            .with_context(|| format!("no {} builds available for Minecraft {mc}", kind.name())),
+            .with_context(|| format!("no {project_name} builds available for {version_desc}")),
     }
 }
 
-const STABLE_CHANNEL_RANK: u8 = 3;
-
-fn channel_rank(channel: &str) -> u8 {
+/// Orders Fill v3 release channels by stability (`STABLE`/`RECOMMENDED` > `BETA` > `ALPHA` > other).
+pub(crate) fn channel_rank(channel: &str) -> u8 {
     if channel.eq_ignore_ascii_case("STABLE") || channel.eq_ignore_ascii_case("RECOMMENDED") {
         STABLE_CHANNEL_RANK
     } else if channel.eq_ignore_ascii_case("BETA") {
@@ -200,23 +222,22 @@ fn channel_rank(channel: &str) -> u8 {
     }
 }
 
-fn build_release(
+/// Validates and normalizes a Fill v3 build entry into a SHA-256-verified HTTPS [`DownloadRequest`].
+pub(crate) fn build_download_request(
     downloader: &Downloader,
-    kind: CoreKind,
-    mc: &str,
-    entry: CoreBuildEntry,
-) -> Result<CoreRelease> {
-    let raw_url = entry.download_url.with_context(|| {
+    project_name: &str,
+    version_desc: &str,
+    entry: &CoreBuildEntry,
+) -> Result<DownloadRequest> {
+    let raw_url = entry.download_url.as_deref().with_context(|| {
         format!(
-            "{} build {} for Minecraft {mc} is missing a server:default download URL",
-            kind.name(),
+            "{project_name} build {} for {version_desc} is missing a server:default download URL",
             entry.build
         )
     })?;
-    let parsed_url = Url::parse(&raw_url).with_context(|| {
+    let parsed_url = Url::parse(raw_url).with_context(|| {
         format!(
-            "invalid download URL {raw_url:?} for {} build {}",
-            kind.name(),
+            "invalid download URL {raw_url:?} for {project_name} build {}",
             entry.build
         )
     })?;
@@ -228,13 +249,22 @@ fn build_release(
                 .papermc_fill_api
                 .starts_with("https://"))
             && url.host_str().is_some(),
-        "{} build {} download URL must use HTTPS: {url}",
-        kind.name(),
+        "{project_name} build {} download URL must use HTTPS: {url}",
         entry.build
     );
     let checksum = Checksum::new(ChecksumAlgorithm::Sha256, &entry.sha256)
-        .with_context(|| format!("invalid SHA-256 for {} build {}", kind.name(), entry.build))?;
-    let request = DownloadRequest::new(url, entry.size, vec![checksum])?;
+        .with_context(|| format!("invalid SHA-256 for {project_name} build {}", entry.build))?;
+    DownloadRequest::new(url, entry.size, vec![checksum])
+}
+
+fn build_release(
+    downloader: &Downloader,
+    kind: CoreKind,
+    mc: &str,
+    entry: CoreBuildEntry,
+) -> Result<CoreRelease> {
+    let request =
+        build_download_request(downloader, kind.name(), &format!("Minecraft {mc}"), &entry)?;
     let channel = (!entry.channel.is_empty()).then_some(entry.channel);
     CoreRelease::new(
         kind,
@@ -246,7 +276,8 @@ fn build_release(
     )
 }
 
-fn decode_project_versions(bytes: &[u8]) -> Result<CoreVersionList> {
+/// Decodes a PaperMC Fill v3 project catalog response preserving exact JSON version-group order.
+pub(crate) fn decode_project_versions(bytes: &[u8]) -> Result<CoreVersionList> {
     let response: FillProjectResponse =
         serde_json::from_slice(bytes).context("invalid PaperMC Fill v3 project catalog")?;
     let versions = response
@@ -262,7 +293,8 @@ fn decode_project_versions(bytes: &[u8]) -> Result<CoreVersionList> {
     })
 }
 
-fn decode_builds(bytes: &[u8]) -> Result<Vec<CoreBuildEntry>> {
+/// Decodes a PaperMC Fill v3 version builds array extracting `downloads["server:default"]`.
+pub(crate) fn decode_builds(bytes: &[u8]) -> Result<Vec<CoreBuildEntry>> {
     let records: Vec<FillBuildRecord> =
         serde_json::from_slice(bytes).context("invalid PaperMC Fill v3 builds catalog")?;
     let mut entries = Vec::with_capacity(records.len());
@@ -290,9 +322,9 @@ struct FillProjectResponse {
     versions: OrderedVersionGroups,
 }
 
-/// Deserializes Fill v3 `"versions": { "<group>": ["<mc>", ...] }` preserving exact JSON key order
-/// without requiring `serde_json/preserve_order`.
-struct OrderedVersionGroups(Vec<(String, Vec<String>)>);
+/// Deserializes Fill v3 `"versions": { "<group>": ["<version>", ...] }` preserving exact JSON key
+/// order without requiring `serde_json/preserve_order`.
+pub(crate) struct OrderedVersionGroups(pub(crate) Vec<(String, Vec<String>)>);
 
 impl<'de> Deserialize<'de> for OrderedVersionGroups {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -325,32 +357,32 @@ impl<'de> Deserialize<'de> for OrderedVersionGroups {
 }
 
 #[derive(Deserialize)]
-struct FillBuildRecord {
-    id: u64,
+pub(crate) struct FillBuildRecord {
+    pub(crate) id: u64,
     #[serde(default)]
-    channel: Option<String>,
+    pub(crate) channel: Option<String>,
     #[serde(default)]
-    downloads: Option<FillDownloads>,
+    pub(crate) downloads: Option<FillDownloads>,
 }
 
 #[derive(Deserialize)]
-struct FillDownloads {
+pub(crate) struct FillDownloads {
     #[serde(default, rename = "server:default")]
-    server_default: Option<FillDownload>,
+    pub(crate) server_default: Option<FillDownload>,
 }
 
 #[derive(Deserialize)]
-struct FillDownload {
-    name: String,
-    checksums: FillChecksums,
+pub(crate) struct FillDownload {
+    pub(crate) name: String,
+    pub(crate) checksums: FillChecksums,
     #[serde(default)]
-    size: Option<u64>,
-    url: String,
+    pub(crate) size: Option<u64>,
+    pub(crate) url: String,
 }
 
 #[derive(Deserialize)]
-struct FillChecksums {
-    sha256: String,
+pub(crate) struct FillChecksums {
+    pub(crate) sha256: String,
 }
 
 #[cfg(test)]
@@ -429,36 +461,15 @@ mod tests {
         )
         .unwrap();
 
-        // Build 213 has no "server:default", so 212 (STABLE) wins over newer ALPHA/BETA.
-        let selected = select_build(
-            paper_builds.clone(),
-            CoreKind::Paper,
-            "1.21.4",
-            RequestedBuild::Latest,
-        )
-        .unwrap();
+        let selected = select_build(paper_builds.clone(), "Paper", "Minecraft 1.21.4", None).unwrap();
         assert_eq!(selected.build, 212);
         assert_eq!(selected.channel, "STABLE");
 
-        let explicit = select_build(
-            paper_builds.clone(),
-            CoreKind::Paper,
-            "1.21.4",
-            RequestedBuild::Exact(215),
-        )
-        .unwrap();
+        let explicit =
+            select_build(paper_builds.clone(), "Paper", "Minecraft 1.21.4", Some(215)).unwrap();
         assert_eq!(explicit.build, 215);
-        assert!(
-            select_build(
-                paper_builds,
-                CoreKind::Paper,
-                "1.21.4",
-                RequestedBuild::Exact(213)
-            )
-            .is_err()
-        );
+        assert!(select_build(paper_builds, "Paper", "Minecraft 1.21.4", Some(213)).is_err());
 
-        // Folia currently publishes ALPHA-only builds; latest must select highest ALPHA.
         let folia_builds = decode_builds(
             format!(
                 r#"[
@@ -470,13 +481,7 @@ mod tests {
             .as_bytes(),
         )
         .unwrap();
-        let folia = select_build(
-            folia_builds,
-            CoreKind::Folia,
-            "26.3",
-            RequestedBuild::Latest,
-        )
-        .unwrap();
+        let folia = select_build(folia_builds, "Folia", "Minecraft 26.3", None).unwrap();
         assert_eq!(folia.build, 11);
         assert_eq!(folia.channel, "ALPHA");
 

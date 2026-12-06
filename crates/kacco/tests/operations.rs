@@ -217,7 +217,8 @@ async fn remote_stub_preparation_owns_host_git_and_shallow_registration_never_cr
             .as_deref(),
         host.path().to_str()
     );
-    let original = fs::read(stub.path().join(".kacco/server.json")).unwrap();
+    let original = fs::read(stub.path().join(".kacco/remote.json")).unwrap();
+    assert!(!stub.path().join(".kacco/server.json").exists());
     assert!(
         Info::run(InfoInput {
             path: stub.path().into(),
@@ -228,7 +229,7 @@ async fn remote_stub_preparation_owns_host_git_and_shallow_registration_never_cr
         .is_err()
     );
     assert_eq!(
-        fs::read(stub.path().join(".kacco/server.json")).unwrap(),
+        fs::read(stub.path().join(".kacco/remote.json")).unwrap(),
         original
     );
 }
@@ -301,7 +302,8 @@ async fn replacing_a_stub_requires_force_and_force_never_converts_a_local_server
     })
     .await
     .unwrap();
-    let original = fs::read(stub.path().join(".kacco/server.json")).unwrap();
+    let original = fs::read(stub.path().join(".kacco/remote.json")).unwrap();
+    assert!(!stub.path().join(".kacco/server.json").exists());
     let replacement = Connection::new("ssh replacement", Some("/opt/kaccod".into()));
     assert!(
         RegisterRemote::run(RegisterRemoteInput {
@@ -314,7 +316,7 @@ async fn replacing_a_stub_requires_force_and_force_never_converts_a_local_server
         .is_err()
     );
     assert_eq!(
-        fs::read(stub.path().join(".kacco/server.json")).unwrap(),
+        fs::read(stub.path().join(".kacco/remote.json")).unwrap(),
         original
     );
     RegisterRemote::run(RegisterRemoteInput {
@@ -344,7 +346,7 @@ async fn replacing_a_stub_requires_force_and_force_never_converts_a_local_server
     );
     assert_eq!(
         workspace::kind(local.path()).unwrap(),
-        workspace::Kind::Local
+        workspace::Kind::Server
     );
     assert_eq!(
         fs::read(local.path().join(".kacco/server.json")).unwrap(),

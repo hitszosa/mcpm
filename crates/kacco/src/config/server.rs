@@ -12,7 +12,7 @@ use kacco_lib::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::operations::server::shim::Communication;
+use crate::operations::shim::Communication;
 
 /// Host Minecraft server defaults (`backend/server.toml`).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]

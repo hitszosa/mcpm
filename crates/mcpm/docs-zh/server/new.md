@@ -1,6 +1,6 @@
 # `mcpm new`
 
-在新目录或空目录创建 Minecraft 服务端：支持原版服务端（可选立即安装 Mod 加载器）或独立服务端核心（`paper`、`purpur`、`folia`、`leaves`）。
+在新目录或空目录创建 Minecraft 服务端：支持原版服务端（可选立即安装 Mod 加载器）或独立服务端核心（`paper`、`purpur`、`folia`、`leaves`）。创建 Velocity 代理节点请使用 [`mcpm node new`](../node/setup.md#mcpm-node-new)。
 
 ```text
 mcpm new [OPTIONS] [DIR_PATH]
@@ -48,7 +48,7 @@ server/
 ├── conf.toml           # 用户配置（默认开启 nogui）
 └── .mcpm/
     ├── server.json     # 服务端身份登记（版本 5）
-    └── mcpm.json       # Local 工作区登记
+    └── mcpm.json       # 工作区登记（版本 2，type: "server"）
 ```
 
 - **Mod 加载器（`forge`、`fabric`、`neoforge`）**：在新建的原版服务端上继续安装加载器，写入运行所需文件（如 `libraries/` 与启动 JAR），并更新 `.mcpm/server.json` 和 `launch.toml`。

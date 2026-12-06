@@ -12,6 +12,8 @@ use kacco_lib::local::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub use crate::operations::info::StartCommand;
+
 pub struct Info;
 impl Operation for Info {
     const ID: &'static str = "server.info";
@@ -19,34 +21,37 @@ impl Operation for Info {
     type Output = ServerInfo;
     async fn run(input: InfoInput) -> Result<ServerInfo> {
         let backend_config = crate::config::current();
-        tokio::task::spawn_blocking(move || {
-            crate::workspace::require_local(&input.path)?;
-            let registration = inspect_metadata(input.path)?;
-            let mut info = ServerInfo::from_registration(&registration)?;
-            if registration.metadata_version != SERVER_METADATA_VERSION {
-                let error = MinecraftServerError::UpgradeRequired {
-                    path: kacco_lib::config::layout::current()
-                        .meta_path(&registration.path, "server.json"),
-                    version: registration.metadata_version,
-                }
-                .into_diagnostic();
-                if !input.allow_legacy {
-                    return Err(error);
-                }
-                info.upgrade_required = Some(ErrorReport::capture(&error));
-                return Ok(info);
-            }
-            if input.full_command {
-                info.start = launch::describe_with_java(
-                    &registration.path,
-                    &backend_config.server.java.executable,
-                )?
-                .map(StartCommand::from);
-            }
-            Ok(info)
-        })
-        .await?
+        tokio::task::spawn_blocking(move || inspect_server_info(input, &backend_config)).await?
     }
+}
+
+pub(crate) fn inspect_server_info(
+    input: InfoInput,
+    backend_config: &crate::config::BackendConfig,
+) -> Result<ServerInfo> {
+    crate::workspace::require_server(&input.path)?;
+    let registration = inspect_metadata(input.path)?;
+    let mut info = ServerInfo::from_registration(&registration)?;
+    if registration.metadata_version != SERVER_METADATA_VERSION {
+        let error = MinecraftServerError::UpgradeRequired {
+            path: kacco_lib::config::layout::current().meta_path(&registration.path, "server.json"),
+            version: registration.metadata_version,
+        }
+        .into_diagnostic();
+        if !input.allow_legacy {
+            return Err(error);
+        }
+        info.upgrade_required = Some(ErrorReport::capture(&error));
+        return Ok(info);
+    }
+    if input.full_command {
+        info.start = launch::describe_with_java(
+            &registration.path,
+            &backend_config.server.java.executable,
+        )?
+        .map(StartCommand::from);
+    }
+    Ok(info)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -190,25 +195,4 @@ pub enum ServerLoaderInfo {
     Vanilla,
     Unrecognized,
     Known(LoaderInfo),
-}
-
-/// Generated from current configuration, never from legacy registration snapshots.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartCommand {
-    pub directory: String,
-    pub executable: String,
-    pub arguments: Vec<String>,
-    pub windows: bool,
-}
-
-impl From<launch::CommandDescription> for StartCommand {
-    fn from(command: launch::CommandDescription) -> Self {
-        Self {
-            directory: command.directory.display().to_string(),
-            executable: command.executable,
-            arguments: command.arguments,
-            windows: command.windows,
-        }
-    }
 }

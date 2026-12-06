@@ -18,46 +18,15 @@ use crate::{
         console::ConsoleWriter,
         rich::line,
         style::{OutputStyle, text},
+        workspace::{
+            full_command, truncate_command, write_remote_console_header, write_remote_tsv_prefix,
+        },
     },
     server::RemoteInfo,
     terminal,
 };
-use kacco::operations::server::{
-    info::{RconInfo, ServerInfo, ServerLoaderInfo, StartCommand},
-    shim::{ExitReason, LaunchExit},
-};
-
-/// Formats a classified Java termination reason for diagnostics and raw exit notices.
-pub(crate) fn format_exit(exit: &ExitReason) -> String {
-    match exit {
-        ExitReason::KilledByUser => "KilledByUser".into(),
-        ExitReason::KilledByKacco {
-            exit: LaunchExit::Signal(ExitReason::SIGKILL),
-        } => "KilledByKacco(SIGKILL)".into(),
-        ExitReason::KilledByKacco { .. } => "KilledByKacco".into(),
-        ExitReason::Exited => "EXITED(0)".into(),
-        ExitReason::Crashed {
-            code,
-            crash_reports,
-        } => {
-            if crash_reports.is_empty() {
-                return format!("CRASHED({code})");
-            }
-            let reports: Vec<String> = crash_reports
-                .iter()
-                .map(|report| {
-                    let path = text::sanitize_field(&report.path);
-                    if report.is_watchdog() {
-                        format!("watchdog, {path}")
-                    } else {
-                        path
-                    }
-                })
-                .collect();
-            format!("CRASHED({code}, {})", reports.join("; "))
-        }
-    }
-}
+pub(crate) use crate::display::workspace::format_exit;
+use kacco::operations::server::info::{RconInfo, ServerInfo, ServerLoaderInfo};
 
 pub(crate) fn write_snapshot(
     output: &mut impl Write,
@@ -82,13 +51,7 @@ pub(crate) fn write_snapshot(
     };
     if !terminal::stdout_is_tty() {
         if let Some(remote) = remote {
-            write!(
-                output,
-                "{}\t{}\t{}\t",
-                text(&remote.path),
-                text(&remote_ssh(remote)),
-                text(remote.executable.as_str()),
-            )?;
+            write_remote_tsv_prefix(output, remote)?;
         }
         let loader_label = match loader {
             ServerLoaderInfo::Vanilla => "vanilla",
@@ -103,15 +66,7 @@ pub(crate) fn write_snapshot(
     }
     let mut output = ConsoleWriter::new(output);
     if let Some(remote) = remote {
-        for (label, value) in [
-            ("Remote path: ", text(&remote.path)),
-            ("Remote SSH: ", text(&remote_ssh(remote))),
-            ("Remote daemon: ", text(remote.executable.as_str())),
-        ] {
-            writeln!(output, "{}{}", style.muted(label), style.muted(value))?;
-        }
-        let separator = "─".repeat(32.min(textwrap::termwidth().saturating_sub(1)));
-        writeln!(output, "\n{}\n", style.muted(separator))?;
+        write_remote_console_header(&mut output, remote, &style)?;
     }
     writeln!(
         output,
@@ -193,96 +148,4 @@ pub(crate) fn write_snapshot(
         )?;
     }
     Ok(())
-}
-
-fn remote_ssh(remote: &RemoteInfo) -> String {
-    let command = mask_ssh_command(&remote.ssh);
-    match remote.destination.as_deref() {
-        Some(destination) => format!("{destination} (full command: {command})"),
-        None => command,
-    }
-}
-
-/// Reveal at most three characters at either end, always hiding the middle.
-fn mask_ssh_command(command: &str) -> String {
-    let chars: Vec<_> = command.chars().collect();
-    let visible = 3.min(chars.len().saturating_sub(1) / 2);
-    format!(
-        "{}***{}",
-        chars[..visible].iter().collect::<String>(),
-        chars[chars.len() - visible..].iter().collect::<String>(),
-    )
-}
-
-fn full_command(start: &StartCommand) -> String {
-    std::iter::once(&start.executable)
-        .chain(start.arguments.iter())
-        .map(|arg| {
-            text(&if start.windows {
-                windows_quote(arg)
-            } else {
-                shlex::try_quote(arg)
-                    .map(|value| value.into_owned())
-                    .unwrap_or_else(|_| format!("{arg:?}"))
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn truncate_command(command: &str, width: usize) -> String {
-    use unicode_width::UnicodeWidthChar;
-    let chars: Vec<_> = command.chars().collect();
-    if chars
-        .iter()
-        .map(|ch| ch.width().unwrap_or(0))
-        .sum::<usize>()
-        <= width
-    {
-        return command.into();
-    }
-    let mut used = 0;
-    let mut best = 0;
-    for (index, ch) in chars.iter().enumerate() {
-        used += ch.width().unwrap_or(0);
-        let suffix = format!(" (+{})", chars.len() - index - 1);
-        if used + suffix.len() <= width {
-            best = index + 1;
-        }
-        if used > width {
-            break;
-        }
-    }
-    let suffix = format!("(+{})", chars.len() - best);
-    if best == 0 {
-        return if suffix.len() <= width {
-            suffix
-        } else {
-            String::new()
-        };
-    }
-    format!("{} {suffix}", chars[..best].iter().collect::<String>())
-}
-
-fn windows_quote(value: &str) -> String {
-    if !value.is_empty() && !value.contains(|ch: char| ch.is_whitespace() || ch == '"') {
-        return value.into();
-    }
-    let mut result = String::from("\"");
-    let mut slashes = 0;
-    for ch in value.chars() {
-        if ch == '\\' {
-            slashes += 1;
-            continue;
-        }
-        result.extend(std::iter::repeat_n(
-            '\\',
-            if ch == '"' { slashes * 2 + 1 } else { slashes },
-        ));
-        slashes = 0;
-        result.push(ch);
-    }
-    result.extend(std::iter::repeat_n('\\', slashes * 2));
-    result.push('"');
-    result
 }

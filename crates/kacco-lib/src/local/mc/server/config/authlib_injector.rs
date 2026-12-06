@@ -253,6 +253,16 @@ impl FeatureOption {
     }
 }
 
+impl super::overrides::Scalar for FeatureOption {
+    fn parse(raw: &str, shortcut: bool) -> Result<toml::Value> {
+        super::overrides::parse_named_scalar(raw, shortcut)
+    }
+
+    fn decode(value: &toml::Value) -> Result<Self> {
+        super::overrides::decode_named_scalar(value)
+    }
+}
+
 fn property_value(key: &str, value: Option<&str>) -> Option<ImportedValue> {
     let value = value.unwrap_or("");
     Some(match key {

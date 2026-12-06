@@ -17,4 +17,6 @@ pub(crate) mod source_match;
 pub(crate) mod stash;
 pub(crate) mod style;
 
+pub(crate) mod node;
 pub(crate) mod server;
+pub(crate) mod workspace;

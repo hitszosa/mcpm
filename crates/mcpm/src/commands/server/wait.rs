@@ -1,31 +1,46 @@
-//! Event-driven read-only wait for a managed server to reach a target lifecycle state.
+//! Auto-routed event-driven read-only wait CLI adapter delegating to `supports::managed::wait`.
 
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::{Args, ValueEnum, builder::StyledStr};
-use kacco::operations::server::shim::{FullStatusOutput, State};
 use kacco_rich::rich;
 
-use super::shim_support::{self, WaitOutcome, WaitTarget};
 use crate::{
-    commands::{CommandOutcome, execution::Runtime},
-    display::server::{control as display, format_exit},
-    help::{self, Help},
+    commands::{
+        CommandOutcome,
+        supports::managed::{
+            TargetArgs,
+            shim_support::{self, WaitTarget},
+            wait::{self as managed_wait, WaitRequest},
+        },
+    },
+    help::{self, Help, SERVER_ONLY_TAG},
     ssh::SshArgs,
 };
 
 fn after_help() -> StyledStr {
+    let node = &crate::program::roots().node;
     let mut help = Help::new();
+    help.section(
+        "Workspace Routing",
+        &rich!(
+            "
+            - Automatically targets either a [Minecraft Server](primary) or a [Velocity Node](primary) according to the host workspace manifest.
+            - `-u rcon` [{SERVER_ONLY_TAG}](warning) is rejected on Velocity Node workspaces.
+            - Use `{node} wait --help` to see only Velocity-compatible states.
+            "
+        ),
+    );
     help.section(
         "Behavior",
         &rich!(
             "
-            - Read-only: waits for server state transitions without changing the server.
+            - Read-only: waits for lifecycle transitions without changing the target process.
             - Waiting for [done](primary) or [rcon](primary) fails immediately if there is no managed run or if Java exits before reaching the target state.
-            - Waiting for [rcon](primary) fails immediately when RCON is unavailable for the running server.
+            - Waiting for [rcon](primary) [{SERVER_ONLY_TAG}](warning) fails immediately when RCON is unavailable.
             - Waiting for [exited](primary) succeeds immediately if Java has already exited or no managed run is active.
-            - `Ctrl+C` cancels waiting with exit code `130` without affecting the server.
+            - `Ctrl+C` cancels waiting with exit code `130` without affecting the target.
             "
         ),
     );
@@ -54,11 +69,17 @@ fn after_help() -> StyledStr {
 #[derive(Debug, Args)]
 #[command(after_help = after_help())]
 pub(super) struct WaitArgs {
-    /// Registered server directory or Remote workspace; defaults to the current directory.
-    #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
-    server: PathBuf,
-    /// Target server state to wait for.
-    #[arg(short = 'u', long, value_enum, value_name = "STATE")]
+    #[command(flatten)]
+    target: TargetArgs,
+    #[arg(
+        short = 'u',
+        long,
+        value_enum,
+        value_name = "STATE",
+        help = help::inline(&rich!(
+            "Target state to wait for: `done`, `exited`, or `rcon` [{SERVER_ONLY_TAG}](warning)"
+        ))
+    )]
     until: WaitCondition,
     #[arg(
         short = 't',
@@ -90,51 +111,13 @@ impl From<WaitCondition> for WaitTarget {
 }
 
 pub(super) fn run(args: WaitArgs, ssh: SshArgs) -> Result<CommandOutcome> {
-    let runtime = Runtime::new()?;
-    runtime.block_on(run_async(args, ssh))
-}
-
-async fn run_async(args: WaitArgs, ssh: SshArgs) -> Result<CommandOutcome> {
-    let target: WaitTarget = args.until.into();
-    let (executor, server, _) = shim_support::connect(ssh, args.server, "wait").await?;
-    let status = shim_support::full_status(&executor, server).await?;
-    let FullStatusOutput::Managed(full) = status else {
-        if target == WaitTarget::Exited {
-            display::write_wait_reached(target.label(), None, None)?;
-            return Ok(CommandOutcome::Completed);
-        }
-        bail!("no managed run; launch the server first");
-    };
-
-    if target.matches(&full.snapshot.state) {
-        display::write_wait_reached(
-            target.label(),
-            Some(&full.snapshot.reference.run_id),
-            Some(&full.snapshot.state),
-        )?;
-        return Ok(CommandOutcome::Completed);
-    }
-    if let Some(reason) = shim_support::check_unreachable(target, &full.snapshot.state) {
-        bail!("{reason}");
-    }
-    if let State::Exited { reason } = &full.snapshot.state {
-        bail!(
-            "server has already exited before reaching {}: {}",
-            target.label(),
-            format_exit(reason)
-        );
-    }
-
-    match shim_support::wait_until(&executor, &full.snapshot.reference, target, args.timeout).await?
-    {
-        WaitOutcome::Reached(snap) => {
-            display::write_wait_reached(
-                target.label(),
-                Some(&snap.reference.run_id),
-                Some(&snap.state),
-            )?;
-            Ok(CommandOutcome::Completed)
-        }
-        WaitOutcome::Interrupted => Ok(CommandOutcome::Exited(130)),
-    }
+    managed_wait::run(
+        WaitRequest {
+            server: args.target.server,
+            expected_domain: None,
+            target: args.until.into(),
+            timeout: args.timeout,
+        },
+        ssh,
+    )
 }

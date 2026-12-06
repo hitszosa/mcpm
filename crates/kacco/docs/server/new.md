@@ -20,7 +20,7 @@
 
 - The parent directory must exist and the target must be absent or empty; files and symbolic links are rejected.
 - `Prepare` runs without writing to disk so the caller can prompt for EULA consent before installation begins.
-- `Install` downloads and verifies `server.jar`, runs any target-specific setup, writes `eula.txt`, generates RCON settings when applicable, initializes Git, publishes launch configuration, and registers `.mcpm/server.json` (version 5) and the Local workspace.
+- `Install` downloads and verifies `server.jar`, runs any target-specific setup, writes `eula.txt`, generates RCON settings when applicable, initializes Git, publishes launch configuration, and registers `.mcpm/server.json` (version 5) and the `.mcpm/mcpm.json` v2 (`"server"`) workspace manifest.
 - Download or initialization failures keep completed files and report the failed stage.
 
 ## Mod loader (`NewTarget::Vanilla`)

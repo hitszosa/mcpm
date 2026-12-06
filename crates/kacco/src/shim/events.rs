@@ -1,0 +1,133 @@
+//! Bounded live command results; subscriber cursors report loss without blocking execution.
+
+use std::{collections::VecDeque, sync::Arc};
+
+use crate::operations::shim::CommandEvent;
+
+pub(super) struct Events {
+    items: VecDeque<(Arc<CommandEvent>, usize)>,
+    bytes: usize,
+    max_bytes: usize,
+    max_items: usize,
+    pub next: u64,
+    pub closed: bool,
+}
+
+impl Events {
+    pub fn with_limits(max_bytes: usize, max_items: usize) -> Self {
+        Self {
+            items: VecDeque::new(),
+            bytes: 0,
+            max_bytes: max_bytes.max(1024),
+            max_items: max_items.max(1),
+            next: 0,
+            closed: false,
+        }
+    }
+
+    pub fn push(&mut self, event: CommandEvent) {
+        let bytes = match &event {
+            CommandEvent::Completed {
+                listener_id,
+                command_id,
+                text,
+                result,
+            } => {
+                listener_id.len()
+                    + command_id.len()
+                    + text.len()
+                    + result.output.as_ref().map_or(0, String::len)
+                    + result.diagnostic.as_ref().map_or(0, String::len)
+            }
+            _ => 0,
+        };
+        self.items.push_back((Arc::new(event), bytes));
+        self.next += 1;
+        self.bytes += bytes;
+        while self.items.len() > self.max_items
+            || self.bytes > self.max_bytes && self.items.len() > 1
+        {
+            self.bytes -= self.items.pop_front().expect("nonempty event buffer").1;
+        }
+    }
+
+    pub fn read(&self, cursor: &mut u64) -> Option<Arc<CommandEvent>> {
+        let oldest = self.next - self.items.len() as u64;
+        if *cursor < oldest {
+            let missed = oldest - *cursor;
+            *cursor = oldest;
+            return Some(Arc::new(CommandEvent::Gap { missed }));
+        }
+        if let Some((event, _)) = self.items.get((*cursor - oldest) as usize) {
+            *cursor += 1;
+            return Some(event.clone());
+        }
+        self.closed.then(|| Arc::new(CommandEvent::Done))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operations::shim::{Channel, CommandOutcome, CommandResult, CommandStatus};
+
+    fn completed(text: String) -> CommandEvent {
+        CommandEvent::Completed {
+            listener_id: "listener".into(),
+            command_id: text.clone(),
+            text,
+            result: CommandResult {
+                status: CommandStatus::Accepted,
+                channel: Channel::Stdin,
+                output: None,
+                result: CommandOutcome::Sent,
+                diagnostic: None,
+            },
+        }
+    }
+
+    #[test]
+    fn lag_reports_gap_then_retained_results_before_done() {
+        const MAX_ITEMS: usize = 4;
+        let mut events = Events::with_limits(1024, MAX_ITEMS);
+        let mut live = events.next;
+        for index in 0..MAX_ITEMS + 3 {
+            events.push(completed(index.to_string()));
+        }
+        events.closed = true;
+        assert!(matches!(
+            events.read(&mut live).as_deref(),
+            Some(CommandEvent::Gap { missed: 3 })
+        ));
+        for index in 3..MAX_ITEMS + 3 {
+            let event = events.read(&mut live).unwrap();
+            let CommandEvent::Completed { text, .. } = &*event else {
+                panic!("expected result")
+            };
+            assert_eq!(text, &index.to_string());
+        }
+        assert!(matches!(
+            events.read(&mut live).as_deref(),
+            Some(CommandEvent::Done)
+        ));
+        let mut joined_late = events.next;
+        assert!(matches!(
+            events.read(&mut joined_late).as_deref(),
+            Some(CommandEvent::Done)
+        ));
+
+        // Byte budget evicts older events while retaining at least the newest one.
+        let mut byte_bounded = Events::with_limits(1024, 16);
+        let mut cursor = byte_bounded.next;
+        byte_bounded.push(completed("a".repeat(600)));
+        byte_bounded.push(completed("b".repeat(600)));
+        assert!(matches!(
+            byte_bounded.read(&mut cursor).as_deref(),
+            Some(CommandEvent::Gap { missed: 1 })
+        ));
+        assert!(matches!(
+            byte_bounded.read(&mut cursor).as_deref(),
+            Some(CommandEvent::Completed { text, .. }) if text.len() == 600 && text.starts_with('b')
+        ));
+    }
+}

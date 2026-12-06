@@ -1,6 +1,6 @@
 # mcpm 命令文档
 
-mcpm 用于管理 Minecraft 服务端、客户端、Mod 与缓存。
+mcpm 用于管理 Minecraft 服务端、Velocity 代理节点、客户端、Mod 与缓存。
 
 [English](../docs/README.md)
 
@@ -8,9 +8,9 @@ mcpm 用于管理 Minecraft 服务端、客户端、Mod 与缓存。
 
 | 可执行程序 | 范围 | 示例 |
 | --- | --- | --- |
-| `mcpm`、`mcpm-server` | 服务端命令族 | `mcpm status` |
+| `mcpm`、`mcpm-server` | 服务端命令、`node` 命令族及自动路由命令（`info`、`launch`、`attach`、`status`、`logs`、`exec`、`stop`、`kill`、`wait`） | `mcpm status` / `mcpm node new ./proxy` |
 | `mcpmc`、`mcpm-client` | 本机客户端命令族 | `mcpmc list` |
-| `mcpm-tools` | 全量命令集合（`server`、`client`、`mods`、`cache`、`crash-report`、`customize`、`debug`） | `mcpm-tools mods list` |
+| `mcpm-tools` | 全量命令集合（`server`、`node`、`client`、`mods`、`cache`、`crash-report`、`customize`、`debug`） | `mcpm-tools node info ./proxy` |
 | `kaccod` | 远端执行与连接复用守护程序 | 参见 [kaccod 文档](../../kaccod/docs-zh/README.md) |
 
 ## 文档导航
@@ -18,6 +18,7 @@ mcpm 用于管理 Minecraft 服务端、客户端、Mod 与缓存。
 | 文档 | 内容 |
 | --- | --- |
 | [Server 命令族](server/README.md) | 服务端创建、登记、配置修改、日常运维、自动化控制与 Stash。 |
+| [Node 命令族（Velocity）](node/README.md) | Velocity 代理节点创建、手动/远端登记、`node.toml` 配置、日常运维与顶层自动路由。 |
 | [Mod 命令族](mods/README.md) | 独立 Mod 检查（`list`、`info`、`deps`、`digest`）、启停删除（`enable`、`disable`、`remove`）、依赖检查与依赖图（`check`、`dep-graph`）、缓存、备份与[远程 Mod 来源](mods/source.md)。 |
 | [Legacy 命令参考](legacy/README.md) | 尚未迁入新文档体系的 `client`、`cache`、`customize` 等参考文档。 |
 | [递归命令帮助：`debug all-help`](debug/all-help.md) | 导出当前可执行文件的完整命令树帮助。 |
@@ -86,17 +87,18 @@ flowchart LR
 
 ### 适用范围
 
-- **统一走 `Operation + Executor + kaccod`**：所有支持远端/Host 操作的命令，包括 `server` 全部命令、`mods`、`cache`、`crash-report` 与 `debug lock`。远端主机只需安装 `kaccod`。
+- **统一走 `Operation + Executor + kaccod`**：所有支持远端/Host 操作的命令，包括 `server` 与 `node` 全部命令、`mods`、`cache`、`crash-report` 与 `debug lock`。远端主机只需安装 `kaccod`。
 - **纯本机命令**：`client`（`list`、`check`、`launch`）、`customize` 以及 `debug` 的其余本机工具（`hello`、`palette`、`all-help`、`validate`）仅在本机运行，不接受 `--ssh`。
 
 ## 常用术语
 
 | 术语 | 含义 |
 | --- | --- |
-| **Host** | 实际存放目标文件或运行服务端的机器（本机或 SSH 远端）。 |
+| **Host** | 实际存放目标文件或运行服务端/节点的机器（本机或 SSH 远端）。 |
 | **服务端目录** | 存放 Minecraft 服务端文件的目录，经 `new` 或 `init` 登记后由 mcpm 管理。 |
-| **Local Server** | 工作区类型为 Local 的服务端目录（无 `.mcpm/mcpm.json` 的旧目录亦按 Local 处理）。 |
-| **Remote workspace** | 本机轻量目录，仅记录 SSH 连接与远端服务端路径，不存放服务端文件。 |
-| **登记** | 保存在 `.mcpm/mcpm.json` 和 `.mcpm/server.json` 中的工作区类型、连接信息与服务端身份。 |
-| **Loader** | 服务端 Mod 加载器（`fabric`、`forge`、`neoforge`）；`vanilla` 表示原版。 |
+| **Local Server** | 工作区类型为 `"server"` 的服务端目录（版本 1 `"local"` 及无 `.mcpm/mcpm.json` 的旧服务端目录亦按 Local Server 处理）。 |
+| **Velocity 节点（Node）** | 工作区类型为 `"node"` 的代理目录，包含 `.mcpm/node.json` 与 `node.toml`，可通过 `mcpm node` 或顶层自动路由命令管理。 |
+| **Remote workspace** | 本机轻量目录，仅在 `.mcpm/remote.json` 中记录 SSH 连接与远端路径；远端属于 Server 还是 Node 由远端 Host 现场解析。 |
+| **登记** | 保存在 `.mcpm/mcpm.json`（v2：`"server"` / `"node"` / `"remote"`）、`.mcpm/remote.json` 与领域元数据（`.mcpm/server.json` 或 `.mcpm/node.json`）中的工作区信息。 |
+| **Loader** | 服务端 Mod 加载器（`fabric`、`forge`、`neoforge`）或独立插件核心（`paper`、`purpur`、`folia`、`leaves`）；`vanilla` 表示原版。 |
 | **kaccod / link** | 远端执行程序（`kaccod serve`）与本机 SSH 连接复用进程（`kaccod link`）。 |

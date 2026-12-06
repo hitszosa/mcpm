@@ -19,7 +19,7 @@ impl Operation for Create {
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender.clone(), CreateEvent::Progress);
             let stash = tokio::task::spawn_blocking(move || {
-                let server = crate::workspace::inspect_local(input.path)?;
+                let server = crate::workspace::inspect_server(input.path)?;
                 let mut store = StashStore::write(&server)?;
                 let stash =
                     store.create(input.name, parallelism, |event| progress.emit(event))?;
@@ -45,7 +45,7 @@ impl Operation for Switch {
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender.clone(), SwitchEvent::Progress);
             let outcome = tokio::task::spawn_blocking(move || {
-                let server = crate::workspace::inspect_local(input.path)?;
+                let server = crate::workspace::inspect_server(input.path)?;
                 let mut store = StashStore::write(&server)?;
                 let outcome = store.switch(
                     &(&input.selector).into(),
@@ -80,7 +80,7 @@ impl Operation for Status {
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender.clone(), StatusEvent::Progress);
             let status = tokio::task::spawn_blocking(move || {
-                let server = crate::workspace::inspect_local(input.path)?;
+                let server = crate::workspace::inspect_server(input.path)?;
                 let store = StashStore::read(&server)?;
                 let status = store.status(parallelism, |event| progress.emit(event))?;
                 Ok::<_, anyhow::Error>(StatusComparison::from(&status))
@@ -105,7 +105,7 @@ impl Operation for Verify {
         Ok(StreamingOutput::new(move |sender| async move {
             let mut progress = Progress::new(sender, VerifyEvent::Progress);
             tokio::task::spawn_blocking(move || {
-                let server = crate::workspace::inspect_local(input.path)?;
+                let server = crate::workspace::inspect_server(input.path)?;
                 let store = StashStore::read(&server)?;
                 if let Err(error) = store.head() {
                     progress.send(VerifyEvent::HeadFailed(error.into()))?;

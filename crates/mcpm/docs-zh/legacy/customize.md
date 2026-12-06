@@ -34,7 +34,7 @@ primary = "Cyan"
 secondary = "Blue"
 ```
 
-样式按 ID 覆盖内置默认项，支持局部覆盖。面板新建和编辑的方案统一保存到 `styles/custom.toml`，该文件最后加载并按 ID 覆盖原样式，其他集合文件不被改写。删除导入方案时，其 ID 记录在 `styles/custom.toml` 顶层的 `deleted` 数组中，重启后仍不加载；重新创建同一 ID 会清除此记录。设置保存在 `settings.toml`，加载器颜色保存在 `loader_colors.toml`。各文件原子替换；重新序列化会移除所编辑文件的注释和原排版。
+样式按 ID 覆盖内置默认项，支持局部覆盖。面板新建和编辑的方案统一保存到 `styles/custom.toml`，该文件最后加载并按 ID 覆盖原样式，其他集合文件不被改写。删除导入方案时，其 ID 记录在 `styles/custom.toml` 顶层的 `deleted` 数组中，重启后仍不加载；重新创建同一 ID 会清除此记录。设置保存在 `settings.toml`，加载器与代理端颜色保存在 `loader_colors.toml`（在 `[loader_colors.console]` 与 `[loader_colors.tui]` 中定义各 Mod 加载器、插件核心及 `velocity` 配色，其中 `velocity` 默认在 Console 下为 `cyan`、在 TUI 下为 `Cyan`）。各文件原子替换；重新序列化会移除所编辑文件的注释和原排版。
 
 Console 颜色接受 black、red、green、yellow、blue、magenta、cyan、white，对应 bright_ 形式，以及 default_color。TUI 接受 crossterm 的 Black、DarkRed、DarkGreen、DarkYellow、DarkBlue、DarkMagenta、DarkCyan、Grey、DarkGrey、Red、Green、Yellow、Blue、Magenta、Cyan、White、Reset；首字母大写严格使用 TUI 命名，小写严格使用 Console 命名，例如 Red 与 red 表示不同亮度。设置界面统一显示 TUI 名称。`mcpm-tools debug palette` 可预览调色板。
 

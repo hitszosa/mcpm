@@ -4,7 +4,7 @@ use std::{fmt, fs::File, path::PathBuf};
 
 use anyhow::Result;
 use kacco_exec::operation::{Operation, StreamingOutput};
-use kacco_lib::local::mc::server::config::ServerLock;
+use kacco_lib::local::managed::journal::WorkspaceLock;
 use serde::{Deserialize, Serialize};
 
 /// Acquires a real server OS file lock, emits [`ServerLockEvent::Acquired`], and holds it
@@ -105,7 +105,7 @@ pub enum ServerLockEvent {
 }
 
 enum HeldLock {
-    Server { _lock: ServerLock },
+    Server { _lock: WorkspaceLock },
     Running { file: File, path: PathBuf },
 }
 
@@ -126,17 +126,17 @@ impl Drop for HeldLock {
 fn acquire(input: &ServerLockInput) -> Result<(HeldLock, PathBuf)> {
     match (input.name, input.mode) {
         (ServerLockName::Server, ServerLockMode::Exclusive) => {
-            let lock = ServerLock::acquire_write(&input.server)?;
+            let lock = WorkspaceLock::acquire_write(&input.server)?;
             let path = lock.path();
             Ok((HeldLock::Server { _lock: lock }, path))
         }
         (ServerLockName::Server, ServerLockMode::Shared) => {
-            let lock = ServerLock::acquire_existing_read(&input.server)?;
+            let lock = WorkspaceLock::acquire_existing_read(&input.server)?;
             let path = lock.path();
             Ok((HeldLock::Server { _lock: lock }, path))
         }
         (ServerLockName::Running, ServerLockMode::Exclusive) => {
-            let (file, path) = crate::server::shim::acquire_running_lock(&input.server, true)?;
+            let (file, path) = crate::shim::acquire_running_lock(&input.server, true)?;
             Ok((
                 HeldLock::Running {
                     file,
@@ -146,7 +146,7 @@ fn acquire(input: &ServerLockInput) -> Result<(HeldLock, PathBuf)> {
             ))
         }
         (ServerLockName::Running, ServerLockMode::Shared) => {
-            let (file, path) = crate::server::shim::acquire_running_lock(&input.server, false)?;
+            let (file, path) = crate::shim::acquire_running_lock(&input.server, false)?;
             Ok((
                 HeldLock::Running {
                     file,
@@ -207,12 +207,12 @@ mod tests {
             }
         );
         assert!(
-            ServerLock::acquire_write(root.path()).is_err(),
+            WorkspaceLock::acquire_write(root.path()).is_err(),
             "exclusive server lock must block concurrent writes while stream is open"
         );
         drop(server_stream);
         tokio::task::yield_now().await;
-        let reacquired = ServerLock::acquire_write(root.path())
+        let reacquired = WorkspaceLock::acquire_write(root.path())
             .expect("server lock must be released once stream is dropped");
         drop(reacquired);
 
@@ -239,12 +239,12 @@ mod tests {
             }
         );
         assert!(
-            crate::server::shim::ensure_inactive_readonly(root.path()).is_err(),
+            crate::shim::ensure_inactive_readonly(root.path()).is_err(),
             "exclusive running lock must block ensure_inactive_readonly while stream is open"
         );
         drop(running_stream);
         tokio::task::yield_now().await;
-        crate::server::shim::ensure_inactive_readonly(root.path())
+        crate::shim::ensure_inactive_readonly(root.path())
             .expect("running lock must be released once stream is dropped");
     }
 }

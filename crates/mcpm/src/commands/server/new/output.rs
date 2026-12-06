@@ -29,7 +29,7 @@ pub(super) fn write(
     requested_loader: Option<&LoaderRequest>,
 ) -> Result<()> {
     let mut stdout = io::stdout().lock();
-    super::super::git_output::write_git(&mut stdout, info.git.as_ref())?;
+    crate::display::workspace::write_git(&mut stdout, info.git.as_ref())?;
     crate::display::server::write_snapshot(&mut stdout, &info.server, full_command, remote)?;
     if terminal::stdout_is_tty() {
         let mut output = ConsoleWriter::new(&mut stdout);
