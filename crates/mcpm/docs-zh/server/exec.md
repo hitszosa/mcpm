@@ -2,6 +2,8 @@
 
 `mcpm exec` 在不进入 `attach` 界面的情况下向正在运行的服务端发送 Minecraft 命令，适合脚本编排与自动化运维。
 
+> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm exec` 自动路由至 [Velocity 节点命令执行](../node/operations.md#mcpm-node-exec)（通过 Java `stdin` 投递；传入 `-r`/`--require-rcon` 报错）。
+
 目标选择见 [README](README.md)。
 
 ## 命令形式

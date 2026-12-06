@@ -23,7 +23,7 @@ Current registrations use `.mcpm/server.json` **version 5** with a closed `Loade
 
 RCON uses `server.properties` in the server directory. Results distinguish Disabled, Enabled, invalid RCON fields, and an invalid properties document. Enabled contains only the port and a masked password: the first character plus `****` for passwords of at least two characters, otherwise `****`.
 
-`server.info`, `server.init`, `server.new`, Remote initialization preparation, and upgrade results share one complete server-information constructor. It reads configuration-file status and masked RCON information consistently. Pre-upgrade inspection of legacy registrations remains identity-only.
+`server.info`, `server.init`, `server.new`, Remote initialization preparation, and upgrade results share one complete server-information constructor. It reads configuration-file status and masked RCON information consistently. Pre-upgrade inspection of legacy registrations remains identity-only. For auto-routing `info` across `Server` and `Node` workspaces, see unified [`info`](../workspace.md#unified-host-info-operationsinfoinfo).
 
 ## `server.metadata.upgrade.prepare` & `server.metadata.upgrade.apply`
 

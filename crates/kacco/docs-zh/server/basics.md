@@ -27,7 +27,7 @@
 
 RCON 使用服务端目录的 `server.properties`。结果区分 Disabled、Enabled、RCON 字段解析失败和 properties 文件解析失败；Enabled 仅携带端口及脱敏密码。密码至少有两个字符时返回首字符加 `****`，否则返回 `****`。
 
-`server.info`、`server.init`、`server.new`、Remote 初始化准备和升级结果共用完整的服务端信息构造入口，统一读取配置文件状态和脱敏 RCON 信息。旧登记的升级前检查仍只读取身份。
+`server.info`、`server.init`、`server.new`、Remote 初始化准备和升级结果共用完整的服务端信息构造入口，统一读取配置文件状态和脱敏 RCON 信息。旧登记的升级前检查仍只读取身份。跨 `Server` 与 `Node` 自动路由的统一检查操作见 [`info`](../workspace.md#统一-host-infooperationsinfoinfo)。
 
 ## `server.metadata.upgrade.prepare` 与 `server.metadata.upgrade.apply`
 

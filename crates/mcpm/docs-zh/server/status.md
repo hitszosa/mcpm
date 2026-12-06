@@ -2,6 +2,8 @@
 
 `mcpm status` 查询服务端当前的托管运行状态，包括生命周期、进程信息、端口监听、RCON 状态与在线监听器数量。该命令为只读操作，适用于后台运行后的日常检查、故障排查和脚本监控。
 
+> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm status` 自动路由至 [Velocity 节点状态](../node/operations.md#mcpm-node-status)（展示代理端口与 Java 监听，不含 RCON 与崩溃报告字段）。
+
 目标选择见 [README](README.md)。
 
 ## 命令形式
@@ -83,7 +85,7 @@ Listeners: 2
 计划游戏端口按以下优先级确定：
 
 1. **启动参数（`argument`）**：来自 `conf.toml` 中的 `server.port`、启动时的 `-p` / `-O` 覆盖，或附加参数中明确的 `--port`。
-2. **服务端配置（`properties`）**：启动参数未指定端口且参数边界明确时，读取 Java 工作目录下 `server.properties` 中的 `server-port`。
+2. **服务端配置（`properties`）**：启动参数未指定端口且参数边界明确时，读取 Java 工作目录下 `server.properties` 中的 `server-port`。若首次启动瞬间 `server.properties` 尚未生成，待服务端写入该文件后，后续 `status` 查询会自动读取 `server-port`。
 
 端口值为 `0`、非法值、未配置，或附加参数包含未识别选项时，计划游戏端口显示为 `unknown`。
 

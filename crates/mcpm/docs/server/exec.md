@@ -2,6 +2,8 @@
 
 `mcpm exec` sends Minecraft server commands to a running managed server without entering the interactive `attach` interface.
 
+> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `mcpm exec` automatically routes to [Velocity Node exec](../node/operations.md#mcpm-node-exec) over Java `stdin` (passing `-r`/`--require-rcon` returns an error).
+
 See [README](README.md) for target selection.
 
 ## Usage

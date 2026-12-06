@@ -2,6 +2,8 @@
 
 `mcpm launch` starts a Minecraft server. `mcpm attach` connects to a running server. Both use the same log, status, and command interface.
 
+> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `mcpm launch` and `mcpm attach` automatically route to [Velocity Node launch/attach](../node/operations.md#mcpm-node-launch) (rejecting Server-only flags such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, and `--mirror-timeout`).
+
 ## Quick start
 
 ```sh
@@ -72,6 +74,7 @@ See [Authentication](#authentication) for configuration details.
 | `-c`, `--communication <MODE>` | Command channel: `auto` (default), `rcon`, or `stdin`. |
 | `-D`, `--detach` | Print a run ID and return without entering the interactive interface. |
 | `-w`, `--wait [STATE]` | With `-D`, wait until the server reaches `done` (default) or `rcon` before printing the run ID and returning. |
+| `--wait-timeout <DURATION>` | Maximum time to wait for `--wait` (for example `30s`, `2m`, `500ms`). Requires `--wait`. |
 | `--no-ui` | Use Console/Raw output instead of the TUI input area. |
 | `--input-height <LINES>` | Initial TUI input height, at least 3 lines. Defaults to 4. |
 

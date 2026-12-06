@@ -20,7 +20,7 @@
 
 - 父目录必须已存在，目标必须不存在或为空目录；拒绝文件和符号链接。
 - `Prepare` 不写磁盘，供调用方在安装前完成 EULA 确认。
-- `Install` 下载并校验 `server.jar`，执行目标专属初始化，写入 `eula.txt`，按需生成 RCON 配置，准备 Git、发布启动配置，并登记 `.mcpm/server.json`（版本 5）与 Local 工作区。
+- `Install` 下载并校验 `server.jar`，执行目标专属初始化，写入 `eula.txt`，按需生成 RCON 配置，准备 Git、发布启动配置，并登记 `.mcpm/server.json`（版本 5）与 `.mcpm/mcpm.json` v2（`"server"`）工作区清单。
 - 下载或初始化失败时保留已写入的文件，并在错误中标明失败阶段。
 
 ## Mod 加载器（`NewTarget::Vanilla`）

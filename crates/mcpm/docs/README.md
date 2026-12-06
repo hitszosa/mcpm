@@ -1,6 +1,6 @@
 # mcpm command documentation
 
-mcpm manages Minecraft servers, clients, mods, and caches.
+mcpm manages Minecraft servers, Velocity proxy nodes, clients, mods, and caches.
 
 [简体中文](../docs-zh/README.md)
 
@@ -8,9 +8,9 @@ mcpm manages Minecraft servers, clients, mods, and caches.
 
 | Executable | Scope | Example |
 | --- | --- | --- |
-| `mcpm`, `mcpm-server` | Server command family | `mcpm status` |
+| `mcpm`, `mcpm-server` | Server commands, `node` command family, and auto-routing (`info`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`) | `mcpm status` / `mcpm node new ./proxy` |
 | `mcpmc`, `mcpm-client` | Local client command family | `mcpmc list` |
-| `mcpm-tools` | Complete command tree (`server`, `client`, `mods`, `cache`, `crash-report`, `customize`, `debug`) | `mcpm-tools mods list` |
+| `mcpm-tools` | Complete command tree (`server`, `node`, `client`, `mods`, `cache`, `crash-report`, `customize`, `debug`) | `mcpm-tools node info ./proxy` |
 | `kaccod` | Remote execution and SSH multiplexing daemon | See [kaccod docs](../../kaccod/docs/README.md) |
 
 ## Documentation map
@@ -18,6 +18,7 @@ mcpm manages Minecraft servers, clients, mods, and caches.
 | Document | Scope |
 | --- | --- |
 | [Server commands](server/README.md) | Server creation, registration, configuration updates, operations, automation, and stash snapshots. |
+| [Node commands (Velocity)](node/README.md) | Velocity proxy creation, manual/remote registration, `node.toml` configuration, operations, and top-level auto-routing. |
 | [Mod commands](mods/README.md) | Standalone mod inspection (`list`, `info`, `deps`, `digest`), lifecycle (`enable`, `disable`, `remove`), dependency check and graph (`check`, `dep-graph`), caching, backups, and [remote mod sources](mods/source.md). |
 | [Legacy command reference](legacy/README.md) | Reference docs not yet migrated to the new layout (`client`, `cache`, `customize`, and others). |
 | [Recursive command help: `debug all-help`](debug/all-help.md) | Export long help for every command in the active binary. |
@@ -86,17 +87,18 @@ flowchart LR
 
 ### Coverage
 
-- **Runs on `Operation + Executor + kaccod`**: all remote/Host-capable commands, including all `server` commands, `mods`, `cache`, `crash-report`, and `debug lock`. Remote hosts only need `kaccod`.
+- **Runs on `Operation + Executor + kaccod`**: all remote/Host-capable commands, including all `server` and `node` commands, `mods`, `cache`, `crash-report`, and `debug lock`. Remote hosts only need `kaccod`.
 - **Local-only commands**: `client` (`list`, `check`, `launch`), `customize`, and local `debug` utilities (`hello`, `palette`, `all-help`, `validate`) run purely locally and do not accept `--ssh`.
 
 ## Terms
 
 | Term | Meaning |
 | --- | --- |
-| **Host** | Machine that holds the target files or runs the server (local machine or SSH remote). |
+| **Host** | Machine that holds the target files or runs the server/node (local machine or SSH remote). |
 | **Server directory** | Directory containing Minecraft server files registered through `new` or `init`. |
-| **Local Server** | Server workspace of type Local (legacy directories without `.mcpm/mcpm.json` are treated as Local). |
-| **Remote workspace** | Lightweight local directory storing an SSH connection and remote server path without local server files. |
-| **Registration** | Workspace type, remote connection, and server identity stored in `.mcpm/mcpm.json` and `.mcpm/server.json`. |
-| **Loader** | Server mod loader (`fabric`, `forge`, `neoforge`); `vanilla` denotes an unmodded server. |
+| **Local Server** | Server workspace of type `"server"` (version 1 `"local"` and legacy directories without `.mcpm/mcpm.json` are also treated as Local Server). |
+| **Velocity Node** | Proxy workspace of type `"node"` containing `.mcpm/node.json` and `node.toml`, managed through `mcpm node` or auto-routed top-level commands. |
+| **Remote workspace** | Lightweight local directory storing `.mcpm/remote.json` (SSH connection and remote path); whether the remote target is a Server or Node is resolved on the remote Host. |
+| **Registration** | Workspace type (`.mcpm/mcpm.json` v2: `"server"`, `"node"`, or `"remote"`), remote connection (`.mcpm/remote.json`), and domain identity (`.mcpm/server.json` or `.mcpm/node.json`). |
+| **Loader** | Server mod loader (`fabric`, `forge`, `neoforge`) or standalone plugin core (`paper`, `purpur`, `folia`, `leaves`); `vanilla` denotes an unmodded server. |
 | **kaccod / link** | Remote worker (`kaccod serve`) and local SSH connection multiplexer (`kaccod link`). |

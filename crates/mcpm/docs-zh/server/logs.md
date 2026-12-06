@@ -2,6 +2,8 @@
 
 `mcpm logs` 以只读方式查看或持续跟随托管运行产生的日志，支持正在运行的服务端以及最近一次已退出的留存日志。
 
+> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm logs` 自动路由至 [Velocity 节点日志](../node/operations.md#mcpm-node-logs)。
+
 目标选择见 [README](README.md)。
 
 ## 命令形式

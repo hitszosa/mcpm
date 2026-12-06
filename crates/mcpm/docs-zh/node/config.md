@@ -1,0 +1,169 @@
+# `node.toml` 配置参考
+
+`node.toml` 是本机 Velocity 节点工作区唯一的 mcpm 托管配置文件，统一声明 Java 运行时、启动入口、进程工作目录与环境变量、Netty/JVM 参数、单次启动代理命令行覆盖以及条件自动重启规则。
+
+[English](../../docs/node/config.md)
+
+## 完整模板
+
+`mcpm node new` 会生成带注释的 `node.toml`，默认仅启用 `version = 1` 与 `[entry]`。处于注释状态或省略的可选配置项不会生成任何隐式 JVM 或代理参数。
+
+```toml
+# Optional. Node configuration format version; omitted means 1.
+version = 1
+
+[java]                                # Optional table.
+# executable = "java"                 # Omit to use Host default / PATH; relative paths resolve from node root.
+                                      # Velocity 4.x requires Java 21+.
+
+[entry]                               # Required table.
+type = "jar"                          # "jar", "class", or "module".
+path = "velocity.jar"                 # Resolved from workingDirectory (default ".").
+
+[process]                             # Optional process environment & working directory.
+# workingDirectory = "."              # Must be relative to the node workspace root.
+# environment = { TZ = "Asia/Shanghai" }
+
+[jvm]                                 # Optional flat JVM settings tailored for Netty proxy workloads.
+# initialHeap = "512M"                # Emits -Xms
+# maximumHeap = "1G"                  # Emits -Xmx
+# maxDirectMemory = "512M"            # Emits -XX:MaxDirectMemorySize (Netty off-heap packet buffer limit)
+# collector = "g1"                    # Optional: serial, parallel, g1, zgc, shenandoah, or epsilon
+# alwaysPreTouch = true               # Emits +/-AlwaysPreTouch
+extraArguments = [                    # Appended in order after structured JVM flags.
+    # PaperMC recommended Velocity G1GC flags (uncomment with collector = "g1"):
+    # "-XX:G1HeapRegionSize=4M",
+    # "-XX:+UnlockExperimentalVMOptions",
+    # "-XX:+ParallelRefProcEnabled",
+    # "-XX:MaxInlineLevel=15",
+]
+
+[proxy]                               # Optional per-launch CLI overrides (never modifies velocity.toml).
+# port = 25577                        # Integer 1..=65535; emits --port <PORT> to override `bind` port for this run.
+extraArguments = []                   # Additional Velocity CLI arguments appended after generated options.
+
+# Conditional auto-restart rules ([[restart_on]]).
+# Omit all [[restart_on]] blocks to disable auto-restart.
+# Valid Velocity exit_type matchers: "crash" (default), "exit", "killed_by_user", "killed_by_kacco", "any".
+
+# [[restart_on]]
+# name = "crash-backoff"
+# type = "backoff"
+# exit_type = "crash"
+# initial_delay = "3s"
+# max_delay = "2m"
+# multiplier = 2.0
+# reset_after = "5m"
+# max_consecutive = 5
+```
+
+校验时会拒绝任何未知字段。
+
+## 字段说明
+
+### 顶层与 `[java]`
+
+| 键 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `version` | 整数 | 否 | 配置格式版本，必须为 `1`（省略时默认为 `1`）。 |
+| `java.executable` | 字符串 | 否 | Java 可执行文件名（在应用 `process.environment` 后经 `PATH` 查找）、绝对路径，或相对节点根目录的路径；省略时使用 Host 默认值。Velocity 4.x 需要 Java 21+。 |
+
+### `[entry]`
+
+必填表，指定 Java 启动 Velocity 的入口：
+
+| `type` | 必填键 | 可选键 | 说明 |
+| --- | --- | --- | --- |
+| `"jar"` | `path` | — | 以 `-jar <path>` 启动，路径相对 `process.workingDirectory` 解析。 |
+| `"class"` | `mainClass` | — | 直接启动 `<mainClass>`（在 `jvm.extraArguments` 中提供 `-cp` / `--class-path`）。 |
+| `"module"` | `module` | `mainClass` | 以 `-m <module>` 或 `-m <module>/<mainClass>` 启动。 |
+
+除非 `jvm.extraArguments` 包含 `--disable-@files`，否则禁止在 `[entry]` 中引用实机 Java `@argfile`。
+
+### `[process]`
+
+| 键 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `process.workingDirectory` | 字符串 | 否 | Java 工作目录，必须为相对节点根目录的路径，默认 `.`。原生 `velocity.toml` 按此目录定位。 |
+| `process.environment` | 表（`string -> string`） | 否 | 合并到 Java 进程环境的显式环境变量覆盖；变量名不得为空或包含 `=`。 |
+
+### `[jvm]`
+
+面向 Netty 代理负载设计的扁平 JVM 配置表。结构化参数按以下顺序生成，随后原样追加 `jvm.extraArguments`（不做 Shell 展开）：
+
+| 键 | 类型 | 生成的参数 | 说明 |
+| --- | --- | --- | --- |
+| `jvm.initialHeap` | 字符串 | `-Xms<VALUE>` | 初始堆内存（如 `"512M"`）。 |
+| `jvm.maximumHeap` | 字符串 | `-Xmx<VALUE>` | 最大堆内存（如 `"1G"`）。 |
+| `jvm.maxDirectMemory` | 字符串 | `-XX:MaxDirectMemorySize=<VALUE>` | 限制 Netty 堆外数据包缓冲区内存。 |
+| `jvm.collector` | 字符串 | `-XX:+Use<GC>` | 可选值：`serial`、`parallel`、`g1`、`zgc`、`shenandoah`、`epsilon`。 |
+| `jvm.alwaysPreTouch` | 布尔值 | `-XX:+AlwaysPreTouch` / `-XX:-AlwaysPreTouch` | 为 `true` 时在启动阶段预触碰堆内存页。 |
+| `jvm.extraArguments` | 字符串数组 | 原样追加 | 数组中的每个元素对应一个独立 argv 参数。 |
+
+### `[proxy]`
+
+单次启动生效的 Velocity 命令行选项，仅作用于 Java 启动命令行，不会修改 `velocity.toml`：
+
+| 键 | 类型 | 生成的参数 | 说明 |
+| --- | --- | --- | --- |
+| `proxy.port` | 整数（`1`–`65535`） | `--port <PORT>` | 为本次启动覆盖 `velocity.toml` 中的 `bind` 端口。 |
+| `proxy.extraArguments` | 字符串数组 | 原样追加 | 附加 Velocity 启动参数（如 `["--haproxy-protocol"]`），追加在 `--port` 之后。 |
+
+## CLI 快捷参数与覆盖
+
+`[java]`、`[jvm]`、`[proxy]` 下的所有结构化字段均可在 [`launch`](operations.md#mcpm-node-launch) 时通过 `-O KEY=VALUE` 临时覆盖，或在 [`node init`](setup.md#mcpm-node-init) 时通过 `-c KEY=VALUE` 写入初始模板。常用项提供快捷选项：
+
+| CLI 选项 | 对应 `node.toml` 字段 | 行为 |
+| --- | --- | --- |
+| `-j`, `--java <EXECUTABLE>` | `java.executable` | 指定 Java 可执行文件。 |
+| `-m`, `--memory <[INITIAL:]MAXIMUM>` | `jvm.initialHeap` / `jvm.maximumHeap` | 设置 `jvm.maximumHeap`；使用 `INITIAL:MAXIMUM` 时同时设置初始堆与最大堆。 |
+| `-G`, `--gc <COLLECTOR>` | `jvm.collector` | 指定垃圾回收器（`serial`、`parallel`、`g1`、`zgc`、`shenandoah`、`epsilon`）。 |
+| `-E`, `--extra <ARGUMENT>` | `jvm.extraArguments` | 在 `-O` 列表操作之后原样追加一个 JVM 参数。 |
+| `-p`, `--port <PORT>` | `proxy.port` | 指定 Velocity `--port` 端口覆盖（`1`–`65535`）。 |
+| `-O`, `--override <KEY=VALUE>` | `[java]`、`[jvm]`、`[proxy]` 下任意字段 | `=` 设置标量或向列表追加；`+=` / `+` 追加列表项；`:=` 替换或清空列表。 |
+
+同一标量字段在单次调用中（含快捷选项与 `-O`）只能设置一次。
+
+## 条件自动重启（`[[restart_on]]`）
+
+省略全部 `[[restart_on]]` 块即禁用自动重启。配置后，Java 进程退出时会自上而下依次求值，首条匹配的规则决定执行 `restart`（默认）或 `stop`。
+
+### 支持的策略类型
+
+| `type` | 主要字段 | 行为 |
+| --- | --- | --- |
+| `"simple"` | `exit_type`、`exit_codes`、`max_runs`、`window`、`delay`、`action` | 固定延迟（默认 `5s`）重启，可选滑动时间窗口内的最大次数限制。 |
+| `"backoff"` | `exit_type`、`exit_codes`、`initial_delay`、`max_delay`、`multiplier`、`reset_after`、`max_consecutive`、`action` | 连续崩溃按指数退避延长等待时间，运行稳定超过 `reset_after` 后重置计数。 |
+| `"custom"` | `condition`（CEL 布尔表达式）、`delay`、`action` | 根据退出事件与历史记录求值 CEL 表达式。 |
+
+每条规则可指定唯一的 `name`（默认 `#1`、`#2` 等）与 `action`（`"restart"` 或 `"stop"`）。
+
+### Velocity 退出分类与有效 `exit_type`
+
+Velocity 仅根据进程级退出状态进行分类：
+
+| 退出结果 | 分类（`exit_type`） | 含义 |
+| --- | --- | --- |
+| 退出码 `0` | `"exit"` | 正常关停（例如通过 `shutdown`、`end` 或 `mcpm stop`）。 |
+| 非零退出码或非 `SIGKILL` 信号 | `"crash"` | 异常终止或启动配置错误退出。 |
+| 通过 `mcpm kill` / `@kill` 强杀 | `"killed_by_kacco"`（别名 `"killed_by_mcpm"`） | 由 mcpm 主动强制终止。 |
+| 外部 `SIGKILL`（信号 `9`） | `"killed_by_user"` | 被外部进程终止（如手动 `kill -9` 或 Linux OOM Killer）。 |
+
+`node.toml` 允许的 `exit_type` 匹配项（支持单个字符串或数组，默认 `"crash"`）：
+
+- `"crash"`
+- `"exit"`
+- `"killed_by_user"`
+- `"killed_by_kacco"`（兼容别名 `"killed_by_mcpm"`）
+- `"any"`
+
+Minecraft 崩溃报告专属匹配项（`"watchdog"` 与 `"other_crash"`）会在校验 `node.toml` 时直接报错拒绝。
+
+## 与原生 Velocity 文件的分工
+
+mcpm 负责 `node.toml` 与 `.mcpm/node.json`，原生代理配置由 Velocity 自行管理：
+
+- **不代生 `velocity.toml` 与 `forwarding.secret`**：`mcpm node new` 和 `mcpm node init` 不会创建或改写这两个文件；Velocity 会在首次启动时按当前版本的 `config-version` 原生生成。
+- **只读检查**：`node info` 容错读取 `<workingDirectory>/velocity.toml`，仅展示 `bind`、`player-info-forwarding-mode`、`[servers]` 子服名、`try` 顺序以及 `forwarding-secret-file`（默认 `forwarding.secret`）在工作区根目录内的存在状态（`present`、`missing` 或 `outside workspace`；Raw 下为 `outside_workspace`）。密钥文件内容绝不被读取或输出。
+- **`status` 端口回退**：当 `proxy.port` 与 `proxy.extraArguments` 均未指定端口时，`status` 读取 `<workingDirectory>/velocity.toml` 中的 `bind` 作为计划代理端口。
+- **启动覆盖不落盘**：`proxy.port` 与 `-p` 仅在 Java 启动命令行传入 `--port <PORT>`，不修改 `velocity.toml`。

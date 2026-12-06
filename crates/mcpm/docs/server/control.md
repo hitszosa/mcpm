@@ -2,6 +2,8 @@
 
 `mcpm stop`, `mcpm kill`, and `mcpm wait` provide non-interactive lifecycle control and event-driven state synchronization alongside `mcpm launch -D`, [`mcpm logs`](logs.md), [`mcpm exec`](exec.md), and [`mcpm status`](status.md).
 
+> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `stop` (sends `shutdown`), `kill`, and `wait` automatically route to [Velocity Node operations](../node/operations.md#mcpm-node-stop) (`wait -u rcon` returns an error).
+
 See [README](README.md) for target selection.
 
 ## `mcpm stop`

@@ -8,6 +8,8 @@
 mcpm info [OPTIONS] [PATH]
 ```
 
+当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm info` 自动路由至 [Velocity 节点信息](../node/setup.md#mcpm-node-info)（对节点工作区传入 `-u`/`--upgrade` 会报错拒绝）。
+
 ### 参数
 
 | 参数 | 说明 |
@@ -137,7 +139,7 @@ Upgrade and replace unsupported loader with Unrecognized? [y(es)/C(ancel)]
 
 ## `mcpm init`
 
-为已有服务端登记，或创建指向已有服务端的 Remote 工作区。
+为已有 Minecraft 服务端登记，或创建指向已有服务端的 Remote 工作区。`mcpm init` 始终面向 Minecraft 服务端；登记 Velocity 代理节点请使用 [`mcpm node init`](../node/setup.md#mcpm-node-init)。
 
 登记成功后，如果服务端缺少 `launch.toml`，Console 会提示如何导入启动脚本或手动设置启动入口。Raw 不显示此提示。
 
@@ -221,7 +223,7 @@ Console 从控制终端读取输入。每个候选显示脚本位置、主类、
 | 文件 | 内容 |
 | --- | --- |
 | `.mcpm/server.json` | v5 服务端身份。 |
-| `.mcpm/mcpm.json` | Local 工作区类型。 |
+| `.mcpm/mcpm.json` | 工作区清单（版本 2，`"type": "server"`）。 |
 | `.mcpm/.gitignore` | 元数据忽略规则。 |
 | `launch.toml` | 入口、固定参数、工作目录和显式环境变量覆盖。 |
 | `conf.toml` | 识别出的 Java、内存、GC、JVM 调优参数（`-XX:` / `-X*`，未结构化的项写入 `jvm.extraArguments`）和服务端选项。 |
@@ -313,7 +315,7 @@ mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force
 登记顺序：
 
 1. 在 SSH 主机上校验目标是已登记的 Local Server，并准备 Git。
-2. 在本机写入连接登记：SSH 命令、可选 kaccod 路径和远端目录。
+2. 在本机写入连接登记（`.mcpm/remote.json` v1 与 `.mcpm/mcpm.json` v2 `"type": "remote"`）：SSH 命令、可选 kaccod 路径和远端目录。
 
 要沿用已保存的连接初始化服务端，请不带 `--remote`，使用脚本识别或手动初始化模式。
 

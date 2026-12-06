@@ -2,6 +2,8 @@
 
 `mcpm stop`、`mcpm kill` 和 `mcpm wait` 提供非交互的服务端生命周期控制与同步等待，适合与 `mcpm launch -D`、[`mcpm logs`](logs.md)、[`mcpm exec`](exec.md) 及 [`mcpm status`](status.md) 组合使用。
 
+> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`stop`（发送 `shutdown`）、`kill` 与 `wait` 自动路由至 [Velocity 节点运维](../node/operations.md#mcpm-node-stop)（`wait -u rcon` 报错拒绝）。
+
 目标选择见 [README](README.md)。
 
 ## `mcpm stop`

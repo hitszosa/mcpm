@@ -2,6 +2,8 @@
 
 `mcpm launch` 启动 Minecraft 服务端；`mcpm attach` 连接已经运行的服务端。两者使用同一套日志、状态和命令界面。
 
+> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm launch` 与 `mcpm attach` 自动路由至 [Velocity 节点启动与连接](../node/operations.md#mcpm-node-launch)（传入 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout` 等服务端专属选项时报错）。
+
 ## 快速开始
 
 ```sh
@@ -72,6 +74,7 @@ mcpm launch [OPTIONS]
 | `-c`, `--communication <MODE>` | 命令通道：`auto`（默认）、`rcon` 或 `stdin`。 |
 | `-D`, `--detach` | 启动后输出运行 ID 并返回，不进入交互界面。 |
 | `-w`, `--wait [STATE]` | 配合 `-D` 使用，等待服务端到达 `done`（默认）或 `rcon` 后再输出运行 ID 并返回。 |
+| `--wait-timeout <DURATION>` | `--wait` 的最长等待时长（如 `30s`、`2m`、`500ms`）；要求配合 `--wait`。 |
 | `--no-ui` | 使用 Console/Raw 输出，不显示 TUI 输入区。 |
 | `--input-height <LINES>` | TUI 输入区初始高度，最小 3 行，默认 4。 |
 

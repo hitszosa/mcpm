@@ -2,6 +2,8 @@
 
 `mcpm logs` inspects or follows managed server output in read-only mode, covering both live runs and retained logs from the most recent exited run.
 
+> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `mcpm logs` automatically routes to [Velocity Node logs](../node/operations.md#mcpm-node-logs).
+
 See [README](README.md) for target selection.
 
 ## Usage

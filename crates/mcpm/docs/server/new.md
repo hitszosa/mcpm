@@ -1,6 +1,6 @@
 # `mcpm new`
 
-Create a Minecraft server in a new or empty directory: either a Vanilla server (optionally with a mod loader) or a standalone server core (`paper`, `purpur`, `folia`, or `leaves`).
+Create a Minecraft server in a new or empty directory: either a Vanilla server (optionally with a mod loader) or a standalone server core (`paper`, `purpur`, `folia`, or `leaves`). To create a Velocity proxy node instead, use [`mcpm node new`](../node/setup.md#mcpm-node-new).
 
 ```text
 mcpm new [OPTIONS] [DIR_PATH]
@@ -48,7 +48,7 @@ server/
 ├── conf.toml           # User configuration (nogui enabled by default)
 └── .mcpm/
     ├── server.json     # Server identity (version 5)
-    └── mcpm.json       # Local workspace registration
+    └── mcpm.json       # Workspace registration (version 2, type: "server")
 ```
 
 - **Mod loaders (`forge`, `fabric`, `neoforge`)**: Installed onto the newly created Vanilla server, adding runtime files (such as `libraries/` and launcher JARs) and updating `.mcpm/server.json` and `launch.toml`.
