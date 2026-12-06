@@ -15,6 +15,7 @@ pub mod http;
 pub mod loader;
 pub mod mojang;
 pub mod sources;
+pub mod velocity;
 
 pub use catalog::{Catalog, CatalogEndpoint};
 pub use http::{

@@ -2,14 +2,7 @@
 
 use crate::local::mc::server::authlib_injector;
 
-/// Actual preparation boundaries, without an estimated overall percentage.
-#[derive(Debug, Clone, Copy)]
-pub enum Stage {
-    Configuration,
-    LocalChecks,
-    JavaCapabilities,
-    Ready,
-}
+pub use crate::local::managed::process::Stage;
 
 /// Synchronous observation of preparation, including nested authentication work.
 /// Observer errors abort preparation; returning a plan never implies Minecraft readiness.

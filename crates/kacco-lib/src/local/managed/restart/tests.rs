@@ -1,9 +1,9 @@
 //! Focused tests for restart policy decoding, validation, backoff progression, and CEL evaluation.
 
 use super::*;
-use crate::local::mc::{
-    crash_report::{CrashReportAnalysis, CrashReportType},
-    server::launch::LaunchExit,
+use crate::local::{
+    managed::process::LaunchExit,
+    mc::crash_report::{CrashReportAnalysis, CrashReportType},
 };
 use chrono::DateTime;
 use serde::Deserialize;

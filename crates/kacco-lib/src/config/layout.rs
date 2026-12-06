@@ -95,13 +95,14 @@ impl AppLayout {
         component.eq_ignore_ascii_case(&self.meta_dir_name)
     }
 
-    /// Checks whether a single path component matches a reserved server-root entry
-    /// (`<meta_dir_name>`, `<workspace_manifest_name>`, `conf.toml`, or `launch.toml`).
+    /// Checks whether a single path component matches a reserved workspace-root entry
+    /// (`<meta_dir_name>`, `<workspace_manifest_name>`, `conf.toml`, `launch.toml`, or `node.toml`).
     pub fn is_reserved_server_root_entry(&self, component: &OsStr) -> bool {
         component.eq_ignore_ascii_case(&self.meta_dir_name)
             || component.eq_ignore_ascii_case(&self.workspace_manifest_name)
             || component.eq_ignore_ascii_case("conf.toml")
             || component.eq_ignore_ascii_case("launch.toml")
+            || component.eq_ignore_ascii_case("node.toml")
     }
 }
 

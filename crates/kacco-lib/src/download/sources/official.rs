@@ -12,7 +12,7 @@ use crate::download::{
     },
     core::{CoreKind, leaves, papermc, purpur},
     loader::{fabric, forge, neoforge},
-    mojang,
+    mojang, velocity,
 };
 
 /// Official upstream catalog protocol for all supported download targets.
@@ -82,6 +82,14 @@ impl OfficialCatalog {
         build: &str,
     ) -> Result<CatalogEndpoint<PurpurBuildDetail>> {
         purpur::official_build_detail_endpoint(&OfficialEndpoints::default(), mc, build)
+    }
+
+    pub fn velocity_versions_endpoint() -> Result<CatalogEndpoint<CoreVersionList>> {
+        velocity::official_versions_endpoint(&OfficialEndpoints::default())
+    }
+
+    pub fn velocity_builds_endpoint(version: &str) -> Result<CatalogEndpoint<Vec<CoreBuildEntry>>> {
+        velocity::official_builds_endpoint(&OfficialEndpoints::default(), version)
     }
 }
 
@@ -154,6 +162,20 @@ impl Catalog for OfficialCatalog {
             &self.endpoints,
             mc,
             build,
+        )?))
+    }
+
+    fn velocity_versions(&self) -> Result<Option<CatalogEndpoint<CoreVersionList>>> {
+        Ok(Some(velocity::official_versions_endpoint(&self.endpoints)?))
+    }
+
+    fn velocity_builds(
+        &self,
+        version: &str,
+    ) -> Result<Option<CatalogEndpoint<Vec<CoreBuildEntry>>>> {
+        Ok(Some(velocity::official_builds_endpoint(
+            &self.endpoints,
+            version,
         )?))
     }
 }

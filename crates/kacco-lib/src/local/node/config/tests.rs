@@ -1,0 +1,397 @@
+//! Focused tests for `node.toml` template rendering, `ConfigFields` overrides, JVM/proxy
+//! argument generation, Velocity restart matcher restrictions, and 2-file atomic publication.
+
+use std::{collections::BTreeMap, fs, num::NonZeroU16};
+
+use super::*;
+use crate::local::{
+    managed::journal::{JournalChange, JournalTarget, install, journal_path, write_test_journal},
+    node::{NodeIdentity, NodeMetadata, VELOCITY_JAR},
+};
+
+#[test]
+fn node_template_self_validates_and_renders_defaults_and_configured_entries() {
+    // Embedded uncommented template must be a complete, valid NodeConfig.
+    let full = decode_node(template::NODE_TEMPLATE).unwrap();
+    assert_eq!(full.version, 1);
+    assert_eq!(full.java.executable.as_deref(), Some("java"));
+    assert_eq!(full.jvm.initial_heap.as_deref(), Some("512M"));
+    assert_eq!(full.jvm.maximum_heap.as_deref(), Some("1G"));
+    assert_eq!(full.jvm.max_direct_memory.as_deref(), Some("512M"));
+    assert_eq!(full.jvm.collector, Some(Collector::G1));
+    assert_eq!(full.jvm.always_pre_touch, Some(true));
+    assert_eq!(full.proxy.port, Some(25577));
+    assert_eq!(full.restart_on.rules.len(), 1);
+
+    // Default rendered template activates only version, [entry], and empty extraArguments arrays,
+    // emitting zero implicit JVM/proxy flags and disabling auto-restart by default.
+    let rendered_default = default_template(VELOCITY_JAR).unwrap();
+    assert!(rendered_default.contains("# PaperMC recommended Velocity G1GC flags"));
+    assert!(rendered_default.contains("# [[restart_on]]"));
+    let parsed_default = decode_node(&rendered_default).unwrap();
+    assert_eq!(
+        parsed_default.entry,
+        JavaEntry::Jar {
+            path: VELOCITY_JAR.into()
+        }
+    );
+    assert!(parsed_default.java.executable.is_none());
+    assert!(parsed_default.jvm_arguments().is_empty());
+    assert!(parsed_default.proxy_arguments().is_empty());
+    assert!(parsed_default.restart_on.is_empty());
+
+    // Render with custom Class entry, process cwd/env, initial args, and overrides.
+    let mut env = BTreeMap::new();
+    env.insert("TZ".to_owned(), "UTC".to_owned());
+    let process = Process {
+        working_directory: Some("proxy".to_owned()),
+        environment: env,
+    };
+    let mut overrides = NodeOverrides::default();
+    overrides.parse_with_aliases("j=/opt/jdk21/bin/java").unwrap();
+    overrides.parse("jvm.initialHeap=512M").unwrap();
+    overrides.parse("jvm.maximumHeap=1G").unwrap();
+    overrides.parse("jvm.maxDirectMemory=256M").unwrap();
+    overrides.parse_with_aliases("gc=g1").unwrap();
+    overrides.parse("jvm.alwaysPreTouch=true").unwrap();
+    overrides
+        .parse("jvm.extraArguments+=-XX:+ParallelRefProcEnabled")
+        .unwrap();
+    overrides.parse_with_aliases("p=25577").unwrap();
+
+    let (rendered, cfg) = render_template(&NodeTemplateInput {
+        entry: &JavaEntry::Class {
+            main_class: "com.velocitypowered.proxy.Velocity".into(),
+        },
+        process: &process,
+        overrides: &overrides,
+        initial_jvm_args: &["-XX:G1HeapRegionSize=4M".into()],
+        initial_proxy_args: &["--haproxy".into()],
+    })
+    .unwrap();
+    assert_eq!(decode_node(&rendered).unwrap().entry, cfg.entry);
+    assert_eq!(cfg.java.executable.as_deref(), Some("/opt/jdk21/bin/java"));
+    assert_eq!(cfg.process.working_directory.as_deref(), Some("proxy"));
+    assert_eq!(
+        cfg.process.environment.get("TZ").map(String::as_str),
+        Some("UTC")
+    );
+    assert_eq!(
+        cfg.jvm_arguments(),
+        vec![
+            "-Xms512M",
+            "-Xmx1G",
+            "-XX:MaxDirectMemorySize=256M",
+            "-XX:+UseG1GC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:G1HeapRegionSize=4M",
+            "-XX:+ParallelRefProcEnabled",
+        ]
+    );
+    assert_eq!(cfg.proxy_arguments(), vec!["--port", "25577", "--haproxy"]);
+
+    // Module entry round-trips cleanly.
+    let (_, module_cfg) = render_template(&NodeTemplateInput {
+        entry: &JavaEntry::Module {
+            module: "velocity.proxy".into(),
+            main_class: Some("com.velocitypowered.proxy.Velocity".into()),
+        },
+        process: &Process::default(),
+        overrides: &NodeOverrides::default(),
+        initial_jvm_args: &[],
+        initial_proxy_args: &[],
+    })
+    .unwrap();
+    assert_eq!(
+        module_cfg.entry,
+        JavaEntry::Module {
+            module: "velocity.proxy".into(),
+            main_class: Some("com.velocitypowered.proxy.Velocity".into()),
+        }
+    );
+}
+
+#[test]
+fn node_overrides_shortcuts_wire_codec_and_port_evidence() {
+    let shortcuts = NodeOverrides::shortcuts();
+    let names: Vec<(&str, Option<&str>, Option<char>)> = shortcuts
+        .iter()
+        .map(|s| (s.path.as_str(), s.command, s.command_short))
+        .collect();
+    assert!(names.contains(&("java.executable", Some("java"), Some('j'))));
+    assert!(names.contains(&("jvm.collector", Some("gc"), Some('G'))));
+    assert!(names.contains(&("jvm.extraArguments", Some("extra"), Some('E'))));
+    assert!(names.contains(&("proxy.port", Some("port"), Some('p'))));
+
+    let mut overrides = NodeOverrides::default();
+    overrides.set_shortcut("java.executable", "java21").unwrap();
+    overrides.set("jvm.initialHeap", "256M").unwrap();
+    overrides.set("jvm.maximumHeap", "1G").unwrap();
+    overrides.parse("jvm.alwaysPreTouch=false").unwrap();
+    overrides.parse("proxy.port=25580").unwrap();
+    overrides.parse("jvm.extraArguments:=['-DFOO=1']").unwrap();
+    overrides.parse("jvm.extraArguments+=-DBAR=2").unwrap();
+
+    let wire = serde_json::to_vec(&overrides).unwrap();
+    let transmitted: NodeOverrides = serde_json::from_slice(&wire).unwrap();
+    let base = default_template(VELOCITY_JAR).unwrap();
+    let effective = decode_node_with_overrides(&base, &transmitted).unwrap();
+    assert_eq!(effective.java.executable.as_deref(), Some("java21"));
+    assert_eq!(
+        effective.jvm_arguments(),
+        vec![
+            "-Xms256M",
+            "-Xmx1G",
+            "-XX:-AlwaysPreTouch",
+            "-DFOO=1",
+            "-DBAR=2"
+        ]
+    );
+    assert_eq!(effective.proxy_arguments(), vec!["--port", "25580"]);
+
+    // Server-only fields and invalid types/ports are rejected.
+    for invalid in [
+        "server.nogui=true",
+        "server.world=world",
+        "jvm.heap.maximum=4G",
+        "proxy.port=70000",
+        "jvm.collector=unknown",
+    ] {
+        let mut bad = NodeOverrides::default();
+        assert!(bad.parse(invalid).is_err(), "{invalid}");
+    }
+    let mut zero_port = NodeOverrides::default();
+    zero_port.parse("proxy.port=0").unwrap();
+    assert!(decode_node_with_overrides(&base, &zero_port).is_err());
+
+    // Velocity CLI argument port parsing: scans proxy.port + extra together and fails closed on
+    // duplicate -p/--port or unknown options (matching Velocity joptsimple).
+    let args = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+    let p = |port: u16| ArgumentPort::Specified(NonZeroU16::new(port).unwrap());
+    assert_eq!(velocity_argument_port(None, &[]), ArgumentPort::NotSpecified);
+    assert_eq!(velocity_argument_port(Some(25577), &[]), p(25577));
+    assert_eq!(
+        velocity_argument_port(Some(25577), &args(&["--haproxy"])),
+        p(25577)
+    );
+    assert_eq!(
+        velocity_argument_port(Some(25577), &args(&["-p", "25588"])),
+        ArgumentPort::Unknown
+    );
+    assert_eq!(
+        velocity_argument_port(Some(25577), &args(&["--unknown"])),
+        ArgumentPort::Unknown
+    );
+    assert_eq!(
+        velocity_argument_port(None, &args(&["-p", "25577"])),
+        p(25577)
+    );
+    assert_eq!(
+        velocity_argument_port(None, &args(&["--port=25577"])),
+        p(25577)
+    );
+    assert_eq!(
+        velocity_argument_port(None, &args(&["-p=25577", "--port", "25588"])),
+        ArgumentPort::Unknown
+    );
+    assert_eq!(
+        velocity_argument_port(None, &args(&["--add-server", "-p", "--haproxy"])),
+        ArgumentPort::NotSpecified
+    );
+    assert_eq!(
+        velocity_argument_port(None, &args(&["-p", "0"])),
+        ArgumentPort::Unknown
+    );
+    assert_eq!(
+        velocity_argument_port(None, &args(&["--port"])),
+        ArgumentPort::Unknown
+    );
+    assert_eq!(
+        velocity_argument_port(None, &args(&["--unknown-flag", "-p", "25577"])),
+        ArgumentPort::Unknown
+    );
+}
+
+#[test]
+fn node_config_rejects_watchdog_and_other_crash_matchers_while_allowing_process_matchers() {
+    let valid = r#"
+[entry]
+type = "jar"
+path = "velocity.jar"
+
+[[restart_on]]
+name = "crash-rule"
+type = "simple"
+exit_type = ["crash", "exit", "killed_by_user", "killed_by_kacco", "any"]
+
+[[restart_on]]
+name = "backoff-rule"
+type = "backoff"
+exit_type = "crash"
+
+[[restart_on]]
+name = "cel-rule"
+type = "custom"
+condition = "exit.type == 'crash'"
+"#;
+    assert!(decode_node(valid).is_ok());
+
+    for rejected in [
+        r#"[entry]
+type = "jar"
+path = "velocity.jar"
+[[restart_on]]
+name = "bad-watchdog"
+exit_type = "watchdog"
+"#,
+        r#"[entry]
+type = "jar"
+path = "velocity.jar"
+[[restart_on]]
+name = "bad-other"
+type = "backoff"
+exit_type = ["crash", "other_crash"]
+"#,
+    ] {
+        let error = decode_node(rejected).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("not supported for Velocity nodes"),
+            "unexpected error: {message}"
+        );
+    }
+}
+
+#[test]
+fn two_file_publication_recovery_revision_describe_and_prepare_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let identity = NodeMetadata::new(NodeIdentity::Velocity {
+        version: "4.3.1".into(),
+        build: Some("45".into()),
+    });
+    let template = default_template(VELOCITY_JAR).unwrap();
+
+    // Missing node.toml -> describe returns Ok(None).
+    assert!(describe(root.path()).unwrap().is_none());
+    assert!(!configuration_files(root.path()).unwrap().node_toml);
+
+    // 2-file atomic commit creates .mcpm/node.json and node.toml.
+    {
+        let lock = WorkspaceLock::acquire_write(root.path()).unwrap();
+        let published = commit(
+            root.path(),
+            &lock,
+            NodePublication {
+                identity: &identity,
+                config: NodeConfigAction::Write(&template),
+                replace_existing: false,
+                recover_pending: false,
+            },
+        )
+        .unwrap();
+        assert!(published.entry_configured);
+        assert_eq!(published.created.len(), 2);
+        assert!(published.replaced.is_empty());
+        assert!(published.preserved.is_empty());
+    }
+    assert!(configuration_files(root.path()).unwrap().node_toml);
+
+    // describe_with_java reflects configured Java fallback and entry argv.
+    let described = describe_with_java(
+        root.path(),
+        &JavaConfig {
+            executable: "/custom/java".into(),
+            ..JavaConfig::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(described.executable, "/custom/java");
+    assert_eq!(described.arguments, vec!["-jar", VELOCITY_JAR]);
+
+    // prepare_launch_with_defaults snapshots revision and applies CLI port override.
+    let mut launch_overrides = NodeOverrides::default();
+    let self_exe = std::env::current_exe().unwrap();
+    launch_overrides
+        .set("java.executable", self_exe.to_str().unwrap())
+        .unwrap();
+    launch_overrides.parse("proxy.port=25577").unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let prepared = rt
+        .block_on(prepare_launch_with_defaults(
+            root.path(),
+            &launch_overrides,
+            &JavaConfig::default(),
+            &|_| Ok(()),
+        ))
+        .unwrap();
+    assert_eq!(
+        prepared.argument_port,
+        ArgumentPort::Specified(NonZeroU16::new(25577).unwrap())
+    );
+    assert_eq!(prepared.plan.revision(), &read_revision(root.path()).unwrap());
+
+    // Keep action leaves an existing non-UTF-8 node.toml untouched.
+    let raw_bytes = b"\xff# untouched user bytes";
+    fs::write(root.path().join("node.toml"), raw_bytes).unwrap();
+    {
+        let lock = WorkspaceLock::acquire_write(root.path()).unwrap();
+        let updated = commit(
+            root.path(),
+            &lock,
+            NodePublication {
+                identity: &NodeMetadata::new(NodeIdentity::Unrecognized),
+                config: NodeConfigAction::Keep,
+                replace_existing: true,
+                recover_pending: false,
+            },
+        )
+        .unwrap();
+        assert!(!updated.entry_configured);
+        assert_eq!(updated.preserved, vec![root.path().join("node.toml")]);
+        assert_eq!(fs::read(root.path().join("node.toml")).unwrap(), raw_bytes);
+    }
+
+    // Simulate interrupted 2-file journal: readers reject it, and recovery restores both files.
+    let old_meta = fs::read(JournalTarget::NodeMetadata.path(root.path())).unwrap();
+    write_test_journal(
+        root.path(),
+        vec![
+            JournalChange {
+                target: JournalTarget::NodeMetadata,
+                before: Some(old_meta.clone()),
+                after: Some(b"partial-meta".to_vec()),
+            },
+            JournalChange {
+                target: JournalTarget::NodeConfig,
+                before: Some(raw_bytes.to_vec()),
+                after: Some(b"partial-node-toml".to_vec()),
+            },
+        ],
+    );
+    install(
+        &JournalTarget::NodeMetadata.path(root.path()),
+        Some(b"partial-meta"),
+    )
+    .unwrap();
+    install(
+        &JournalTarget::NodeConfig.path(root.path()),
+        Some(b"partial-node-toml"),
+    )
+    .unwrap();
+    assert!(WorkspaceLock::acquire_read(root.path()).is_err());
+
+    let lock = WorkspaceLock::acquire_write(root.path()).unwrap();
+    assert!(recover_if_pending(root.path(), &lock).unwrap());
+    assert_eq!(
+        fs::read(JournalTarget::NodeMetadata.path(root.path())).unwrap(),
+        old_meta
+    );
+    assert_eq!(
+        fs::read(JournalTarget::NodeConfig.path(root.path())).unwrap(),
+        raw_bytes
+    );
+    assert!(!journal_path(root.path()).exists());
+}

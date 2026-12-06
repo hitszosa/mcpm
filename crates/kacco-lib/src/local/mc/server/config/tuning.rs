@@ -268,11 +268,7 @@ pub(crate) fn validate(conf: &ServerConfig) -> Result<()> {
     }
     for spec in SIZE_FLAGS {
         if let Some(value) = (spec.get)(&conf.jvm) {
-            ensure!(
-                !value.contains('\0'),
-                "NUL in JVM setting {}",
-                spec.format_flag("")
-            );
+            crate::local::managed::jvm::validate_jvm_setting(value, &spec.format_flag(""))?;
         }
     }
     validate_arguments(&conf.application.extra_arguments)?;
@@ -287,54 +283,6 @@ pub(crate) fn generate(conf: &ServerConfig) -> Result<Vec<String>> {
         .collect();
     result.extend(conf.jvm.extra_arguments.iter().cloned());
     Ok(result)
-}
-
-pub(crate) fn validate_arguments(arguments: &[String]) -> Result<()> {
-    ensure!(
-        arguments.iter().all(|value| !value.contains('\0')),
-        "NUL in application argument"
-    );
-    Ok(())
-}
-
-impl Collector {
-    const ALL: &[Self] = &[
-        Self::Serial,
-        Self::Parallel,
-        Self::G1,
-        Self::Zgc,
-        Self::Shenandoah,
-        Self::Epsilon,
-    ];
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Serial => "serial",
-            Self::Parallel => "parallel",
-            Self::G1 => "g1",
-            Self::Zgc => "zgc",
-            Self::Shenandoah => "shenandoah",
-            Self::Epsilon => "epsilon",
-        }
-    }
-
-    pub(crate) fn flag(self) -> &'static str {
-        match self {
-            Self::Serial => "UseSerialGC",
-            Self::Parallel => "UseParallelGC",
-            Self::G1 => "UseG1GC",
-            Self::Zgc => "UseZGC",
-            Self::Shenandoah => "UseShenandoahGC",
-            Self::Epsilon => "UseEpsilonGC",
-        }
-    }
-
-    fn from_flag(flag: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|collector| collector.flag() == flag)
-    }
 }
 
 fn structured_flags(jvm: &Jvm) -> Vec<(StructuredJvmField, String)> {

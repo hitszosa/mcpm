@@ -1,8 +1,8 @@
 //! Pure synchronous evaluation engine and history tracker for auto-restart policies.
 
-use crate::local::mc::{
-    crash_report::{CrashReportAnalysis, CrashReportType},
-    server::{RestartDefaultsConfig, launch::LaunchExit},
+use crate::local::{
+    managed::process::{LaunchExit, RestartDefaultsConfig},
+    mc::crash_report::{CrashReportAnalysis, CrashReportType},
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};

@@ -1,17 +1,11 @@
 //! Shared Minecraft option boundaries for import and prepared command-line port context.
 
-use anyhow::Result;
 use std::{num::NonZeroU16, ops::Range};
 
-/// Command-line game port evidence, without consulting server.properties or guessing defaults.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", content = "port", rename_all = "snake_case")]
-pub enum ArgumentPort {
-    Specified(NonZeroU16),
-    NotSpecified,
-    #[default]
-    Unknown,
-}
+use anyhow::Result;
+
+pub use crate::local::managed::process::ArgumentPort;
+use crate::local::managed::process::parse_nonzero_port;
 
 /// Inspects the three original application regions before Java argv is flattened.
 pub(in crate::local::mc::server) fn argument_port(
@@ -34,12 +28,7 @@ pub(in crate::local::mc::server) fn argument_port(
         }
         if !scan(arguments, |setting| {
             if setting.field == "server.port" {
-                observe(
-                    setting
-                        .value
-                        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
-                        .and_then(|value| value.parse().ok()),
-                );
+                observe(setting.value.and_then(parse_nonzero_port));
             }
         }) {
             return ArgumentPort::Unknown;

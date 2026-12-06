@@ -3,7 +3,10 @@
 pub use crate::config::{
     DurationParseError, MAX_DURATION as MAX_RESTART_DURATION, parse_duration,
 };
-use crate::local::mc::{crash_report::CrashReportType, server::launch::LaunchExit};
+use crate::local::{
+    managed::process::{LaunchExit, RestartDefaultsConfig},
+    mc::crash_report::CrashReportType,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{collections::BTreeSet, time::Duration};
@@ -36,13 +39,13 @@ impl RestartPolicy {
 
     /// Validates all rules, rule name uniqueness, duration syntax, numeric bounds, and CEL syntax.
     pub fn validate(&self) -> Result<()> {
-        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+        self.validate_with_defaults(&RestartDefaultsConfig::default())
     }
 
     /// Validates all rules using Host-configured default delay/backoff parameters.
     pub fn validate_with_defaults(
         &self,
-        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+        defaults: &RestartDefaultsConfig,
     ) -> Result<()> {
         let mut names = BTreeSet::new();
         for (index, rule) in self.rules.iter().enumerate() {
@@ -81,12 +84,12 @@ impl RestartRule {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+        self.validate_with_defaults(&RestartDefaultsConfig::default())
     }
 
     pub fn validate_with_defaults(
         &self,
-        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+        defaults: &RestartDefaultsConfig,
     ) -> Result<()> {
         match &self.mode {
             RestartMode::Simple(rule) => rule.validate_with_defaults(defaults),
@@ -146,12 +149,12 @@ impl SimpleRule {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+        self.validate_with_defaults(&RestartDefaultsConfig::default())
     }
 
     pub fn validate_with_defaults(
         &self,
-        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+        defaults: &RestartDefaultsConfig,
     ) -> Result<()> {
         ensure!(
             !self.exit_type.0.is_empty(),
@@ -233,12 +236,12 @@ impl BackoffRule {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+        self.validate_with_defaults(&RestartDefaultsConfig::default())
     }
 
     pub fn validate_with_defaults(
         &self,
-        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+        defaults: &RestartDefaultsConfig,
     ) -> Result<()> {
         ensure!(
             !self.exit_type.0.is_empty(),
@@ -287,12 +290,12 @@ impl CustomRule {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.validate_with_defaults(&crate::local::mc::server::RestartDefaultsConfig::default())
+        self.validate_with_defaults(&RestartDefaultsConfig::default())
     }
 
     pub fn validate_with_defaults(
         &self,
-        defaults: &crate::local::mc::server::RestartDefaultsConfig,
+        defaults: &RestartDefaultsConfig,
     ) -> Result<()> {
         ensure!(
             !self.condition.trim().is_empty(),
