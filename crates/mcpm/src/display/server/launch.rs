@@ -9,7 +9,7 @@ use crate::{
     progress::Progress,
     terminal,
 };
-use kacco::operations::server::shim::{JvmOptionSource, JvmOverrideWarning};
+use kacco::operations::shim::{JvmOptionSource, JvmOverrideWarning};
 use kacco_rich::rich;
 use std::{
     io,

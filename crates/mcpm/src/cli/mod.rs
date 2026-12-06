@@ -60,6 +60,9 @@ pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
             root.mut_subcommand("server", |server| {
                 crate::commands::server::configure(server.styles(styles.clone()), &globals)
             })
+            .mut_subcommand("node", |node| {
+                crate::commands::node::configure(node.styles(styles.clone()), &globals)
+            })
             .mut_subcommand("mods", crate::commands::mods::configure)
         }
         Program::Mcpmc | Program::McpmClient => root,
@@ -171,8 +174,22 @@ mod tests {
         assert!(stash_help.contains("Scope:"));
         assert!(stash_help.contains("Modes:"));
 
+        let mcpm_node = mcpm
+            .find_subcommand("node")
+            .expect("mcpm must expose node subcommand");
+        assert_help_groups(mcpm_node, crate::commands::node::HELP_GROUPS, "mcpm node");
+
         let mut tools = command(Program::McpmTools, ColorChoice::Never);
         tools.build();
+        let tools_node = tools
+            .find_subcommand("node")
+            .expect("mcpm-tools must expose node subcommand");
+        assert_help_groups(
+            tools_node,
+            crate::commands::node::HELP_GROUPS,
+            "mcpm-tools node",
+        );
+
         let tools_mods = tools
             .find_subcommand("mods")
             .expect("mcpm-tools must expose mods subcommand");
@@ -365,5 +382,82 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn node_cli_accepts_velocity_options_and_excludes_server_only_flags() {
+        init_roots();
+        let parse = |program: Program, argv: &[&str]| {
+            command(program, ColorChoice::Never).try_get_matches_from(argv)
+        };
+
+        assert!(
+            parse(
+                Program::Mcpm,
+                &["mcpm", "launch", "-s", "./proxy", "-D", "-w", "done", "--wait-timeout", "30s"]
+            )
+            .is_ok()
+        );
+        for (program, prefix) in [
+            (Program::Mcpm, vec!["mcpm", "node"]),
+            (Program::McpmServer, vec!["mcpm-server", "node"]),
+            (Program::McpmTools, vec!["mcpm-tools", "node"]),
+        ] {
+            let argv = |rest: &[&'static str]| {
+                prefix
+                    .iter()
+                    .copied()
+                    .chain(rest.iter().copied())
+                    .collect::<Vec<_>>()
+            };
+            assert!(parse(program, &argv(&["new", "./proxy", "-v", "4.3.1", "-b", "45", "-y"])).is_ok());
+            assert!(parse(program, &argv(&["init", "./proxy", "-v", "4.3.1", "-e", "jar@velocity.jar", "-c", "port=25577"])).is_ok());
+            assert!(parse(program, &argv(&["init", "./proxy", "--unrecognized"])).is_ok());
+            assert!(parse(program, &argv(&["info", "./proxy", "--full-command"])).is_ok());
+            assert!(parse(program, &argv(&["launch", "-s", "./proxy", "-j", "java", "-m", "512M:1G", "-G", "g1", "-p", "25577", "-E", "-Dfoo=1", "-D", "-w", "done", "--wait-timeout", "30s"])).is_ok());
+            assert!(parse(program, &argv(&["wait", "-s", "./proxy", "-u", "done"])).is_ok());
+            assert!(parse(program, &argv(&["wait", "-s", "./proxy", "-u", "exited"])).is_ok());
+
+            // Server-only flags must not exist on explicit `node` subcommands.
+            for rejected in [
+                vec!["new", "./proxy", "--eula"],
+                vec!["new", "./proxy", "--loader", "paper"],
+                vec!["init", "./proxy", "--start-script", "run.sh"],
+                vec!["init", "./proxy", "--rcon"],
+                vec!["info", "./proxy", "-u"],
+                vec!["launch", "-s", "./proxy", "-c", "rcon"],
+                vec!["launch", "-s", "./proxy", "--auth-jar-policy", "local"],
+                vec!["launch", "-s", "./proxy", "--mirrors", "official"],
+                vec!["launch", "-s", "./proxy", "--mirror-timeout", "5s"],
+                vec!["launch", "-s", "./proxy", "--world", "world"],
+                vec!["launch", "-s", "./proxy", "-D", "-w", "rcon"],
+                vec!["exec", "-s", "./proxy", "-i", "-r"],
+                vec!["wait", "-s", "./proxy", "-u", "rcon"],
+            ] {
+                assert!(
+                    parse(program, &argv(&rejected)).is_err(),
+                    "expected {program:?} {rejected:?} to fail"
+                );
+            }
+
+            // `node exec` uses trailing_var_arg + allow_hyphen_values, so also verify its
+            // schema directly exposes no RCON or channel flags.
+            let mut tree = command(program, ColorChoice::Never);
+            tree.build();
+            let node_exec = tree
+                .find_subcommand("node")
+                .expect("program must expose node")
+                .find_subcommand("exec")
+                .expect("node must expose exec");
+            assert!(
+                node_exec.get_arguments().all(|arg| {
+                    arg.get_short() != Some('r')
+                        && arg.get_long() != Some("require-rcon")
+                        && arg.get_short() != Some('c')
+                        && arg.get_long() != Some("channel")
+                }),
+                "{program:?} node exec must not define RCON or channel flags"
+            );
+        }
     }
 }

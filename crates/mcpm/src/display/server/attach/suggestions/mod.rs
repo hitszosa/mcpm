@@ -1,7 +1,7 @@
 //! Session-local command catalog, completion, and unified plain/checked syntax assistance.
 
 use crate::theme::widgets::style;
-use kacco::operations::server::shim::ServerStatus;
+use kacco::{operations::shim::RuntimeState, workspace::HostDomain};
 use kacco_rich::Role;
 use ratatui::{
     style::{Modifier, Style},
@@ -15,6 +15,7 @@ mod debug;
 mod gamerule;
 mod help_parser;
 mod syntax;
+mod velocity;
 
 pub(crate) use help_parser::help_page_count;
 pub(super) use syntax::{Diagnostic, Recommendation, Syntax, ValidityPolicy};
@@ -28,20 +29,53 @@ pub(super) fn debug_syntax() -> Syntax {
     Syntax::checked(debug::DebugSyntax)
 }
 
-#[derive(Default)]
+const VELOCITY_LEADING_SLASH_WARNING: &str = "Velocity does not support leading '/'";
+
 pub(super) struct Suggestions {
-    catalog: Vec<Command>,
-    builtin_count: usize,
+    domain: HostDomain,
+    builtins: Vec<Command>,
+    commands: Vec<Command>,
     failed: bool,
     selected: Option<usize>,
 }
 
+impl Default for Suggestions {
+    fn default() -> Self {
+        Self::new(HostDomain::Server)
+    }
+}
+
 impl Suggestions {
+    pub fn new(domain: HostDomain) -> Self {
+        let commands = match domain {
+            HostDomain::Server => Vec::new(),
+            HostDomain::Node => velocity::commands(),
+        };
+        Self {
+            domain,
+            builtins: Vec::new(),
+            commands,
+            failed: false,
+            selected: None,
+        }
+    }
+
+    fn velocity_leading_slash(&self, draft: &str) -> Option<Range<usize>> {
+        if self.domain != HostDomain::Node || draft.starts_with('@') {
+            return None;
+        }
+        let trimmed = draft.trim_start();
+        trimmed.starts_with('/').then(|| {
+            let pos = draft.len() - trimmed.len();
+            pos..pos + 1
+        })
+    }
+
     pub fn builtin_hints(
         &mut self,
         definitions: impl Iterator<Item = (&'static str, &'static str, Syntax, ValidityPolicy)>,
     ) {
-        self.catalog.extend(
+        self.builtins.extend(
             definitions.map(|(name, description, syntax, validity)| Command {
                 kind: CommandKind::Builtin,
                 name: Cow::Borrowed(name),
@@ -51,33 +85,24 @@ impl Suggestions {
                 alias: None,
             }),
         );
-        self.builtin_count = self.catalog.len();
     }
 
-    pub fn builtin_recommendation(&self, name: &str, status: ServerStatus) -> Recommendation {
-        self.catalog[..self.builtin_count]
+    pub fn builtin_recommendation(&self, name: &str, runtime: RuntimeState) -> Recommendation {
+        self.builtins
             .iter()
             .find(|command| command.name == name)
-            .map_or(ValidityPolicy::RequiresServerDone, |command| {
-                command.validity
-            })
-            .evaluate(status)
+            .map_or(ValidityPolicy::RequiresDone, |command| command.validity)
+            .evaluate(runtime)
     }
 
-    pub fn server_command_recommendation(status: ServerStatus) -> Recommendation {
-        ValidityPolicy::RequiresServerDone.evaluate(status)
+    pub fn command_recommendation(runtime: RuntimeState) -> Recommendation {
+        ValidityPolicy::RequiresDone.evaluate(runtime)
     }
 
     pub fn help_result(&mut self, pages: Option<&[String]>) {
-        let mut commands = pages.map(help_parser::parse_pages).unwrap_or_default();
+        let commands = pages.map(help_parser::parse_pages).unwrap_or_default();
         self.failed = commands.is_empty();
-        self.catalog.truncate(self.builtin_count);
-        for command in &mut commands {
-            if let Some(target) = &mut command.alias {
-                *target += self.builtin_count;
-            }
-        }
-        self.catalog.extend(commands);
+        self.commands = commands;
         self.selected = None;
     }
 
@@ -85,12 +110,20 @@ impl Suggestions {
         self.selected = None;
     }
 
+    fn active_catalog(&self, draft: &str) -> &[Command] {
+        if draft.starts_with('@') {
+            &self.builtins
+        } else {
+            &self.commands
+        }
+    }
+
     fn matches<'a>(&'a self, draft: &str) -> impl Iterator<Item = &'a Command> {
         let name = input(draft);
-        let is_builtin = draft.starts_with('@');
-        let matches = self.catalog.iter().filter(move |command| {
-            command.is_builtin() == is_builtin && command.name.starts_with(name)
-        });
+        let matches = self
+            .active_catalog(draft)
+            .iter()
+            .filter(move |command| command.name.starts_with(name));
         matches
             .clone()
             .filter(move |command| command.name == name)
@@ -103,20 +136,15 @@ impl Suggestions {
     ) -> Option<ArgumentQuery<'a, 'input>> {
         let name = input(draft);
         let trimmed = draft.trim_start();
-        let is_builtin = draft.starts_with('@');
-        let command = self
-            .catalog
-            .iter()
-            .find(|command| command.is_builtin() == is_builtin && command.name == name)?;
+        let catalog = self.active_catalog(draft);
+        let command = catalog.iter().find(|command| command.name == name)?;
         let checker = command.syntax.checker()?;
         let start = draft.len() - trimmed.len() + usize::from(trimmed.starts_with('/'));
         let after_name = &draft[start + name.len()..];
         if after_name.is_empty()
-            && self.catalog.iter().any(|other| {
-                other.is_builtin() == is_builtin
-                    && other.name.len() > name.len()
-                    && other.name.starts_with(name)
-            })
+            && catalog
+                .iter()
+                .any(|other| other.name.len() > name.len() && other.name.starts_with(name))
         {
             return None;
         }
@@ -160,7 +188,7 @@ impl Suggestions {
         if draft.trim().is_empty() {
             return None;
         }
-        let (range, replacement, leading_space, append_space) =
+        let (range, replacement, leading_space, append_space, strip_slash) =
             if let Some(arguments) = self.argument_query(draft) {
                 let candidate = arguments.query.matches().nth(self.selected.unwrap_or(0))?;
                 let range = arguments.query.replacement;
@@ -169,20 +197,27 @@ impl Suggestions {
                     && range.start > 0
                     && !draft[..range.start].ends_with(char::is_whitespace);
                 let append_space = range.end == draft.len() && candidate.append_space;
-                (range, candidate.text, leading_space, append_space)
+                (
+                    range,
+                    candidate.text,
+                    leading_space,
+                    append_space,
+                    self.velocity_leading_slash(draft),
+                )
             } else {
                 let command = self.matches(draft).nth(self.selected.unwrap_or(0))?;
-                let range = command_range(draft);
+                let range = command_range(draft, self.domain == HostDomain::Server);
                 let append_space = range.end == draft.len()
-                    && (command.kind == CommandKind::Minecraft || command.syntax.has_arguments());
-                (range, command.name.as_ref(), false, append_space)
+                    && (command.kind != CommandKind::Builtin || command.syntax.has_arguments());
+                (range, command.name.as_ref(), false, append_space, None)
             };
         let extra = usize::from(leading_space) + usize::from(append_space);
-        if draft.len() - range.len() + replacement.len() + extra > 16 * 1024 {
+        let removed = strip_slash.as_ref().map_or(0, Range::len);
+        if draft.len() - range.len() - removed + replacement.len() + extra > 16 * 1024 {
             return None;
         }
         let start = range.start;
-        let cursor = start + replacement.len() + extra;
+        let mut cursor = start + replacement.len() + extra;
         draft.replace_range(range, replacement);
         if leading_space {
             draft.insert(start, ' ');
@@ -190,14 +225,18 @@ impl Suggestions {
         if append_space {
             draft.push(' ');
         }
+        if let Some(slash) = strip_slash {
+            draft.drain(slash);
+            cursor -= removed;
+        }
         self.selected = None;
         Some(cursor)
     }
 
     fn alias_arguments(&self, command: &Command) -> Option<&str> {
         let mut target = command.alias?;
-        for _ in 0..self.catalog.len() {
-            let command = &self.catalog[target];
+        for _ in 0..self.commands.len() {
+            let command = &self.commands[target];
             match command.alias {
                 Some(next) => target = next,
                 None => return Some(command.syntax.summary()),
@@ -206,7 +245,7 @@ impl Suggestions {
         None // Cyclic aliases keep their original arrow text without a derived syntax hint.
     }
 
-    pub fn view<'a>(&'a self, draft: &'a str, server_status: ServerStatus) -> View<'a> {
+    pub fn view<'a>(&'a self, draft: &'a str, runtime: RuntimeState) -> View<'a> {
         if draft.trim().is_empty() {
             return View {
                 rows: Vec::new(),
@@ -216,8 +255,9 @@ impl Suggestions {
                 panel_rows: 0,
             };
         }
+        let leading_slash = self.velocity_leading_slash(draft);
         if let Some(arguments) = self.argument_query(draft) {
-            return self.argument_view(arguments, server_status);
+            return self.argument_view(arguments, runtime, leading_slash);
         }
         let prefix = input(draft);
         let count = self.matches(draft).count();
@@ -246,7 +286,7 @@ impl Suggestions {
             .map(|(index, command)| {
                 let matched = prefix.len();
                 let summary = command.syntax.summary();
-                let recommendation = command.validity.evaluate(server_status);
+                let recommendation = command.validity.evaluate(runtime);
                 let discouraged = matches!(recommendation, Recommendation::Invalid { .. });
                 let (prefix_style, matched_style, rest_style, arg_style) = if discouraged {
                     (muted, muted, muted, muted)
@@ -264,7 +304,7 @@ impl Suggestions {
                     ),
                     Span::styled(
                         match command.kind {
-                            CommandKind::Builtin => "",
+                            CommandKind::Builtin | CommandKind::Velocity => "",
                             CommandKind::Minecraft => "/",
                         },
                         prefix_style,
@@ -303,11 +343,26 @@ impl Suggestions {
         } else if rows.is_empty() {
             rows.push(Line::styled("  No matching commands", muted));
         }
+        let mut selected = self.selected.map(|index| index - start);
+        let diagnostic = leading_slash.map(|range| {
+            rows.insert(
+                0,
+                Line::styled(
+                    format!("  ! {VELOCITY_LEADING_SLASH_WARNING} · Tab removes '/'"),
+                    warning,
+                ),
+            );
+            selected = selected.map(|index| index + 1);
+            Diagnostic {
+                range,
+                message: Cow::Borrowed(VELOCITY_LEADING_SLASH_WARNING),
+            }
+        });
         View {
             rows,
             title,
-            selected: self.selected.map(|index| index - start),
-            diagnostic: None,
+            selected,
+            diagnostic,
             panel_rows,
         }
     }
@@ -315,7 +370,8 @@ impl Suggestions {
     fn argument_view<'a>(
         &self,
         arguments: ArgumentQuery<'a, '_>,
-        server_status: ServerStatus,
+        runtime: RuntimeState,
+        leading_slash: Option<Range<usize>>,
     ) -> View<'a> {
         let query = arguments.query;
         let count = query.matches().count();
@@ -339,7 +395,7 @@ impl Suggestions {
         let muted = style(Role::Muted).remove_modifier(Modifier::BOLD);
         let warning = style(Role::Warning).remove_modifier(Modifier::BOLD);
         let command_prefix = match arguments.command.kind {
-            CommandKind::Builtin => "  ",
+            CommandKind::Builtin | CommandKind::Velocity => "  ",
             CommandKind::Minecraft => "  /",
         };
         let summary = arguments.command.syntax.summary();
@@ -351,9 +407,11 @@ impl Suggestions {
             header_spans.push(Span::raw(" "));
             header_spans.push(Span::raw(summary));
         }
-        if let Recommendation::Invalid { reason } =
-            arguments.command.validity.evaluate(server_status)
-        {
+        if leading_slash.is_some() {
+            header_spans.push(Span::styled(" · ! ", warning));
+            header_spans.push(Span::styled(VELOCITY_LEADING_SLASH_WARNING, warning));
+        }
+        if let Recommendation::Invalid { reason } = arguments.command.validity.evaluate(runtime) {
             header_spans.push(Span::styled(" · ! ", warning));
             header_spans.push(Span::styled(reason, warning));
         }
@@ -386,15 +444,24 @@ impl Suggestions {
                 Line::from(spans)
             },
         ));
+        let diagnostic = query
+            .diagnostic
+            .map(|mut diagnostic| {
+                diagnostic.range.start += arguments.offset;
+                diagnostic.range.end += arguments.offset;
+                diagnostic
+            })
+            .or_else(|| {
+                leading_slash.map(|range| Diagnostic {
+                    range,
+                    message: Cow::Borrowed(VELOCITY_LEADING_SLASH_WARNING),
+                })
+            });
         View {
             rows,
             title,
             selected: selected.map(|index| index - start + 1),
-            diagnostic: query.diagnostic.map(|mut diagnostic| {
-                diagnostic.range.start += arguments.offset;
-                diagnostic.range.end += arguments.offset;
-                diagnostic
-            }),
+            diagnostic,
             panel_rows,
         }
     }
@@ -404,6 +471,7 @@ impl Suggestions {
 pub(super) enum CommandKind {
     Builtin,
     Minecraft,
+    Velocity,
 }
 
 pub(super) struct Command {
@@ -413,12 +481,6 @@ pub(super) struct Command {
     pub syntax: Syntax,
     pub validity: ValidityPolicy,
     pub alias: Option<usize>,
-}
-
-impl Command {
-    fn is_builtin(&self) -> bool {
-        self.kind == CommandKind::Builtin
-    }
 }
 
 pub(super) struct View<'a> {
@@ -436,10 +498,17 @@ struct ArgumentQuery<'a, 'input> {
     query: syntax::SyntaxQuery<'a, 'input>,
 }
 
-fn command_range(draft: &str) -> Range<usize> {
+fn command_range(draft: &str, keep_slash: bool) -> Range<usize> {
     let trimmed = draft.trim_start();
-    let start = draft.len() - trimmed.len() + usize::from(trimmed.starts_with('/'));
-    start..start + input(draft).len()
+    let leading_ws = draft.len() - trimmed.len();
+    let slash = usize::from(trimmed.starts_with('/'));
+    let name_len = input(draft).len();
+    if keep_slash {
+        let start = leading_ws + slash;
+        start..start + name_len
+    } else {
+        leading_ws..leading_ws + slash + name_len
+    }
 }
 
 fn input(draft: &str) -> &str {
@@ -452,6 +521,19 @@ fn input(draft: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kacco::operations::shim::{NodeStage, RconStatus, ServerStage};
+
+    const SERVER_DONE: RuntimeState = RuntimeState::Server {
+        stage: ServerStage::Done,
+        rcon: RconStatus::Unknown,
+    };
+
+    const fn server_stage(stage: ServerStage) -> RuntimeState {
+        RuntimeState::Server {
+            stage,
+            rcon: RconStatus::Unknown,
+        }
+    }
 
     fn set_help(suggestions: &mut Suggestions, pages: &[&str]) {
         let pages: Vec<String> = pages.iter().map(|page| (*page).to_owned()).collect();
@@ -473,12 +555,7 @@ mod tests {
         suggestions.accept(&mut draft).unwrap();
         assert_eq!(draft, "/gamerule keepInventory true");
         draft = "/gamerule keepInventory f".into();
-        assert!(
-            suggestions
-                .view(&draft, ServerStatus::Done)
-                .diagnostic
-                .is_none()
-        );
+        assert!(suggestions.view(&draft, SERVER_DONE).diagnostic.is_none());
         suggestions.accept(&mut draft).unwrap();
         assert_eq!(draft, "/gamerule keepInventory false");
 
@@ -493,10 +570,7 @@ mod tests {
         assert!(suggestions.accept(&mut draft).is_none());
 
         let draft = "  /gamerule  randomTickSpeed  wrong";
-        let invalid = suggestions
-            .view(draft, ServerStatus::Done)
-            .diagnostic
-            .unwrap();
+        let invalid = suggestions.view(draft, SERVER_DONE).diagnostic.unwrap();
         assert_eq!(&draft[invalid.range], "wrong");
     }
 
@@ -511,7 +585,7 @@ mod tests {
         set_help(&mut suggestions, &["/gamerule <rule> [value]"]);
         assert!(
             suggestions
-                .view("/gamerule bad true", ServerStatus::Done)
+                .view("/gamerule bad true", SERVER_DONE)
                 .diagnostic
                 .is_none()
         );
@@ -558,16 +632,16 @@ mod tests {
             ],
         );
         assert_eq!(
-            suggestions.alias_arguments(&suggestions.catalog[1]),
+            suggestions.alias_arguments(&suggestions.commands[1]),
             Some("(create|delete)")
         );
         assert_eq!(
-            suggestions.alias_arguments(&suggestions.catalog[2]),
+            suggestions.alias_arguments(&suggestions.commands[2]),
             Some("(create|delete)")
         );
-        assert_eq!(suggestions.catalog[1].syntax.summary(), "-> waypoint");
-        assert_eq!(suggestions.alias_arguments(&suggestions.catalog[3]), None);
-        assert_eq!(suggestions.alias_arguments(&suggestions.catalog[4]), None);
+        assert_eq!(suggestions.commands[1].syntax.summary(), "-> waypoint");
+        assert_eq!(suggestions.alias_arguments(&suggestions.commands[3]), None);
+        assert_eq!(suggestions.alias_arguments(&suggestions.commands[4]), None);
         let mut draft = "/wp".to_owned();
         suggestions.accept(&mut draft).unwrap();
         assert_eq!(draft, "/wp ");
@@ -582,7 +656,7 @@ mod tests {
                     "@stop",
                     "stop",
                     Syntax::plain(""),
-                    ValidityPolicy::RequiresServerDone,
+                    ValidityPolicy::RequiresDone,
                 ),
                 ("@kill", "kill", Syntax::plain(""), ValidityPolicy::Always),
                 (
@@ -611,59 +685,74 @@ mod tests {
 
         let view = suggestions.view(
             "@debug display_content_range",
-            ServerStatus::StartingOrUnknown,
+            server_stage(ServerStage::StartingOrUnknown),
         );
         assert!(view.diagnostic.is_none());
         assert!(
             suggestions
-                .view("@debug display_", ServerStatus::Done)
+                .view("@debug display_", SERVER_DONE)
                 .diagnostic
                 .is_none()
         );
         assert!(
             suggestions
-                .view("@debug display_ ", ServerStatus::Done)
+                .view("@debug display_ ", SERVER_DONE)
                 .diagnostic
                 .is_some()
         );
         let unknown_var = "@debug nope";
         let diagnostic = suggestions
-            .view(unknown_var, ServerStatus::Done)
+            .view(unknown_var, SERVER_DONE)
             .diagnostic
             .unwrap();
         assert_eq!(&unknown_var[diagnostic.range], "nope");
 
-        // @stop is only recommended when ServerStatus == Done; @kill/@debug stay valid.
+        // @stop is only recommended when runtime has reached Done; @kill/@debug stay valid.
         assert_eq!(
-            suggestions.builtin_recommendation("@stop", ServerStatus::Done),
+            suggestions.builtin_recommendation("@stop", SERVER_DONE),
             Recommendation::Valid
         );
-        for status in [
-            ServerStatus::StartingOrUnknown,
-            ServerStatus::GeneratingChunks(42),
-            ServerStatus::Stopping,
-            ServerStatus::Exited,
+        assert_eq!(
+            suggestions.builtin_recommendation(
+                "@stop",
+                RuntimeState::Node {
+                    stage: NodeStage::Done,
+                }
+            ),
+            Recommendation::Valid
+        );
+        for runtime in [
+            server_stage(ServerStage::StartingOrUnknown),
+            server_stage(ServerStage::GeneratingChunks(42)),
+            server_stage(ServerStage::Stopping),
+            server_stage(ServerStage::Exited),
+            RuntimeState::Node {
+                stage: NodeStage::Starting,
+            },
+            RuntimeState::Node {
+                stage: NodeStage::Stopping,
+            },
+            RuntimeState::Node {
+                stage: NodeStage::Exited,
+            },
         ] {
             assert!(matches!(
-                suggestions.builtin_recommendation("@stop", status),
+                suggestions.builtin_recommendation("@stop", runtime),
                 Recommendation::Invalid { .. }
             ));
             assert_eq!(
-                suggestions.builtin_recommendation("@kill", status),
+                suggestions.builtin_recommendation("@kill", runtime),
                 Recommendation::Valid
             );
         }
 
         let invalid = "@debug display_content_range nope";
-        let diagnostic = suggestions
-            .view(invalid, ServerStatus::Done)
-            .diagnostic
-            .unwrap();
+        let diagnostic = suggestions.view(invalid, SERVER_DONE).diagnostic.unwrap();
         assert_eq!(&invalid[diagnostic.range], "nope");
 
         set_help(&mut suggestions, &["/waypoint <name>\n/wp -> waypoint"]);
         assert_eq!(
-            suggestions.alias_arguments(&suggestions.catalog[4]),
+            suggestions.alias_arguments(&suggestions.commands[1]),
             Some("<name>")
         );
         assert_eq!(suggestions.matches("@").count(), 3);
@@ -689,7 +778,7 @@ mod tests {
             )],
         );
         let entries: Vec<(&str, &str)> = suggestions
-            .catalog
+            .commands
             .iter()
             .map(|command| (command.name.as_ref(), command.syntax.summary()))
             .collect();
@@ -708,7 +797,7 @@ mod tests {
         );
         assert!(suggestions.argument_query("/gamerule keep").is_some());
         assert_eq!(
-            suggestions.alias_arguments(&suggestions.catalog[4]),
+            suggestions.alias_arguments(&suggestions.commands[4]),
             Some("(add|set|query)")
         );
     }
@@ -738,7 +827,7 @@ mod tests {
         let mut suggestions = Suggestions::default();
         set_help(&mut suggestions, &[page1, page2]);
         let entries: Vec<(&str, &str)> = suggestions
-            .catalog
+            .commands
             .iter()
             .map(|command| (command.name.as_ref(), command.syntax.summary()))
             .collect();
@@ -772,18 +861,45 @@ mod tests {
         );
         let expected_open = limit() + 1;
 
-        assert_eq!(suggestions.view("", ServerStatus::Done).panel_rows, 0);
-        assert_eq!(suggestions.view("   ", ServerStatus::Done).panel_rows, 0);
+        assert_eq!(suggestions.view("", SERVER_DONE).panel_rows, 0);
+        assert_eq!(suggestions.view("   ", SERVER_DONE).panel_rows, 0);
+        assert_eq!(suggestions.view("g", SERVER_DONE).panel_rows, expected_open);
         assert_eq!(
-            suggestions.view("g", ServerStatus::Done).panel_rows,
+            suggestions.view("/gamerule ", SERVER_DONE).panel_rows,
             expected_open
         );
-        assert_eq!(
-            suggestions.view("/gamerule ", ServerStatus::Done).panel_rows,
-            expected_open
-        );
-        let no_match = suggestions.view("zzzzzz", ServerStatus::Done);
+        let no_match = suggestions.view("zzzzzz", SERVER_DONE);
         assert_eq!(no_match.panel_rows, expected_open);
         assert_eq!(no_match.rows.len(), 1);
+    }
+
+    #[test]
+    fn velocity_warns_on_leading_slash_and_strips_it_on_completion() {
+        let mut suggestions = Suggestions::new(HostDomain::Node);
+        let node_done = RuntimeState::Node {
+            stage: NodeStage::Done,
+        };
+
+        let slash_view = suggestions.view("/", node_done);
+        let diag = slash_view.diagnostic.unwrap();
+        assert_eq!(&"/"[diag.range], "/");
+        assert!(slash_view.rows[0].to_string().contains("Velocity does not support leading '/'"));
+
+        let mut draft = "/".to_owned();
+        let cursor = suggestions.accept(&mut draft).unwrap();
+        assert_eq!(draft, "velocity ");
+        assert_eq!(cursor, draft.len());
+
+        let mut arg_draft = "  /velocity  p  extra".to_owned();
+        let arg_diag = suggestions.view(&arg_draft, node_done).diagnostic.unwrap();
+        assert_eq!(&arg_draft[arg_diag.range], "/");
+        let cursor = suggestions.accept(&mut arg_draft).unwrap();
+        assert_eq!(arg_draft, "  velocity  plugins  extra");
+        assert_eq!(&arg_draft[..cursor], "  velocity  plugins");
+
+        let mut bare_cmd = "/velocity".to_owned();
+        let cursor = suggestions.accept(&mut bare_cmd).unwrap();
+        assert_eq!(bare_cmd, "velocity plugins");
+        assert_eq!(cursor, bare_cmd.len());
     }
 }

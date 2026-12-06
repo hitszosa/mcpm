@@ -14,7 +14,7 @@ pub(crate) struct SshArgs {
         long,
         global = true,
         value_name = "COMMAND",
-        help = format!("SSH connection command, e.g. \"ssh -i key -p 2222 user@host\"; supported by {} new/init/add-loader/info/launch/attach/logs/exec/stop/kill/wait/status/stash/mods and {} cache/mods/debug lock. Source queries run on the selected Host.", crate::program::roots().server, crate::program::roots().tools),
+        help = format!("SSH connection command, e.g. \"ssh -i key -p 2222 user@host\"; supported by {} new/init/add-loader/info/launch/attach/logs/exec/stop/kill/wait/status/stash/mods, {} <subcommand>, and {} cache/mods/debug lock. Source queries run on the selected Host.", crate::program::roots().server, crate::program::roots().node, crate::program::roots().tools),
         help_heading = "Global options"
     )]
     ssh: Option<String>,

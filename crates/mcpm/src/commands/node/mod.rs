@@ -1,0 +1,95 @@
+//! Commands for creating, registering, inspecting, and managing Velocity proxy nodes.
+
+use anyhow::Result;
+use clap::{Args, Subcommand};
+
+mod attach;
+mod exec;
+mod info;
+mod init;
+mod kill;
+mod launch;
+mod logs;
+mod new;
+mod status;
+mod stop;
+mod wait;
+
+/// Command group for Velocity proxy node workspaces (`mcpm node` / `mcpm-tools node`).
+#[derive(Args, Debug)]
+pub(crate) struct NodeArgs {
+    #[command(subcommand)]
+    command: NodeCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum NodeCommand {
+    /// Create a Velocity proxy node in a new or empty directory (Console, Raw).
+    New(new::NewArgs),
+    /// Register a Local Velocity Node or a Remote workspace (Console, Raw).
+    Init(Box<init::InitArgs>),
+    /// Show Velocity node metadata, node.toml, and velocity.toml summary (Console, Raw).
+    Info(info::InfoArgs),
+    /// Launch the Velocity node as an independent background process; attach by default (TUI, Console, Raw).
+    Launch(launch::LaunchArgs),
+    /// Attach to an existing Velocity node instance without starting it (TUI, Console, Raw).
+    Attach(attach::AttachArgs),
+    /// Show current Velocity node status without changing it (Console, Raw).
+    Status(status::StatusArgs),
+    /// Inspect or follow managed Velocity node logs without sending commands (Console, Raw).
+    Logs(logs::LogsArgs),
+    /// Execute Velocity console commands without entering attach (Console, Raw).
+    Exec(exec::ExecArgs),
+    /// Gracefully shut down a running Velocity node or cancel a pending auto-restart (Console, Raw).
+    Stop(stop::StopArgs),
+    /// Force-kill a managed Velocity node process or cancel a pending auto-restart (Console, Raw).
+    Kill(kill::KillArgs),
+    /// Wait until a managed Velocity node reaches done or exited (Console, Raw).
+    Wait(wait::WaitArgs),
+}
+
+/// Canonical categorized subcommand layout shared by `mcpm node`, `mcpm-server node`, and `mcpm-tools node`.
+pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+    ("Setup & Inspection", &["new", "init", "info"]),
+    (
+        "Node Operations",
+        &[
+            "launch", "attach", "status", "logs", "exec", "stop", "kill", "wait",
+        ],
+    ),
+    ("Other", &["help"]),
+];
+
+pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap::Command {
+    let mut globals = inherited.to_vec();
+    globals.extend(
+        command
+            .get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .cloned(),
+    );
+    let command = command.mut_subcommand("launch", |launch| {
+        launch::configure_shortcuts(launch, &globals)
+    });
+    crate::help::grouped_subcommands(command, HELP_GROUPS)
+}
+
+pub(crate) fn run(
+    args: NodeArgs,
+    ssh: crate::ssh::SshArgs,
+) -> Result<crate::commands::CommandOutcome> {
+    ssh.validate()?;
+    match args.command {
+        NodeCommand::New(args) => new::run(args, ssh),
+        NodeCommand::Init(args) => init::run(*args, ssh),
+        NodeCommand::Info(args) => info::run(args, ssh),
+        NodeCommand::Launch(args) => launch::run(args, ssh),
+        NodeCommand::Attach(args) => attach::run(args, ssh),
+        NodeCommand::Status(args) => status::run(args, ssh),
+        NodeCommand::Logs(args) => logs::run(args, ssh),
+        NodeCommand::Exec(args) => exec::run(args, ssh),
+        NodeCommand::Stop(args) => stop::run(args, ssh),
+        NodeCommand::Kill(args) => kill::run(args, ssh),
+        NodeCommand::Wait(args) => wait::run(args, ssh),
+    }
+}

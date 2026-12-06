@@ -9,6 +9,12 @@ use clap::{Arg, ArgAction, Command, builder::StyledStr};
 mod rich;
 pub(crate) use rich::{Help, inline};
 
+/// Canonical badge marking options or groups supported only on Minecraft Server workspaces.
+pub(crate) const SERVER_ONLY_TAG: &str = "[Minecraft Server Only]";
+
+/// Canonical badge marking options or groups supported only on Velocity Node workspaces.
+pub(crate) const NODE_ONLY_TAG: &str = "[Velocity Node Only]";
+
 /// Run through `Command::defer`, before Clap builds its argument lookup tables.
 /// Argument definitions and Clap's own help rendering remain authoritative.
 pub(crate) fn grouped(command: Command, headings: &[&'static str]) -> Command {

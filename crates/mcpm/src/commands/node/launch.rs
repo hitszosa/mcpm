@@ -1,0 +1,187 @@
+//! Velocity node launch CLI adapter delegating lifecycle execution to `supports::managed::launch`.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use clap::{Arg, ArgMatches, Args, FromArgMatches, ValueEnum};
+use kacco::operations::shim::{LaunchTarget, ShortcutOverride};
+use kacco_lib::local::node::config::NodeOverrides;
+use kacco_rich::rich;
+
+use crate::{
+    commands::{
+        CommandOutcome,
+        supports::managed::{
+            self, AttachmentArgs, OverrideArgs, TargetArgs,
+            launch::{self as managed_launch, LaunchRequest},
+            shim_support::{self, WaitTarget},
+        },
+    },
+    help::{self, Help},
+    ssh::SshArgs,
+};
+
+fn after_help() -> clap::builder::StyledStr {
+    let modifier = managed::modifier_name();
+    let roots = crate::program::roots();
+    let node = &roots.node;
+    let server = &roots.server;
+    let mut help = Help::new();
+    help.section(
+        "Modes",
+        &rich!(
+            "
+            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height.
+            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
+            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
+            "
+        ),
+    );
+    help.section(
+        "Process",
+        &rich!(
+            "
+            - Requires a registered [Velocity Node](primary) workspace (`node.toml`) and exposes only Velocity-compatible launch options (use `{server} launch` for auto-routing).
+            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with console commands delivered over `stdin`.
+            - In TUI mode, hints cover both built-in `@` commands and Velocity's fixed console commands (`velocity`, `shutdown`, `glist`, `send`); leading `/` is flagged and stripped on `Tab`.
+            - `-D`/`--detach`: return once Java starts and print its run ID; combine with `-w`/`--wait [done]` (and optional `--wait-timeout`) to wait until Velocity logs `Done` before returning.
+            - Pressing `Ctrl+C` during startup preparation cancels before Java launches.
+            "
+        ),
+    );
+    help.section(
+        "Built-in Commands",
+        &rich!(
+            "
+            - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
+            - `@stop`: send graceful `shutdown` without escalating to force-kill.
+            - `@kill`: force-kill Java (or cancel a pending auto-restart).
+            - `@speed`: toggle traffic rate display; `@debug <var> <true|false>`: toggle display debug variables.
+            - `@@<command>`: send a built-in command name literally to Velocity.
+            - `Ctrl+C`: sends graceful `shutdown` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
+            "
+        ),
+    );
+    help.section(
+        "Examples",
+        &rich!(
+            "
+            `{node} launch -s ./proxy`
+
+            `{node} launch -s ./proxy -m 512M:1G -p 25577 -D -w done`
+            "
+        ),
+    );
+    help.finish()
+}
+
+#[derive(Debug)]
+pub(super) struct LaunchArgs {
+    options: LaunchOptions,
+    shortcuts: Vec<ShortcutOverride>,
+}
+
+impl Args for LaunchArgs {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        LaunchOptions::augment_args(command)
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        LaunchOptions::augment_args_for_update(command)
+    }
+}
+
+impl FromArgMatches for LaunchArgs {
+    fn from_arg_matches(matches: &ArgMatches) -> std::result::Result<Self, clap::Error> {
+        let options = LaunchOptions::from_arg_matches(matches)?;
+        let shortcuts = managed_launch::extract_shortcuts(matches, &NodeOverrides::shortcuts());
+        Ok(Self { options, shortcuts })
+    }
+
+    fn update_from_arg_matches(
+        &mut self,
+        matches: &ArgMatches,
+    ) -> std::result::Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+pub(super) fn configure_shortcuts(command: clap::Command, inherited: &[Arg]) -> clap::Command {
+    managed::launch::register_shortcuts(command, inherited, NodeOverrides::shortcuts())
+}
+
+pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let LaunchArgs { options, shortcuts } = args;
+    let overrides = options.overrides.into_launch_overrides(shortcuts)?;
+    managed_launch::run(
+        LaunchRequest {
+            server: options.target.server,
+            target: LaunchTarget::Node,
+            overrides,
+            detach: options.execution.detach,
+            wait: options.execution.wait.map(Into::into),
+            wait_timeout: options.execution.wait_timeout,
+            no_ui: options.attachment.no_ui,
+            input_height: options.attachment.resolved_input_height(),
+        },
+        ssh,
+    )
+}
+
+#[derive(Debug, Args)]
+#[command(after_help = after_help())]
+struct LaunchOptions {
+    #[command(flatten)]
+    target: TargetArgs,
+    #[command(flatten)]
+    overrides: OverrideArgs,
+    #[command(flatten)]
+    execution: ExecutionArgs,
+    #[command(flatten)]
+    attachment: AttachmentArgs,
+}
+
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Execution options")]
+struct ExecutionArgs {
+    /// Return once the managed Java process starts, without attaching.
+    #[arg(short = 'D', long)]
+    detach: bool,
+    #[arg(
+        short = 'w',
+        long,
+        requires = "detach",
+        value_enum,
+        value_name = "STATE",
+        num_args = 0..=1,
+        default_missing_value = "done",
+        help = help::inline(&rich!(
+            "Wait after detached launch until the node reaches `done`"
+        ))
+    )]
+    wait: Option<NodeLaunchWaitTarget>,
+    #[arg(
+        long,
+        requires = "wait",
+        value_name = "DURATION",
+        value_parser = shim_support::parse_duration,
+        help = help::inline(&rich!(
+            "Maximum duration to wait after detached launch (e.g. `30s`, `2m`, `500ms`)"
+        ))
+    )]
+    wait_timeout: Option<Duration>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum NodeLaunchWaitTarget {
+    Done,
+}
+
+impl From<NodeLaunchWaitTarget> for WaitTarget {
+    fn from(value: NodeLaunchWaitTarget) -> Self {
+        match value {
+            NodeLaunchWaitTarget::Done => Self::Done,
+        }
+    }
+}

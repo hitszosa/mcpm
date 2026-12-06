@@ -143,6 +143,42 @@ pub(in crate::commands) fn prompt_yes_no_tty(
     }
 }
 
+/// Prompts `[Y/n]` on stderr reading strictly from the controlling terminal without consuming
+/// redirected stdin. Pressing Enter accepts; `n`/`no`/EOF declines.
+pub(in crate::commands) fn prompt_default_yes_tty(
+    question: &kacco_rich::Rich,
+    context_label: &str,
+) -> Result<bool> {
+    let term = console::Term::stderr();
+    let style = OutputStyle::stderr();
+    let choices = [
+        Choice {
+            label: "Y",
+            default: true,
+        },
+        Choice {
+            label: "n",
+            default: false,
+        },
+    ];
+    loop {
+        term.write_str(&prompt(question, &choices, &style))
+            .with_context(|| format!("failed to write {context_label}"))?;
+        let answer = crate::commands::terminal_input::read_line(&term, |ch| !ch.is_control())
+            .with_context(|| format!("failed to read {context_label}"))?;
+        let Some(answer) = answer else {
+            return Ok(false);
+        };
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "" | "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
+            _ => {
+                term.write_line(&line(&rich!("[Please enter Y or n.](warning)"), &style))?;
+            }
+        }
+    }
+}
+
 #[cfg(not(windows))]
 pub(in crate::commands) fn read_answer(
     term: &console::Term,

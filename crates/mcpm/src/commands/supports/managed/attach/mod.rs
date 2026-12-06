@@ -1,152 +1,69 @@
 //! Shared Local/Remote attach flow; input, logs, status and control requests remain independent.
 
-use super::shim_support::{self, logs as history};
-use crate::{
-    commands::{CommandOutcome as Exit, execution::Runtime},
-    display::server::{
-        attach::{Display, SendDecision, help_page_count},
-        format_exit,
-    },
-    help::{self, Help},
-    ssh::SshArgs,
-};
-use anyhow::{Context, Result, ensure};
-use clap::Args;
-use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-use kacco::operations::server::shim::{self, *};
-use kacco_exec::service::Executor;
-use kacco_rich::rich;
 use std::{collections::HashSet, path::PathBuf, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+use kacco::{
+    operations::shim::{self, *},
+    workspace::HostDomain,
+};
+use kacco_exec::service::Executor;
 use tokio::{
     sync::mpsc,
     task::{JoinHandle, JoinSet},
 };
 
+use super::shim_support::{self, logs as history};
+use crate::{
+    commands::{CommandOutcome as Exit, execution::Runtime},
+    display::{
+        server::attach::{Display, SendDecision, help_page_count},
+        workspace::format_exit,
+    },
+    ssh::SshArgs,
+};
+
 mod builtin;
 mod command_history;
 mod input;
+
 const MAX_HELP_PAGES: usize = 99;
 use input::Input;
 
-/// Builds attachment behavior, built-in commands, hints, input rules, and mode notes.
-fn after_help() -> clap::builder::StyledStr {
-    let modifier = crate::display::server::attach::modifier_name();
-    let mut help = Help::new();
-    help.section(
-        "Modes",
-        &rich!(
-            "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height.
-            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
-            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
-            "
-        ),
-    );
-    help.section(
-        "Attachment",
-        &rich!(
-            "
-            - Connects to an existing managed Java instance without starting a new one.
-            - Replays retained log lines on connect (default: one terminal screen, or `24` lines when unavailable); `--history-lines` changes the limit and `0` disables replay.
-            - Re-attaching does not replay past command results.
-            - Every attached client can send commands and see live results; replies from another client are labeled `Executed by another Listener`.
-            "
-        ),
-    );
-    help.section(
-        "Built-in Commands",
-        &rich!(
-            "
-            - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
-            - `@stop`: send `stop` without escalating to force-kill.
-            - `@kill`: force-kill Java (or cancel a pending auto-restart).
-            - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
-            - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
-            - `@@<command>`: send a built-in command name literally to the server.
-            - `Ctrl+C`: sends `stop` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
-            "
-        ),
-    );
-    help.section(
-        "Hints",
-        &rich!(
-            "
-            - When connected over RCON in TUI mode, requests server `help` once for this attachment.
-            - Hints appear for nonblank input, wrap long syntax, and show up to `5` candidates by default (`frontend/server.toml`).
-            - Recognized `gamerule` syntax enables rule-name completion and flags invalid types or values without blocking submission.
-            - Built-in hints remain available even if server help fails.
-            "
-        ),
-    );
-    help.section(
-        "Command Input",
-        &rich!(
-            "
-            - Empty input: `Up`/`Down` recalls commands submitted in this attachment until edited; `Down` past the newest entry clears input.
-            - Non-empty input: `Up`/`Down` browses hints; `Tab` fills; `Enter` sends the current input even with syntax warnings.
-            - Server commands and `@stop` are recommended only when the server is `Done`; otherwise press `Enter` twice within `3s` (configurable in `frontend/server.toml`) without other input to force send.
-            - Commands are never trimmed; leading spaces display a warning in the Command Input title because Minecraft may not recognize them.
-            "
-        ),
-    );
-    help.finish()
+/// Parameters for attaching to an existing managed Java instance.
+#[derive(Debug)]
+pub(crate) struct AttachRequest {
+    pub(crate) server: PathBuf,
+    pub(crate) expected_domain: Option<HostDomain>,
+    pub(crate) history_lines: Option<usize>,
+    pub(crate) no_ui: bool,
+    pub(crate) input_height: u16,
 }
 
-#[derive(Debug, Args)]
-#[command(after_help = after_help())]
-pub(super) struct AttachArgs {
-    /// Registered server directory on the selected host.
-    #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
-    server: PathBuf,
-    #[arg(
-        short = 'n',
-        long,
-        value_name = "LINES",
-        help = help::inline(&rich!(
-            "Number of retained log lines to replay (default: terminal height, or `24` when unavailable; `0` disables)"
-        ))
-    )]
-    history_lines: Option<usize>,
-    #[arg(
-        long,
-        value_parser = clap::value_parser!(u16).range(3..),
-        help_heading = "Mode options",
-        help = help::inline(&rich!(
-            "Initial inline input height (min `3`, default from `frontend/server.toml`: `4`); `{}+Up/Down` adjusts while attached",
-            crate::display::server::attach::modifier_name()
-        ))
-    )]
-    input_height: Option<u16>,
-    /// Disable the inline interface and use Console/Raw output.
-    #[arg(long, help_heading = "Mode options")]
-    no_ui: bool,
-}
-pub(super) fn run(args: AttachArgs, ssh: SshArgs) -> Result<Exit> {
+/// Connects to an existing managed instance and enters the interactive/console/raw attach loop.
+pub(crate) fn run(request: AttachRequest, ssh: SshArgs) -> Result<Exit> {
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
-        let (executor, server, _) = ssh.create_executor(Some(args.server)).await?;
-        let snapshot = executor
-            .call::<Inspect>(InspectInput {
-                server: Some(server.context("attach requires a server path")?),
-                run_id: None,
-            })
-            .await?;
+        let (executor, server, _) = shim_support::connect(ssh, request.server, "attach").await?;
+        let snapshot = shim_support::inspect(&executor, server, request.expected_domain).await?;
         if let State::Exited { reason } = &snapshot.state {
             anyhow::bail!(
                 "Java has exited ({}); use launch to start a new instance",
                 format_exit(reason)
             );
         }
+        let domain = snapshot.domain();
         flow(
             executor,
             snapshot.reference,
+            Some(domain),
             None,
-            Some(args.history_lines.unwrap_or_else(|| {
+            Some(request.history_lines.unwrap_or_else(|| {
                 crossterm::terminal::size().map_or(24, |(_, height)| height as usize)
             })),
-            args.no_ui,
-            args.input_height
-                .unwrap_or(crate::config::get().server.attach.input_height),
+            request.no_ui,
+            request.input_height,
         )
         .await
     })
@@ -159,10 +76,12 @@ enum Update {
     Command(CommandEvent),
     Failed(anyhow::Error),
 }
+
 enum Action {
     Command(CommandResult),
     Kill(KillResult),
 }
+
 struct Tasks(Vec<JoinHandle<()>>);
 impl Drop for Tasks {
     fn drop(&mut self) {
@@ -172,9 +91,11 @@ impl Drop for Tasks {
     }
 }
 
-pub(super) async fn flow(
+/// Runs the live attachment loop for an already-connected Host shim handle.
+pub(crate) async fn flow(
     executor: Executor,
     reference: ShimRef,
+    expected_domain: Option<HostDomain>,
     cursor: Option<u64>,
     history_lines: Option<usize>,
     no_ui: bool,
@@ -182,6 +103,7 @@ pub(super) async fn flow(
 ) -> Result<Exit> {
     let status_input = StatusInput {
         reference: reference.clone(),
+        expected_domain,
         interval_ms: None,
     };
     let status_timeout = status_input.timeout();
@@ -195,23 +117,26 @@ pub(super) async fn flow(
         .await
         .context("initial state Channel snapshot timed out; Java's exit is not confirmed")?
         .context("state Channel closed without an initial snapshot")??;
+    let domain = snapshot.domain();
+    let expected_domain = Some(domain);
     let initially_exited = snapshot.state.is_exited();
     let mut display = Display::new(
         no_ui,
         input_height,
         snapshot.state,
-        snapshot.actual_channel,
+        snapshot.channel,
         executor.traffic_stats(),
     )?;
     display.builtin_hints(
-        builtin::DEFINITIONS
+        builtin::definitions(domain)
             .iter()
             .map(|entry| (entry.name, entry.description)),
     );
     let mut reader = input::Reader::new(display.is_tui())?;
     let mut diagnostics_open = display.is_tui();
     #[cfg(unix)]
-    let mut interrupts = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut interrupts =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     #[cfg(windows)]
     let mut interrupts = tokio::signal::windows::ctrl_c()?;
     let listener_id = uuid::Uuid::new_v4().to_string();
@@ -219,6 +144,7 @@ pub(super) async fn flow(
         status_timeout,
         executor.call::<SubscribeCommands>(CommandsInput {
             reference: reference.clone(),
+            expected_domain,
         }),
     )
     .await
@@ -243,6 +169,7 @@ pub(super) async fn flow(
                 let result = follow_logs(
                     &executor,
                     &reference,
+                    expected_domain,
                     cursor,
                     history_lines,
                     snapshot.logs,
@@ -292,7 +219,7 @@ pub(super) async fn flow(
     let mut help_requested = false;
     let mut last_restarting_attempt: Option<u32> = None;
     let mut exit_reported_for_generation = false;
-    let mut pending = std::collections::VecDeque::new();
+    let mut pending: std::collections::VecDeque<CommandPayload> = std::collections::VecDeque::new();
     let mut command_history = command_history::CommandHistory::default();
     let mut finished = false;
     let mut submitted = HashSet::new();
@@ -320,19 +247,22 @@ pub(super) async fn flow(
         display.draw(executor.traffic_stats())?;
     }
     loop {
-        if !help_requested
+        if domain == HostDomain::Server
+            && !help_requested
             && !detaching
             && display.is_tui()
-            && display.state.rcon_status() == RconStatus::Connected
+            && display.state.rcon_status() == Some(RconStatus::Connected)
         {
             help_requested = true;
             let executor = executor.clone();
             let reference = reference.clone();
             let listener_id = listener_id.clone();
-            help.spawn(async move { fetch_help_pages(&executor, &reference, &listener_id).await });
+            help.spawn(async move {
+                fetch_help_pages(&executor, &reference, expected_domain, &listener_id).await
+            });
         }
         if commands.is_empty()
-            && let Some(text) = pending.pop_front()
+            && let Some(payload) = pending.pop_front()
         {
             let executor = executor.clone();
             let reference = reference.clone();
@@ -343,9 +273,10 @@ pub(super) async fn flow(
                 let result = shim_support::send_command(
                     &executor,
                     &reference,
+                    expected_domain,
                     &listener_id,
                     id.clone(),
-                    text,
+                    payload,
                     CommandVisibility::User,
                 )
                 .await;
@@ -390,7 +321,14 @@ pub(super) async fn flow(
             }
             signal = interrupts.recv() => {
                 ensure!(signal.is_some(), "interrupt notification stream ended");
-                spawn_interrupt(&mut actions, &mut submitted, executor.clone(), reference.clone(), listener_id.clone());
+                spawn_interrupt(
+                    &mut actions,
+                    &mut submitted,
+                    executor.clone(),
+                    reference.clone(),
+                    expected_domain,
+                    listener_id.clone(),
+                );
             }
             result = help.join_next(), if !help.is_empty() => {
                 match result.context("help task disappeared")? {
@@ -492,8 +430,8 @@ pub(super) async fn flow(
                         display.clear_confirmation();
                         display.restart_started(&rule, attempt, delay_ms)?;
                     }
+                    display.channel = snapshot.channel;
                     display.set_state(snapshot.state);
-                    display.channel = snapshot.actual_channel;
                 }
                 Some(Update::Command(CommandEvent::Completed { listener_id: origin, command_id, text, result })) => {
                     let other = origin != listener_id;
@@ -550,7 +488,14 @@ pub(super) async fn flow(
                             } else if key.modifiers.contains(KeyModifiers::CONTROL) {
                                 match key.code {
                                     KeyCode::Char('d') => detaching = true,
-                                    KeyCode::Char('c') => spawn_interrupt(&mut actions, &mut submitted, executor.clone(), reference.clone(), listener_id.clone()),
+                                    KeyCode::Char('c') => spawn_interrupt(
+                                        &mut actions,
+                                        &mut submitted,
+                                        executor.clone(),
+                                        reference.clone(),
+                                        expected_domain,
+                                        listener_id.clone(),
+                                    ),
                                     _ => {},
                                 }
                             } else {
@@ -633,17 +578,20 @@ pub(super) async fn flow(
                                 let id = uuid::Uuid::new_v4().to_string();
                                 submitted.insert(id.clone());
                                 actions.spawn(async move {
-                                    let result = shim_support::send_kill(&executor, &reference, &listener_id, id.clone()).await.map(Action::Kill);
+                                    let result = shim_support::send_kill(&executor, &reference, expected_domain, &listener_id, id.clone()).await.map(Action::Kill);
                                     (id, result)
                                 });
                             } else if !text.is_empty() {
-                                if matches!(builtin, Some(builtin::Builtin::Stop)) {
-                                    text = "stop".into();
-                                } else if text.strip_prefix('@').and_then(builtin::parse).is_some() {
-                                    text.remove(0);
-                                }
+                                let payload = if matches!(builtin, Some(builtin::Builtin::Stop)) {
+                                    CommandPayload::GracefulStop
+                                } else {
+                                    if text.strip_prefix('@').and_then(builtin::parse).is_some() {
+                                        text.remove(0);
+                                    }
+                                    CommandPayload::Literal(text)
+                                };
                                 ensure!(pending.len() + commands.len() < 32, "too many pending console commands; Java was not stopped automatically");
-                                pending.push_back(text);
+                                pending.push_back(payload);
                             }
                         }
                     }
@@ -665,6 +613,7 @@ pub(super) async fn flow(
         display.draw(executor.traffic_stats())?;
     }
 }
+
 fn sync_terminal_size(display: &mut Display, reader: &input::Reader) -> Result<()> {
     if display.has_terminal_resized() {
         let _keyboard = reader.pause();
@@ -672,12 +621,14 @@ fn sync_terminal_size(display: &mut Display, reader: &input::Reader) -> Result<(
     }
     Ok(())
 }
+
 fn previous(text: &str, cursor: usize) -> usize {
     text[..cursor]
         .char_indices()
         .next_back()
         .map_or(0, |(index, _)| index)
 }
+
 fn next(text: &str, cursor: usize) -> usize {
     text[cursor..]
         .chars()
@@ -688,12 +639,21 @@ fn next(text: &str, cursor: usize) -> usize {
 async fn follow_logs(
     executor: &Executor,
     reference: &ShimRef,
+    expected_domain: Option<HostDomain>,
     cursor: Option<u64>,
     history_lines: Option<usize>,
     range: CursorRange,
     updates: &mpsc::Sender<Update>,
 ) -> Result<()> {
-    let mut opened = history::open(executor, reference, cursor, &range, history_lines).await?;
+    let mut opened = history::open(
+        executor,
+        reference,
+        expected_domain,
+        cursor,
+        &range,
+        history_lines,
+    )
+    .await?;
     if history_lines.is_some_and(|limit| limit > 0) {
         updates
             .send(Update::History(opened.history.drain(..).collect()))
@@ -736,17 +696,27 @@ async fn follow_status(
         }
     }
 }
+
 async fn fetch_help_pages(
     executor: &Executor,
     reference: &ShimRef,
+    expected_domain: Option<HostDomain>,
     listener_id: &str,
 ) -> Option<Vec<String>> {
-    let first = send_help_page(executor, reference, listener_id, "help".into()).await?;
+    let first = send_help_page(executor, reference, expected_domain, listener_id, "help".into()).await?;
     let last_page = help_page_count(&first).unwrap_or(1).min(MAX_HELP_PAGES);
     let mut pages = Vec::with_capacity(last_page);
     pages.push(first);
     for page in 2..=last_page {
-        match send_help_page(executor, reference, listener_id, format!("help {page}")).await {
+        match send_help_page(
+            executor,
+            reference,
+            expected_domain,
+            listener_id,
+            format!("help {page}"),
+        )
+        .await
+        {
             Some(output) if !output.trim().is_empty() => pages.push(output),
             _ => break,
         }
@@ -757,15 +727,17 @@ async fn fetch_help_pages(
 async fn send_help_page(
     executor: &Executor,
     reference: &ShimRef,
+    expected_domain: Option<HostDomain>,
     listener_id: &str,
     command: String,
 ) -> Option<String> {
     let result = shim_support::send_command(
         executor,
         reference,
+        expected_domain,
         listener_id,
         uuid::Uuid::new_v4().to_string(),
-        command,
+        CommandPayload::Literal(command),
         CommandVisibility::Internal,
     )
     .await
@@ -782,6 +754,7 @@ fn spawn_interrupt(
     submitted: &mut HashSet<String>,
     executor: Executor,
     reference: ShimRef,
+    expected_domain: Option<HostDomain>,
     listener_id: String,
 ) {
     if actions.len() >= 2 {
@@ -795,18 +768,18 @@ fn spawn_interrupt(
                 .call::<Inspect>(InspectInput {
                     server: Some(reference.server.clone()),
                     run_id: Some(reference.run_id.clone()),
+                    expected_domain,
                 })
                 .await?;
             match info.state {
-                State::Running { .. } | State::Restarting { .. }
-                    if info.state.server_status() != ServerStatus::Stopping =>
-                {
+                State::Running { .. } | State::Restarting { .. } if !info.state.is_stopping() => {
                     shim_support::send_command(
                         &executor,
                         &reference,
+                        expected_domain,
                         &listener_id,
                         id.clone(),
-                        "stop".into(),
+                        CommandPayload::GracefulStop,
                         CommandVisibility::User,
                     )
                     .await
@@ -815,9 +788,15 @@ fn spawn_interrupt(
                 State::Running { .. }
                 | State::Restarting { .. }
                 | State::Stopping { .. }
-                | State::Killing => shim_support::send_kill(&executor, &reference, &listener_id, id.clone())
-                    .await
-                    .map(Action::Kill),
+                | State::Killing => shim_support::send_kill(
+                    &executor,
+                    &reference,
+                    expected_domain,
+                    &listener_id,
+                    id.clone(),
+                )
+                .await
+                .map(Action::Kill),
                 State::Exited { .. } => Ok(Action::Kill(KillResult::AlreadyExited)),
             }
         }

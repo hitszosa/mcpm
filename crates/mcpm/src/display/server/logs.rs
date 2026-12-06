@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use anyhow::Result;
-use kacco::operations::server::shim::{Gap, Source};
+use kacco::operations::shim::{Gap, Source};
 use kacco_rich::Role;
 
 use super::{log, text};

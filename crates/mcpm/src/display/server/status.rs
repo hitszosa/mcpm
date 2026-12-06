@@ -2,20 +2,21 @@
 
 use std::{
     borrow::Cow,
-    fmt::{self, Display},
     io::{self, Write},
-    net::SocketAddr,
 };
 
-use kacco::operations::server::shim::{
+use kacco::operations::shim::{
     Channel, Communication, CrashReportType, DetectedCrashReport, ExitReason, FullStatusOutput,
-    FullStatusSnapshot, LiveProcessStatus, NetworkObservation, PlannedPortSource, RconStatus,
-    ServerStatus, State,
+    FullStatusSnapshot, LiveEndpoints, LiveProcessStatus, NetworkStatus, PlannedPort, RconStatus,
+    RuntimeChannel, RuntimeState, ServerObservedEndpoints, ServerPortSource, ServerStage, State,
 };
 use kacco_lib::local::mc::server::properties::RconEndpointConfig;
 
 use crate::{
-    display::style::{OutputStyle, text, tsv},
+    display::{
+        style::{OutputStyle, text, tsv},
+        workspace::{exit_label, listening, server_port_source, sockets, uptime},
+    },
     server::RemoteInfo,
     terminal,
 };
@@ -43,7 +44,7 @@ fn write_console(
     let style = OutputStyle::new();
     let sep = style.muted("·");
     let server = match status {
-        FullStatusOutput::NoManagedRun { server } => {
+        FullStatusOutput::NoManagedRun { server, .. } => {
             writeln!(output, "{}", style.muted("No managed run"))?;
             server
         }
@@ -60,18 +61,24 @@ fn write_console(
             };
             write!(output, "{title}")?;
             match state {
-                State::Running { server_status, .. } | State::Stopping { server_status, .. } => {
-                    let minecraft = match server_status {
-                        ServerStatus::StartingOrUnknown => style.muted("Starting or unknown"),
-                        ServerStatus::GeneratingChunks(progress) => {
+                State::Running {
+                    runtime: RuntimeState::Server { stage, .. },
+                }
+                | State::Stopping {
+                    runtime: RuntimeState::Server { stage, .. },
+                } => {
+                    let minecraft = match stage {
+                        ServerStage::StartingOrUnknown => style.muted("Starting or unknown"),
+                        ServerStage::GeneratingChunks(progress) => {
                             style.normal(format_args!("Generating chunks ({progress}%)"))
                         }
-                        ServerStatus::Done => style.normal("Done"),
-                        ServerStatus::Stopping => style.normal("Stopping"),
-                        ServerStatus::Exited => style.normal("Exited"),
+                        ServerStage::Done => style.normal("Done"),
+                        ServerStage::Stopping => style.normal("Stopping"),
+                        ServerStage::Exited => style.normal("Exited"),
                     };
                     write!(output, " {sep} {minecraft}")?;
                 }
+                State::Running { .. } | State::Stopping { .. } => {}
                 State::Restarting {
                     previous_exit,
                     rule,
@@ -133,24 +140,33 @@ fn write_console(
                 &style,
                 &sep,
                 process,
-                full.snapshot.state.rcon_status(),
+                full.snapshot
+                    .state
+                    .rcon_status()
+                    .unwrap_or(RconStatus::Unknown),
             )?;
         }
-        let channel = match full.snapshot.actual_channel {
-            Channel::Rcon => "rcon",
-            Channel::Stdin => "stdin",
-        };
-        let policy = match full.snapshot.communication {
-            Communication::Auto => "auto",
-            Communication::Rcon => "rcon",
-            Communication::Stdin => "stdin",
-        };
-        writeln!(
-            output,
-            "{}{}",
-            style.muted("Channel:   "),
-            style.normal(format_args!("{channel} (policy: {policy})"))
-        )?;
+        if let RuntimeChannel::Server {
+            communication,
+            actual,
+        } = full.snapshot.channel
+        {
+            let channel = match actual {
+                Channel::Rcon => "rcon",
+                Channel::Stdin => "stdin",
+            };
+            let policy = match communication {
+                Communication::Auto => "auto",
+                Communication::Rcon => "rcon",
+                Communication::Stdin => "stdin",
+            };
+            writeln!(
+                output,
+                "{}{}",
+                style.muted("Channel:   "),
+                style.normal(format_args!("{channel} (policy: {policy})"))
+            )?;
+        }
         writeln!(
             output,
             "{}{}",
@@ -175,19 +191,27 @@ fn write_process(
         style.important(format_args!("PID {}", process.pid)),
         style.normal(format_args!("up {}", uptime(process.uptime_ms)))
     )?;
-    let planned = process.planned_game_port.map_or_else(
+    let LiveEndpoints::Server {
+        game_port,
+        rcon_config,
+        network,
+    } = &process.endpoints
+    else {
+        return Ok(());
+    };
+    let planned = game_port.map_or_else(
         || style.muted("unknown"),
         |planned| {
             style.normal(format_args!(
                 "{} ({})",
                 planned.port,
-                port_source(planned.source)
+                server_port_source(planned.source)
             ))
         },
     );
     write!(output, "{}{planned}", style.muted("Game port: "))?;
-    match &process.network {
-        NetworkObservation::Observed { java_listen, .. } if process.planned_game_port.is_none() => {
+    match network {
+        NetworkStatus::Observed { java_listen, .. } if game_port.is_none() => {
             if !java_listen.is_empty() {
                 write!(
                     output,
@@ -199,10 +223,9 @@ fn write_process(
                 )?;
             }
         }
-        NetworkObservation::Observed {
-            game_listen,
+        NetworkStatus::Observed {
+            endpoints: ServerObservedEndpoints { game_listen, .. },
             java_listen,
-            ..
         } => {
             write!(output, " {sep} {}", listening(style, game_listen))?;
             if game_listen.is_empty() && !java_listen.is_empty() {
@@ -216,13 +239,13 @@ fn write_process(
                 )?;
             }
         }
-        NetworkObservation::Unavailable => {
+        NetworkStatus::Unavailable => {
             write!(output, " {sep} {}", style.muted("listen unknown"))?
         }
     }
     writeln!(output)?;
     write!(output, "{}", style.muted("RCON:      "))?;
-    match &process.rcon_config {
+    match rcon_config {
         RconEndpointConfig::Disabled => writeln!(output, "{}", style.muted("disabled")),
         RconEndpointConfig::Invalid => writeln!(output, "{}", style.warning("invalid")),
         RconEndpointConfig::Configured {
@@ -234,15 +257,20 @@ fn write_process(
             if *default_port {
                 write!(output, " {}", style.muted("(default)"))?;
             }
-            let listen = match &process.network {
-                NetworkObservation::Observed {
-                    rcon_listen: Some(addresses),
+            let listen = match network {
+                NetworkStatus::Observed {
+                    endpoints:
+                        ServerObservedEndpoints {
+                            rcon_listen: Some(addresses),
+                            ..
+                        },
                     ..
                 } => listening(style, addresses),
-                NetworkObservation::Observed {
-                    rcon_listen: None, ..
+                NetworkStatus::Observed {
+                    endpoints: ServerObservedEndpoints { rcon_listen: None, .. },
+                    ..
                 }
-                | NetworkObservation::Unavailable => style.muted("listen unknown"),
+                | NetworkStatus::Unavailable => style.muted("listen unknown"),
             };
             let connection = match rcon_status {
                 RconStatus::Unavailable => style.muted("unavailable"),
@@ -259,7 +287,7 @@ fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) 
         writeln!(output, "{HEADERS}")?;
     }
     let fields = match status {
-        FullStatusOutput::NoManagedRun { server } => {
+        FullStatusOutput::NoManagedRun { server, .. } => {
             let mut fields = [const { Cow::Borrowed("") }; 14];
             fields[0] = "no_managed_run".into();
             fields[2] = server.to_string_lossy();
@@ -279,14 +307,20 @@ fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) 
 fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 14] {
     let snapshot = &full.snapshot;
     let (state, minecraft, detail) = match &snapshot.state {
-        State::Running { server_status, .. } | State::Stopping { server_status, .. } => {
-            let state = if matches!(snapshot.state, State::Running { .. }) { "running" } else { "stopping" };
-            let (minecraft, detail) = match server_status {
-                ServerStatus::StartingOrUnknown => ("", Cow::Borrowed("")),
-                ServerStatus::GeneratingChunks(progress) => ("generating_chunks", format!("progress={progress}%").into()),
-                ServerStatus::Done => ("done", "".into()),
-                ServerStatus::Stopping => ("stopping", "".into()),
-                ServerStatus::Exited => ("exited", "".into()),
+        State::Running { runtime } | State::Stopping { runtime } => {
+            let state = if matches!(snapshot.state, State::Running { .. }) {
+                "running"
+            } else {
+                "stopping"
+            };
+            let (minecraft, detail) = match runtime.server_stage() {
+                Some(ServerStage::StartingOrUnknown) | None => ("", Cow::Borrowed("")),
+                Some(ServerStage::GeneratingChunks(progress)) => {
+                    ("generating_chunks", format!("progress={progress}%").into())
+                }
+                Some(ServerStage::Done) => ("done", "".into()),
+                Some(ServerStage::Stopping) => ("stopping", "".into()),
+                Some(ServerStage::Exited) => ("exited", "".into()),
             };
             (state, minecraft, detail)
         }
@@ -298,25 +332,42 @@ fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 14] {
     };
     let live = full.live.as_ref();
     let process = live.and_then(|live| live.process.as_ref());
-    let planned = process.and_then(|process| process.planned_game_port);
-    let (game, rcon) = match process.map(|process| &process.network) {
-        Some(NetworkObservation::Observed {
-            game_listen,
-            rcon_listen,
-            ..
-        }) => (
-            sockets(game_listen, ",").to_string().into(),
-            rcon_listen
-                .as_deref()
-                .map_or_else(|| "".into(), |addrs| sockets(addrs, ",").to_string().into()),
-        ),
-        Some(NetworkObservation::Unavailable) | None => ("".into(), "".into()),
+    let (planned, game, endpoint_col, rcon): (
+        Option<PlannedPort<ServerPortSource>>,
+        Cow<'_, str>,
+        Cow<'_, str>,
+        Cow<'_, str>,
+    ) = match process.map(|process| &process.endpoints) {
+        Some(LiveEndpoints::Server {
+            game_port,
+            rcon_config,
+            network,
+        }) => {
+            let (game, rcon) = match network {
+                NetworkStatus::Observed {
+                    endpoints:
+                        ServerObservedEndpoints {
+                            game_listen,
+                            rcon_listen,
+                        },
+                    ..
+                } => (
+                    sockets(game_listen, ",").to_string().into(),
+                    rcon_listen
+                        .as_deref()
+                        .map_or_else(|| "".into(), |addrs| sockets(addrs, ",").to_string().into()),
+                ),
+                NetworkStatus::Unavailable => ("".into(), "".into()),
+            };
+            let endpoint_col = match rcon_config {
+                RconEndpointConfig::Configured { host, port, .. } => endpoint(host, *port).into(),
+                RconEndpointConfig::Disabled | RconEndpointConfig::Invalid => "".into(),
+            };
+            (*game_port, game, endpoint_col, rcon)
+        }
+        _ => (None, "".into(), "".into(), "".into()),
     };
-    let endpoint = match process.map(|process| &process.rcon_config) {
-        Some(RconEndpointConfig::Configured { host, port, .. }) => endpoint(host, *port).into(),
-        Some(RconEndpointConfig::Disabled | RconEndpointConfig::Invalid) | None => "".into(),
-    };
-    let rcon_status = match process.map(|_| snapshot.state.rcon_status()) {
+    let rcon_status = match process.and_then(|_| snapshot.state.rcon_status()) {
         Some(RconStatus::Unavailable) => "unavailable",
         Some(RconStatus::Connected) => "connected",
         Some(RconStatus::Unknown) | None => "",
@@ -336,10 +387,10 @@ fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 14] {
             .map(|planned| planned.port.to_string().into())
             .unwrap_or_default(),
         planned
-            .map(|planned| port_source(planned.source).into())
+            .map(|planned| server_port_source(planned.source).into())
             .unwrap_or_default(),
         game,
-        endpoint,
+        endpoint_col,
         rcon,
         rcon_status.into(),
         live.map(|live| live.listeners.to_string().into())
@@ -348,50 +399,12 @@ fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 14] {
     ]
 }
 
-fn port_source(source: PlannedPortSource) -> &'static str {
-    match source {
-        PlannedPortSource::Argument => "argument",
-        PlannedPortSource::Properties => "properties",
-    }
-}
-
 fn endpoint(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
     }
-}
-
-// TCP observations already arrive in sorted SocketAddr order from the Host.
-fn sockets<'a>(addresses: &'a [SocketAddr], separator: &'a str) -> impl Display + 'a {
-    fmt::from_fn(move |f| {
-        if let Some((first, rest)) = addresses.split_first() {
-            write!(f, "{first}")?;
-            for addr in rest {
-                write!(f, "{separator}{addr}")?;
-            }
-        }
-        Ok(())
-    })
-}
-
-fn listening(style: &OutputStyle, addresses: &[SocketAddr]) -> String {
-    if addresses.is_empty() {
-        style.muted("not listening")
-    } else {
-        style.normal(format_args!("listening {}", sockets(addresses, ", ")))
-    }
-}
-
-fn uptime(ms: u64) -> impl Display {
-    let seconds = ms / 1000;
-    let (h, m, s) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
-    fmt::from_fn(move |f| match (h, m) {
-        (0, 0) => write!(f, "{s}s"),
-        (0, _) => write!(f, "{m}m {s}s"),
-        _ => write!(f, "{h}h {m}m {s}s"),
-    })
 }
 
 fn state_crash_reports(state: &State) -> Option<&[DetectedCrashReport]> {
@@ -447,26 +460,6 @@ fn write_crash_reports(
         }
     }
     Ok(())
-}
-
-fn exit_label(reason: &ExitReason) -> impl Display + '_ {
-    fmt::from_fn(move |f| match reason {
-        ExitReason::Exited => f.write_str("Clean exit (exit code 0)"),
-        ExitReason::Crashed {
-            code,
-            crash_reports,
-        } => {
-            if crash_reports.iter().any(DetectedCrashReport::is_watchdog) {
-                write!(f, "Crashed (Watchdog, exit code {code})")
-            } else {
-                write!(f, "Crashed (exit code {code})")
-            }
-        }
-        ExitReason::KilledByKacco { .. } => {
-            write!(f, "Killed by kacco (exit code {})", reason.shell_code())
-        }
-        ExitReason::KilledByUser => f.write_str("Killed externally"),
-    })
 }
 
 fn raw_exit(reason: &ExitReason) -> Cow<'static, str> {

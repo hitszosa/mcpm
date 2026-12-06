@@ -13,10 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kacco::operations::server::shim::{
+use kacco::operations::shim::{
     CommandEvent, CommandsInput, Communication, FullStatus, FullStatusInput, FullStatusOutput,
-    FullStatusSnapshot, NetworkObservation, PlannedPortSource, State, StatusInput,
-    SubscribeCommands, SubscribeStatus,
+    FullStatusSnapshot, LiveEndpoints, NetworkStatus, ServerObservedEndpoints, ServerPortSource,
+    State, StatusInput, SubscribeCommands, SubscribeStatus,
 };
 use kacco_exec::operation::{Operation, StreamingOutput};
 use kacco_lib::local::mc::server::properties::RconEndpointConfig;
@@ -517,25 +517,39 @@ async fn full_status_counts_independent_subscriptions_and_observes_only_java_own
     })
     .await;
     let reference = initial.snapshot.reference.clone();
-    assert_eq!(initial.snapshot.communication, Communication::Stdin);
+    assert_eq!(
+        initial.snapshot.channel.communication(),
+        Some(Communication::Stdin)
+    );
     assert_eq!(initial.live.as_ref().unwrap().listeners, 0);
     let process = initial.live.as_ref().unwrap().process.as_ref().unwrap();
     assert_eq!(process.pid, pid);
-    let planned = process.planned_game_port.as_ref().unwrap();
+    let LiveEndpoints::Server {
+        game_port,
+        rcon_config,
+        network,
+    } = &process.endpoints
+    else {
+        panic!("expected Server endpoints, got {:?}", process.endpoints);
+    };
+    let planned = game_port.as_ref().unwrap();
     assert_eq!(planned.port.get(), foreign_address.port());
-    assert!(matches!(planned.source, PlannedPortSource::Argument));
+    assert!(matches!(planned.source, ServerPortSource::Argument));
     assert_eq!(
-        process.rcon_config,
+        *rcon_config,
         RconEndpointConfig::Configured {
             host: "127.0.0.1".into(),
             port: rcon_port,
             default_port: false,
         }
     );
-    match &process.network {
-        NetworkObservation::Observed {
-            game_listen,
-            rcon_listen,
+    match network {
+        NetworkStatus::Observed {
+            endpoints:
+                ServerObservedEndpoints {
+                    game_listen,
+                    rcon_listen,
+                },
             java_listen,
         } => {
             assert!(game_listen.is_empty(), "another PID owns the planned port");
@@ -544,13 +558,14 @@ async fn full_status_counts_independent_subscriptions_and_observes_only_java_own
             assert!(java_listen.contains(&rcon_address));
             assert!(!java_listen.contains(&foreign_address));
         }
-        NetworkObservation::Unavailable => panic!("OS listener observation unavailable"),
+        NetworkStatus::Unavailable => panic!("OS listener observation unavailable"),
     }
 
     // Local StreamingOutput is lazy. Read an actual status item and both Ready events;
     // each command stream owns its own producer, so dropping one cannot cancel its peer.
     let mut status_stream = SubscribeStatus::run(StatusInput {
         reference: reference.clone(),
+        expected_domain: None,
         interval_ms: Some(100),
     })
     .await
@@ -664,12 +679,22 @@ async fn full_status_restart_refreshes_generation_but_keeps_run_and_listener() {
             .and_then(|live| live.process.as_ref())
             .is_some_and(|process| {
                 process.pid != first_pid
-                    && matches!(&process.network,
-                    NetworkObservation::Observed { game_listen, rcon_listen, .. }
-                        if game_listen.iter().any(|address| address.port() == second_game)
+                    && matches!(
+                        &process.endpoints,
+                        LiveEndpoints::Server {
+                            network: NetworkStatus::Observed {
+                                endpoints: ServerObservedEndpoints {
+                                    game_listen,
+                                    rcon_listen,
+                                },
+                                ..
+                            },
+                            ..
+                        } if game_listen.iter().any(|address| address.port() == second_game)
                             && rcon_listen.as_deref().is_some_and(|addrs| {
                                 addrs.iter().any(|address| address.port() == second_rcon)
-                            }))
+                            })
+                    )
             })
     })
     .await;
@@ -701,25 +726,36 @@ async fn full_status_restart_refreshes_generation_but_keeps_run_and_listener() {
 }
 
 fn assert_property_listener(
-    process: &kacco::operations::server::shim::LiveProcessStatus,
+    process: &kacco::operations::shim::LiveProcessStatus,
     game_port: u16,
     rcon_port: u16,
 ) {
-    let planned = process.planned_game_port.as_ref().unwrap();
+    let LiveEndpoints::Server {
+        game_port: planned_port,
+        rcon_config,
+        network,
+    } = &process.endpoints
+    else {
+        panic!("expected Server endpoints, got {:?}", process.endpoints);
+    };
+    let planned = planned_port.as_ref().unwrap();
     assert_eq!(planned.port.get(), game_port);
-    assert!(matches!(planned.source, PlannedPortSource::Properties));
+    assert!(matches!(planned.source, ServerPortSource::Properties));
     assert_eq!(
-        process.rcon_config,
+        *rcon_config,
         RconEndpointConfig::Configured {
             host: "127.0.0.1".into(),
             port: rcon_port,
             default_port: false,
         }
     );
-    match &process.network {
-        NetworkObservation::Observed {
-            game_listen,
-            rcon_listen,
+    match network {
+        NetworkStatus::Observed {
+            endpoints:
+                ServerObservedEndpoints {
+                    game_listen,
+                    rcon_listen,
+                },
             java_listen,
         } => {
             let game: SocketAddr = ([127, 0, 0, 1], game_port).into();
@@ -729,7 +765,7 @@ fn assert_property_listener(
             assert!(java_listen.contains(&game));
             assert!(java_listen.contains(&rcon));
         }
-        NetworkObservation::Unavailable => panic!("OS listener observation unavailable"),
+        NetworkStatus::Unavailable => panic!("OS listener observation unavailable"),
     }
 }
 
@@ -739,6 +775,7 @@ async fn full_status(root: &Path) -> FullStatusSnapshot {
         Duration::from_secs(5),
         FullStatus::run(FullStatusInput {
             server: root.to_owned(),
+            expected_domain: None,
         }),
     )
     .await
@@ -768,8 +805,8 @@ async fn await_full_status(
 }
 
 async fn next_status_item(
-    stream: &mut StreamingOutput<kacco::operations::server::shim::Snapshot>,
-) -> kacco::operations::server::shim::Snapshot {
+    stream: &mut StreamingOutput<kacco::operations::shim::Snapshot>,
+) -> kacco::operations::shim::Snapshot {
     tokio::time::timeout(Duration::from_secs(3), stream.next())
         .await
         .expect("status stream timed out")
@@ -778,9 +815,12 @@ async fn next_status_item(
 }
 
 async fn ready_command_subscription(
-    reference: kacco::operations::server::shim::ShimRef,
+    reference: kacco::operations::shim::ShimRef,
 ) -> StreamingOutput<CommandEvent> {
-    let mut stream = SubscribeCommands::run(CommandsInput { reference })
+    let mut stream = SubscribeCommands::run(CommandsInput {
+        reference,
+        expected_domain: None,
+    })
         .await
         .unwrap();
     let item = tokio::time::timeout(Duration::from_secs(3), stream.next())

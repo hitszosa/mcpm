@@ -1,9 +1,5 @@
 //! Cancellable terminal-key input and bounded line input; neither owns the Java console.
 
-use anyhow::{Context, Result};
-use crossterm::event::{self, Event, KeyEvent};
-#[cfg(windows)]
-use crossterm::event::{KeyCode, KeyEventKind};
 use std::{
     io::{self, BufRead, Read},
     sync::{
@@ -12,6 +8,11 @@ use std::{
     },
     time::Duration,
 };
+
+use anyhow::{Context, Result};
+use crossterm::event::{self, Event, KeyEvent};
+#[cfg(windows)]
+use crossterm::event::{KeyCode, KeyEventKind};
 use tokio::sync::mpsc;
 
 pub(super) enum Input {
@@ -20,11 +21,13 @@ pub(super) enum Input {
     Eof,
     Error(anyhow::Error),
 }
+
 pub(super) struct Reader {
     stop: Arc<AtomicBool>,
     keyboard: Arc<Keyboard>,
     pub events: mpsc::Receiver<Input>,
 }
+
 impl Reader {
     pub fn new(tui: bool) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -55,6 +58,7 @@ impl Reader {
             keyboard,
         })
     }
+
     pub(super) fn pause(&self) -> Paused<'_> {
         self.keyboard.pause_requested.store(true, Ordering::Release);
         Paused {
@@ -63,6 +67,7 @@ impl Reader {
         }
     }
 }
+
 impl Drop for Reader {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -74,10 +79,12 @@ struct Keyboard {
     pause_requested: AtomicBool,
     resumed: Condvar,
 }
+
 pub(super) struct Paused<'a> {
     _guard: MutexGuard<'a, ()>,
     keyboard: &'a Keyboard,
 }
+
 impl Drop for Paused<'_> {
     fn drop(&mut self) {
         self.keyboard
@@ -86,6 +93,7 @@ impl Drop for Paused<'_> {
         self.keyboard.resumed.notify_all();
     }
 }
+
 fn keys(sender: &mpsc::Sender<Input>, stop: &AtomicBool, keyboard: &Keyboard) -> Result<()> {
     #[cfg(windows)]
     let mut enter_down = false;
@@ -118,6 +126,7 @@ fn keys(sender: &mpsc::Sender<Input>, stop: &AtomicBool, keyboard: &Keyboard) ->
     }
     Ok(())
 }
+
 fn lines(sender: &mpsc::Sender<Input>, stop: &AtomicBool) -> Result<()> {
     let mut input = io::stdin().lock();
     while !stop.load(Ordering::Relaxed) {

@@ -4,9 +4,12 @@
 use std::collections::VecDeque;
 
 use anyhow::Result;
-use kacco::operations::server::shim::{
-    CursorRange, Gap, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, ShimRef, Source,
-    SubscribeLogs,
+use kacco::{
+    operations::shim::{
+        CursorRange, Gap, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, ShimRef, Source,
+        SubscribeLogs,
+    },
+    workspace::HostDomain,
 };
 use kacco_exec::{operation::StreamingOutput, service::Executor};
 
@@ -31,12 +34,12 @@ impl SourceFilter {
 
 /// Opened unified log stream after any bounded historical tail has been buffered.
 pub(crate) struct Opened {
-    pub channel: StreamingOutput<LogBatch>,
-    pub pending: Option<LogBatch>,
-    pub history: VecDeque<(Source, Vec<u8>)>,
-    pub history_gap: Option<Gap>,
-    pub history_cursor: u64,
-    pub finished: bool,
+    pub(crate) channel: StreamingOutput<LogBatch>,
+    pub(crate) pending: Option<LogBatch>,
+    pub(crate) history: VecDeque<(Source, Vec<u8>)>,
+    pub(crate) history_gap: Option<Gap>,
+    pub(crate) history_cursor: u64,
+    pub(crate) finished: bool,
 }
 
 /// Opens the unified log channel and optionally buffers the last `lines` logical lines up to
@@ -44,17 +47,28 @@ pub(crate) struct Opened {
 pub(crate) async fn open(
     executor: &Executor,
     reference: &ShimRef,
+    expected_domain: Option<HostDomain>,
     cursor: Option<u64>,
     range: &CursorRange,
     lines: Option<usize>,
 ) -> Result<Opened> {
-    open_filtered(executor, reference, cursor, range, lines, SourceFilter::All).await
+    open_filtered(
+        executor,
+        reference,
+        expected_domain,
+        cursor,
+        range,
+        lines,
+        SourceFilter::All,
+    )
+    .await
 }
 
 /// Same as [`open`], but applies `filter` when counting retained logical lines in `Tail`.
 pub(crate) async fn open_filtered(
     executor: &Executor,
     reference: &ShimRef,
+    expected_domain: Option<HostDomain>,
     cursor: Option<u64>,
     range: &CursorRange,
     lines: Option<usize>,
@@ -68,6 +82,7 @@ pub(crate) async fn open_filtered(
     let mut channel = executor
         .call::<SubscribeLogs>(LogsInput {
             reference: reference.clone(),
+            expected_domain,
             cursor: start,
             tail: None,
             max_bytes: MAX_LOG_BLOCK_BYTES,
@@ -163,8 +178,8 @@ pub(crate) fn emit_history(
         last_by_source[usize::from(*source == Source::Stderr)] = Some(index);
     }
     for (index, (source, bytes)) in lines.into_iter().enumerate() {
-        let finish_after =
-            !bytes.ends_with(b"\n") && last_by_source[usize::from(source == Source::Stderr)] != Some(index);
+        let finish_after = !bytes.ends_with(b"\n")
+            && last_by_source[usize::from(source == Source::Stderr)] != Some(index);
         on_entry(source, &bytes, finish_after)?;
     }
     Ok(())

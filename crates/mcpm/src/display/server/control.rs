@@ -3,7 +3,10 @@
 use std::io::{self, Write};
 
 use anyhow::Result;
-use kacco::operations::server::shim::{ExitReason, State};
+use kacco::{
+    operations::shim::{ExitReason, State},
+    workspace::HostDomain,
+};
 
 use super::format_exit;
 use crate::{
@@ -12,7 +15,12 @@ use crate::{
 };
 
 /// Prints an idempotent "already stopped / exited" result (`stop` or `kill`).
-pub(crate) fn write_already_stopped(action: &str, run_id: Option<&str>, reason: Option<&ExitReason>) -> Result<()> {
+pub(crate) fn write_already_stopped(
+    domain: HostDomain,
+    action: &str,
+    run_id: Option<&str>,
+    reason: Option<&ExitReason>,
+) -> Result<()> {
     let detail = reason.map(format_exit).unwrap_or_default();
     if !terminal::stdout_is_tty() {
         let mut stdout = io::stdout().lock();
@@ -30,13 +38,21 @@ pub(crate) fn write_already_stopped(action: &str, run_id: Option<&str>, reason: 
     }
     let mut stderr = io::stderr().lock();
     let style = OutputStyle::stderr();
+    let subject = match domain {
+        HostDomain::Server => "Server",
+        HostDomain::Node => "Node",
+    };
     if detail.is_empty() {
-        writeln!(stderr, "{}", style.muted("Server is already stopped (no managed run)"))?;
+        writeln!(
+            stderr,
+            "{}",
+            style.muted(format_args!("{subject} is already stopped (no managed run)"))
+        )?;
     } else {
         writeln!(
             stderr,
             "{}",
-            style.muted(format_args!("Server is already stopped ({detail})"))
+            style.muted(format_args!("{subject} is already stopped ({detail})"))
         )?;
     }
     stderr.flush()?;

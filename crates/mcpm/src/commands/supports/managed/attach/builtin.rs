@@ -1,5 +1,7 @@
 //! Attach builtin command identities and their shared hint descriptions.
 
+use kacco::workspace::HostDomain;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Builtin<'a> {
     Detach,
@@ -14,7 +16,7 @@ pub(super) struct Definition {
     pub description: &'static str,
 }
 
-pub(super) const DEFINITIONS: &[Definition] = &[
+const SERVER_DEFINITIONS: &[Definition] = &[
     Definition {
         name: "@detach",
         description: "detach without stopping Java",
@@ -36,6 +38,36 @@ pub(super) const DEFINITIONS: &[Definition] = &[
         description: "set a frontend debug variable",
     },
 ];
+
+const NODE_DEFINITIONS: &[Definition] = &[
+    Definition {
+        name: "@detach",
+        description: "detach without stopping Java",
+    },
+    Definition {
+        name: "@stop",
+        description: "send graceful shutdown; never force-kill",
+    },
+    Definition {
+        name: "@kill",
+        description: "force-kill Java",
+    },
+    Definition {
+        name: "@speed",
+        description: "toggle compact 100ms AVG / full traffic rates",
+    },
+    Definition {
+        name: "@debug",
+        description: "set a frontend debug variable",
+    },
+];
+
+pub(super) fn definitions(domain: HostDomain) -> &'static [Definition] {
+    match domain {
+        HostDomain::Server => SERVER_DEFINITIONS,
+        HostDomain::Node => NODE_DEFINITIONS,
+    }
+}
 
 pub(super) fn parse(text: &str) -> Option<Builtin<'_>> {
     match text {

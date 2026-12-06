@@ -9,6 +9,7 @@ paper = "bright_blue"
 purpur = "magenta"
 folia = "bright_green"
 leaves = "green"
+velocity = "cyan"
 
 [loader_colors.tui]
 forge = "Red"
@@ -19,3 +20,4 @@ paper = "Blue"
 purpur = "DarkMagenta"
 folia = "Green"
 leaves = "DarkGreen"
+velocity = "Cyan"

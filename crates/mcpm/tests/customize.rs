@@ -140,6 +140,11 @@ fn legacy_v1_settings_auto_migrates_to_v2_theme_and_deletes_old_file() {
         "[[style]]\nversion = 1\nid = 'ocean'\nname = 'Ocean'\ntypes = ['console']\nprimary = 'Blue'\nsecondary = 'Cyan'\n",
     )
     .unwrap();
+    std::fs::write(
+        mcpm_dir.join("loader_colors.toml"),
+        "[loader_colors.console]\nforge = \"bright_blue\"\n",
+    )
+    .unwrap();
 
     let list = run(home.path(), &["customize", "list"]);
     assert!(
@@ -148,13 +153,22 @@ fn legacy_v1_settings_auto_migrates_to_v2_theme_and_deletes_old_file() {
         String::from_utf8_lossy(&list.stderr)
     );
     assert!(!mcpm_dir.join("settings.toml").exists());
+    assert!(!mcpm_dir.join("loader_colors.toml").exists());
     let theme_toml = std::fs::read_to_string(mcpm_dir.join("frontend/theme/theme.toml")).unwrap();
     assert!(theme_toml.contains("version = 2"));
     assert!(theme_toml.contains("console_dark = \"default_red\""));
     assert!(mcpm_dir.join("frontend/theme/styles/ocean.toml").is_file());
+    assert!(
+        mcpm_dir
+            .join("frontend/theme/loader_colors.toml")
+            .is_file()
+    );
     let link_toml = std::fs::read_to_string(mcpm_dir.join("frontend/link.toml")).unwrap();
     assert!(link_toml.contains("idle_timeout = \"900s\""));
     let stdout = String::from_utf8_lossy(&list.stdout);
     assert!(stdout.contains("Console Dark\tRed"));
     assert!(stdout.contains("TUI Dark\tMagenta"));
+    assert!(stdout.contains("Console Forge Color\tBlue"));
+    assert!(stdout.contains("Console Velocity Color\tDarkCyan"));
+    assert!(stdout.contains("TUI Velocity Color\tCyan"));
 }
