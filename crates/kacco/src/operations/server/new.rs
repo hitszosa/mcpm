@@ -3,7 +3,7 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Write},
+    io::Write,
     path::{Component, Path, PathBuf},
 };
 
@@ -30,12 +30,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     info::{ServerInfo, StartCommand},
-    init::git,
+    init::local::{self as initialize, LocalConfiguration, LocalInitialization},
     loader::{
         self, AddLoaderEvent, AddLoaderStage, InstallerActivity, LoaderRequest, PreparedLoader,
     },
 };
-use crate::workspace::initialize::{self, LocalConfiguration, LocalInitialization};
+use crate::{operations::git, workspace};
 
 type Update = (String, Option<(u64, Option<u64>)>);
 
@@ -996,46 +996,7 @@ fn validate_rcon(version: &str, rcon_supported: bool, explicitly_requested: bool
 }
 
 fn target(path: &Path) -> Result<(PathBuf, bool)> {
-    let path: PathBuf = std::path::absolute(path)
-        .context("failed to resolve server directory")?
-        .components()
-        .collect();
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) => {
-            ensure!(
-                !metadata.file_type().is_symlink(),
-                "server directory must not be a symbolic link: {path:?}"
-            );
-            ensure!(
-                metadata.is_dir(),
-                "server target is not a directory: {path:?}"
-            );
-            ensure!(
-                fs::read_dir(&path)?.next().transpose()?.is_none(),
-                "server directory is not empty: {path:?}"
-            );
-            Ok((fs::canonicalize(path)?, false))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .context("server target has no parent directory")?;
-            let parent =
-                fs::canonicalize(parent).context("server parent directory must already exist")?;
-            ensure!(
-                parent.is_dir(),
-                "server parent is not a directory: {parent:?}"
-            );
-            Ok((
-                parent.join(
-                    path.file_name()
-                        .context("server target must name a directory")?,
-                ),
-                true,
-            ))
-        }
-        Err(error) => Err(error).context("failed to inspect server target"),
-    }
+    workspace::prepare_empty_directory(path, "server")
 }
 
 fn download_update(event: download::Event<'_>, artifact: &str) -> Update {

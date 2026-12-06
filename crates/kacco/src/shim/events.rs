@@ -1,7 +1,8 @@
 //! Bounded live command results; subscriber cursors report loss without blocking execution.
 
-use crate::operations::server::shim::CommandEvent;
 use std::{collections::VecDeque, sync::Arc};
+
+use crate::operations::shim::CommandEvent;
 
 pub(super) struct Events {
     items: VecDeque<(Arc<CommandEvent>, usize)>,
@@ -68,7 +69,7 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operations::server::shim::{Channel, CommandOutcome, CommandResult, CommandStatus};
+    use crate::operations::shim::{Channel, CommandOutcome, CommandResult, CommandStatus};
 
     fn completed(text: String) -> CommandEvent {
         CommandEvent::Completed {

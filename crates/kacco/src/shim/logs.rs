@@ -1,14 +1,16 @@
 //! Unified arrival-ordered log journal with per-source byte quotas, loss-explicit cursors,
 //! and framed binary persistence.
 
-use crate::operations::server::shim::{
-    CursorRange, Gap, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, Source,
-};
-use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::VecDeque,
     io::{Read, Write},
     path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::operations::shim::{
+    CursorRange, Gap, LogBatch, LogChunk, LogsInput, MAX_LOG_BLOCK_BYTES, Source,
 };
 
 /// Coalesce tiny consecutive same-source reads up to 8 KiB without changing cross-source ordering.
@@ -198,9 +200,8 @@ impl Buffer {
         let mut prev_end = range.oldest;
         let mut header = [0u8; 13];
         loop {
-            match read_exact_or_eof(&mut file, &mut header)? {
-                false => break,
-                true => {}
+            if !read_exact_or_eof(&mut file, &mut header)? {
+                break;
             }
             let seq = u64::from_le_bytes(header[0..8].try_into().unwrap());
             let source = decode_source(header[8])?;
@@ -330,7 +331,7 @@ pub(super) fn remove_obsolete(directory: &Path, retained: Option<&str>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operations::server::shim::{ShimRef, Source};
+    use crate::operations::shim::{ShimRef, Source};
 
     fn input(cursor: Option<u64>, tail: Option<usize>, max_bytes: usize) -> LogsInput {
         LogsInput {
@@ -338,6 +339,7 @@ mod tests {
                 server: ".".into(),
                 run_id: "test".into(),
             },
+            expected_domain: None,
             cursor,
             tail,
             max_bytes,
@@ -352,14 +354,18 @@ mod tests {
         buffer.push(Source::Stderr, b"ERR!".to_vec());
         buffer.push(Source::Stdout, b"abcdef".to_vec());
 
-        // Reading across interleaved sources preserves exact arrival order.
         let first = buffer.read(&input(Some(0), None, 6))?;
         assert_eq!(first.batch.len(), 2);
-        assert_eq!((first.batch[0].source, first.batch[0].bytes.as_slice()), (Source::Stderr, b"ERR!".as_slice()));
-        assert_eq!((first.batch[1].source, first.batch[1].bytes.as_slice()), (Source::Stdout, b"ab".as_slice()));
+        assert_eq!(
+            (first.batch[0].source, first.batch[0].bytes.as_slice()),
+            (Source::Stderr, b"ERR!".as_slice())
+        );
+        assert_eq!(
+            (first.batch[1].source, first.batch[1].bytes.as_slice()),
+            (Source::Stdout, b"ab".as_slice())
+        );
         assert_eq!(first.next_cursor, 6);
 
-        // Overflowing stdout evicts old stdout ("abcdef") while retaining earlier stderr ("ERR!").
         buffer.push(Source::Stdout, vec![b'x'; TEST_CAPACITY]);
         let before_gap = buffer.read(&input(Some(0), None, 10))?;
         assert_eq!(before_gap.batch.len(), 1);
@@ -368,7 +374,6 @@ mod tests {
         assert_eq!(before_gap.next_cursor, 4);
         assert!(before_gap.gap.is_none());
 
-        // The next read reports the internal gap 4..10 where stdout was evicted.
         let across_gap = buffer.read(&input(Some(4), None, 10))?;
         assert_eq!(across_gap.gap.as_ref().map(|g| (g.from, g.to)), Some((4, 10)));
         assert_eq!(across_gap.batch[0].source, Source::Stdout);

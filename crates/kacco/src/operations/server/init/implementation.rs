@@ -16,15 +16,12 @@ use kacco_rich::rich;
 
 use super::super::info::ServerInfo;
 use super::RecognizeEvent;
-use super::git;
+use super::local::{self, LocalConfiguration, LocalInitialization};
 use super::model::{
     Candidate, InitRconOutcome, InitRconProbe, InitRconRequest, Initialize, Initialized, Phase,
     ProbeRcon, Recognize,
 };
-use crate::workspace::{
-    self,
-    initialize::{self as local, LocalConfiguration, LocalInitialization},
-};
+use crate::{operations::git, workspace};
 
 /// Recognition never writes registration and refuses registered legacy formats.
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
@@ -35,8 +32,8 @@ pub(super) fn recognize(
     emit: impl Fn(RecognizeEvent) -> Result<()>,
 ) -> Result<Vec<Candidate>> {
     checkpoint()?;
-    workspace::require_local(&args.path)?;
-    workspace::require_current_if_registered(&args.path)?;
+    workspace::require_server(&args.path)?;
+    workspace::require_current_server_if_registered(&args.path)?;
     emit(RecognizeEvent::Stage(Phase::Recognizing))?;
     checkpoint()?;
     let started = Instant::now();
@@ -144,7 +141,7 @@ fn recognize_script(
 
 /// Probes RCON readiness in `server.properties` on the file-owning host without mutating disk.
 pub(super) fn probe_rcon(args: ProbeRcon) -> Result<InitRconProbe> {
-    workspace::require_local(&args.path)?;
+    workspace::require_server(&args.path)?;
     let path = properties::properties_path_from_launch(&args.path, args.launch.as_ref())?;
     Ok(properties::inspect_rcon_for_init(&path).into())
 }
@@ -380,7 +377,7 @@ mod tests {
         }
         fs::remove_file(&properties)?;
         assert!(matches!(probe()?, InitRconProbe::NeedsPrompt { .. }));
-        let server = workspace::inspect_local(root.into())?;
+        let server = workspace::inspect_server(root.into())?;
         assert!(matches!(
             ServerInfo::from_server(&server)?.rcon,
             Some(RconInfo::Disabled)

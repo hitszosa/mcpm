@@ -19,7 +19,7 @@ impl Operation for PrepareUpgrade {
 
     async fn run(input: Self::Input) -> Result<Self::Output> {
         tokio::task::spawn_blocking(move || {
-            crate::workspace::require_local(&input.path)?;
+            crate::workspace::require_server(&input.path)?;
             upgrade::prepare(&input.path)
         })
         .await?
@@ -40,7 +40,7 @@ impl Operation for ApplyUpgrade {
 
     async fn run(input: Self::Input) -> Result<Self::Output> {
         tokio::task::spawn_blocking(move || {
-            crate::workspace::require_local(&input.path)?;
+            crate::workspace::require_server(&input.path)?;
             let server = upgrade::apply(&input.path, &input.expected_revision, input.decision)?;
             ServerInfo::from_server(&server)
         })

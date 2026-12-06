@@ -1,13 +1,6 @@
-//! Private shim bootstrap, same-user IPC, instance discovery and terminal receipts.
+//! Private shim bootstrap, same-user IPC, instance discovery, and terminal receipts shared
+//! across Minecraft Server and Velocity Node runtimes.
 
-use crate::operations::server::shim::*;
-use anyhow::{Context, Result, bail, ensure};
-use kacco_exec::{endpoint::Endpoint, error::ErrorReport};
-use kacco_lib::local::mc::server::{
-    config::ArgumentPort, launch::LaunchPlan, restart::RestartPolicy,
-};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
     io::Write,
@@ -15,7 +8,19 @@ use std::{
     process::Stdio,
     time::Duration,
 };
+
+use anyhow::{Context, Result, bail, ensure};
+use kacco_exec::{endpoint::Endpoint, error::ErrorReport};
+use kacco_lib::local::managed::{
+    journal::WorkspaceLock,
+    process::{ArgumentPort, LaunchPlan, RestartDefaultsConfig},
+    restart::RestartPolicy,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::{operations::shim::*, workspace::HostDomain};
 
 mod events;
 mod history;
@@ -35,6 +40,7 @@ pub(crate) enum Request {
     Kill(ControlInput),
     LaunchResult { run_id: String, request_id: String },
 }
+
 impl Request {
     fn location(&self) -> Option<(&Path, Option<&str>)> {
         let reference = match self {
@@ -53,6 +59,19 @@ impl Request {
         };
         Some((&reference.server, Some(&reference.run_id)))
     }
+
+    fn expected_domain(&self) -> Option<HostDomain> {
+        match self {
+            Self::Inspect(input) => input.expected_domain,
+            Self::Command(input) => input.expected_domain,
+            Self::Logs(input) => input.expected_domain,
+            Self::Status(input) => input.expected_domain,
+            Self::Commands(input) => input.expected_domain,
+            Self::Kill(input) => input.expected_domain,
+            Self::FullStatus { .. } | Self::LaunchResult { .. } => None,
+        }
+    }
+
     fn set_server(&mut self, server: PathBuf) {
         match self {
             Self::Inspect(input) => input.server = Some(server),
@@ -64,6 +83,7 @@ impl Request {
             Self::FullStatus { .. } | Self::LaunchResult { .. } => {}
         }
     }
+
     fn run_id(&self) -> Option<&str> {
         match self {
             Self::Inspect(input) => input.run_id.as_deref(),
@@ -90,18 +110,36 @@ struct Record {
     key: String,
     launch_request_id: String,
 }
+
+/// Domain-typed launch mode handed from Host preparation to `kaccod shim`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "domain", rename_all = "snake_case")]
+pub(crate) enum LaunchMode {
+    Server { communication: Communication },
+    Node,
+}
+
+impl LaunchMode {
+    pub(crate) const fn profile(self) -> RuntimeProfile {
+        match self {
+            Self::Server { .. } => RuntimeProfile::MinecraftServer,
+            Self::Node => RuntimeProfile::Velocity,
+        }
+    }
+}
+
 /// Host-internal prepared launch payload handed directly to `kaccod shim` via [`Bootstrap`].
 ///
 /// Callers must pass a canonicalized, workspace-validated `server` and a validated `launch_request_id`.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PreparedLaunch {
     pub(crate) server: PathBuf,
+    pub(crate) mode: LaunchMode,
     pub(crate) plan: LaunchPlan,
     #[serde(default, skip_serializing_if = "RestartPolicy::is_empty")]
     pub(crate) restart: RestartPolicy,
     #[serde(default)]
     pub(crate) argument_port: ArgumentPort,
-    pub(crate) communication: Communication,
     pub(crate) launch_request_id: String,
 }
 
@@ -116,13 +154,13 @@ struct Bootstrap {
     #[serde(default)]
     rcon_timeout_ms: Option<u64>,
     #[serde(default)]
-    restart_defaults: kacco_lib::local::mc::server::RestartDefaultsConfig,
+    restart_defaults: RestartDefaultsConfig,
 }
-const RECEIPT_VERSION: u32 = 2;
 
-#[derive(Serialize, Deserialize)]
+const RECEIPT_VERSION: u32 = 3;
+
+#[derive(Serialize)]
 struct Receipt {
-    #[serde(default = "legacy_receipt_version")]
     version: u32,
     snapshot: RunSnapshot,
 }
@@ -132,74 +170,221 @@ fn legacy_receipt_version() -> u32 {
 }
 
 /// Durable exit data deliberately has no server path; the containing folder is its location.
-#[derive(Serialize, Deserialize)]
-#[serde(from = "RunSnapshotWire")]
+/// `channel` is the single source of truth for the run's [`HostDomain`].
+#[derive(Serialize)]
 struct RunSnapshot {
     reference: RunReference,
     state: State,
-    communication: Communication,
-    actual_channel: Channel,
+    channel: RuntimeChannel,
     logs: CursorRange,
 }
+
+#[derive(Deserialize)]
+struct ReceiptEnvelope {
+    #[serde(default = "legacy_receipt_version")]
+    version: u32,
+    #[serde(default)]
+    profile: Option<RuntimeProfile>,
+    snapshot: Value,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum WireState {
-    Structured(State),
-    Legacy(LegacyState),
+    V3(State),
+    V2(LegacyV2State),
+    V1(LegacyV1State),
 }
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum LegacyV2State {
+    Running {
+        server_status: LegacyServerStatus,
+        rcon_status: RconStatus,
+    },
+    Stopping {
+        server_status: LegacyServerStatus,
+        rcon_status: RconStatus,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyServerStatus {
+    StartingOrUnknown,
+    GeneratingChunks(u8),
+    Done,
+    Stopping,
+    Exited,
+}
+
+impl LegacyServerStatus {
+    fn into_server_stage(self) -> ServerStage {
+        match self {
+            Self::StartingOrUnknown => ServerStage::StartingOrUnknown,
+            Self::GeneratingChunks(progress) => ServerStage::GeneratingChunks(progress),
+            Self::Done => ServerStage::Done,
+            Self::Stopping => ServerStage::Stopping,
+            Self::Exited => ServerStage::Exited,
+        }
+    }
+
+    fn into_node_stage(self) -> NodeStage {
+        match self {
+            Self::StartingOrUnknown | Self::GeneratingChunks(_) => NodeStage::Starting,
+            Self::Done => NodeStage::Done,
+            Self::Stopping => NodeStage::Stopping,
+            Self::Exited => NodeStage::Exited,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum LegacyState {
+enum LegacyV1State {
     Running,
     Stopping,
     Killing,
     Exited,
 }
+
 #[derive(Deserialize)]
 struct RunSnapshotWire {
     reference: RunReference,
+    #[serde(default)]
+    profile: Option<RuntimeProfile>,
     state: WireState,
     #[serde(default)]
     exit: Option<ExitReason>,
     #[serde(default)]
     exit_code: Option<u32>,
-    communication: Communication,
-    actual_channel: Channel,
+    #[serde(default)]
+    channel: Option<RuntimeChannel>,
+    #[serde(default)]
+    communication: Option<Communication>,
+    #[serde(default)]
+    actual_channel: Option<Channel>,
     #[serde(default)]
     logs: Option<CursorRange>,
 }
-impl From<RunSnapshotWire> for RunSnapshot {
-    fn from(value: RunSnapshotWire) -> Self {
-        let state = match value.state {
-            WireState::Structured(state) => state,
-            WireState::Legacy(LegacyState::Running) => State::Running {
-                server_status: ServerStatus::StartingOrUnknown,
-                rcon_status: RconStatus::Unknown,
-            },
-            WireState::Legacy(LegacyState::Stopping) => State::Stopping {
-                server_status: ServerStatus::Stopping,
-                rcon_status: RconStatus::Unknown,
-            },
-            WireState::Legacy(LegacyState::Killing) => State::Killing,
-            WireState::Legacy(LegacyState::Exited) => State::Exited {
-                reason: value
-                    .exit
-                    .or_else(|| value.exit_code.map(ExitReason::from_legacy_code))
-                    .unwrap_or(ExitReason::Exited),
-            },
+
+impl RunSnapshotWire {
+    fn into_snapshot(
+        self,
+        version: u32,
+        receipt_profile: Option<RuntimeProfile>,
+    ) -> Result<RunSnapshot> {
+        let channel = if let Some(channel) = self.channel {
+            channel
+        } else {
+            ensure!(
+                version < 3,
+                "v{version} receipt snapshot missing typed channel"
+            );
+            let communication = self
+                .communication
+                .context("legacy receipt snapshot missing communication")?;
+            let actual = self
+                .actual_channel
+                .context("legacy receipt snapshot missing actual_channel")?;
+            let profile = match (self.profile, receipt_profile) {
+                (Some(RuntimeProfile::Velocity), _) | (_, Some(RuntimeProfile::Velocity)) => {
+                    RuntimeProfile::Velocity
+                }
+                _ => RuntimeProfile::MinecraftServer,
+            };
+            match profile {
+                RuntimeProfile::MinecraftServer => RuntimeChannel::Server {
+                    communication,
+                    actual,
+                },
+                RuntimeProfile::Velocity => RuntimeChannel::Node,
+            }
         };
-        Self {
-            reference: value.reference,
+
+        let state = match self.state {
+            WireState::V3(state) => state,
+            WireState::V2(legacy) => {
+                ensure!(version == 2, "legacy v2 state is invalid in v{version} receipt");
+                match legacy {
+                    LegacyV2State::Running {
+                        server_status,
+                        rcon_status,
+                    } => State::Running {
+                        runtime: legacy_runtime_state(channel.domain(), server_status, rcon_status),
+                    },
+                    LegacyV2State::Stopping {
+                        server_status,
+                        rcon_status,
+                    } => State::Stopping {
+                        runtime: legacy_runtime_state(channel.domain(), server_status, rcon_status),
+                    },
+                }
+            }
+            WireState::V1(legacy) => {
+                ensure!(version == 1, "legacy v1 state is invalid in v{version} receipt");
+                match legacy {
+                    LegacyV1State::Running => State::Running {
+                        runtime: RuntimeState::Server {
+                            stage: ServerStage::StartingOrUnknown,
+                            rcon: RconStatus::Unknown,
+                        },
+                    },
+                    LegacyV1State::Stopping => State::Stopping {
+                        runtime: RuntimeState::Server {
+                            stage: ServerStage::Stopping,
+                            rcon: RconStatus::Unknown,
+                        },
+                    },
+                    LegacyV1State::Killing => State::Killing,
+                    LegacyV1State::Exited => State::Exited {
+                        reason: self
+                            .exit
+                            .or_else(|| self.exit_code.map(ExitReason::from_legacy_code))
+                            .unwrap_or(ExitReason::Exited),
+                    },
+                }
+            }
+        };
+
+        if let Some(runtime) = state.runtime() {
+            ensure!(
+                runtime.domain() == channel.domain(),
+                "receipt state domain ({}) conflicts with channel domain ({})",
+                runtime.domain(),
+                channel.domain()
+            );
+        }
+
+        Ok(RunSnapshot {
+            reference: self.reference,
             state,
-            communication: value.communication,
-            actual_channel: value.actual_channel,
-            logs: value.logs.unwrap_or(CursorRange {
+            channel,
+            logs: self.logs.unwrap_or(CursorRange {
                 oldest: 0,
                 latest: 0,
             }),
-        }
+        })
     }
 }
+
+fn legacy_runtime_state(
+    domain: HostDomain,
+    server_status: LegacyServerStatus,
+    rcon_status: RconStatus,
+) -> RuntimeState {
+    match domain {
+        HostDomain::Server => RuntimeState::Server {
+            stage: server_status.into_server_stage(),
+            rcon: rcon_status,
+        },
+        HostDomain::Node => RuntimeState::Node {
+            stage: server_status.into_node_stage(),
+        },
+    }
+}
+
 impl From<Snapshot> for RunSnapshot {
     fn from(value: Snapshot) -> Self {
         Self {
@@ -207,12 +392,12 @@ impl From<Snapshot> for RunSnapshot {
                 run_id: value.reference.run_id,
             },
             state: value.state,
-            communication: value.communication,
-            actual_channel: value.actual_channel,
+            channel: value.channel,
             logs: value.logs,
         }
     }
 }
+
 impl From<RunSnapshot> for Snapshot {
     fn from(value: RunSnapshot) -> Self {
         Self {
@@ -221,8 +406,7 @@ impl From<RunSnapshot> for Snapshot {
                 run_id: value.reference.run_id,
             },
             state: value.state,
-            communication: value.communication,
-            actual_channel: value.actual_channel,
+            channel: value.channel,
             logs: value.logs,
         }
     }
@@ -243,10 +427,10 @@ pub async fn serve() -> Result<()> {
     result
 }
 
-/// Verifies that no active or unmanaged shim is present without creating `.mcpm/run`
+/// Verifies that no active or unmanaged shim is present without creating `<meta_dir>/run`
 /// or writing any files.
 pub(crate) fn ensure_inactive_readonly(server: &Path) -> Result<()> {
-    let server = std::fs::canonicalize(server).context("failed to resolve server root")?;
+    let server = std::fs::canonicalize(server).context("failed to resolve workspace root")?;
     if let Some(directory) = existing_run_directory(&server)? {
         ensure_inactive_in_directory(&directory)?;
     }
@@ -267,10 +451,10 @@ fn existing_run_directory(server: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(directory))
 }
 
-/// Acquires a shared or exclusive OS lock on `.mcpm/run/running.lock` for lock debugging.
-/// Does not create `.mcpm/run` when acquiring a shared lock if missing; creates on exclusive.
+/// Acquires a shared or exclusive OS lock on `<meta_dir>/run/running.lock` for lock debugging.
+/// Does not create `<meta_dir>/run` when acquiring a shared lock if missing; creates on exclusive.
 pub(crate) fn acquire_running_lock(server: &Path, exclusive: bool) -> Result<(File, PathBuf)> {
-    let server = std::fs::canonicalize(server).context("failed to resolve server root")?;
+    let server = std::fs::canonicalize(server).context("failed to resolve workspace root")?;
     if exclusive {
         let directory = run_directory(&server)?;
         let path = directory.join(RUNNING_LOCK);
@@ -313,25 +497,31 @@ pub(crate) fn acquire_running_lock(server: &Path, exclusive: bool) -> Result<(Fi
         .open(&path)
         .with_context(|| format!("failed to open running lock {path:?}"))?;
     file.try_lock_shared()
-        .context("server shim is already running or cannot be locked")?;
+        .context("shim is already running or cannot be locked")?;
     Ok((file, path))
 }
 
 fn read_receipt(directory: &Path) -> Result<Option<Receipt>> {
-    let Some(receipt) = read_optional::<Receipt>(&directory.join("finished.json"))? else {
+    let Some(envelope) = read_optional::<ReceiptEnvelope>(&directory.join("finished.json"))? else {
         return Ok(None);
     };
     ensure!(
-        matches!(receipt.version, 1..=RECEIPT_VERSION),
+        matches!(envelope.version, 1..=RECEIPT_VERSION),
         "unsupported finished receipt version {}",
-        receipt.version
+        envelope.version
     );
-    Ok(Some(receipt))
+    let wire: RunSnapshotWire =
+        serde_json::from_value(envelope.snapshot).context("invalid finished receipt snapshot")?;
+    let snapshot = wire.into_snapshot(envelope.version, envelope.profile)?;
+    Ok(Some(Receipt {
+        version: envelope.version,
+        snapshot,
+    }))
 }
 
 fn ensure_inactive_in_directory(directory: &Path) -> Result<()> {
     if is_running(directory)? {
-        bail!("server is currently running; stop it before modifying the server");
+        bail!("workspace process is currently running; stop it before modifying the workspace");
     }
     let Some(record) = read_optional::<Record>(&directory.join("instance.json"))? else {
         return Ok(());
@@ -346,7 +536,7 @@ fn ensure_inactive_in_directory(directory: &Path) -> Result<()> {
     bail!("shim is unmanaged or this is a copied running record; Java's exit was not confirmed");
 }
 
-/// Non-creating, non-blocking liveness probe against `.mcpm/run/running.lock`.
+/// Non-creating, non-blocking liveness probe against `<meta_dir>/run/running.lock`.
 fn is_running(directory: &Path) -> Result<bool> {
     let path = directory.join(RUNNING_LOCK);
     match std::fs::symlink_metadata(&path) {
@@ -381,7 +571,8 @@ fn is_running(directory: &Path) -> Result<bool> {
     }
 }
 
-/// Spawns an independent `kaccod shim` for a validated [`PreparedLaunch`] under the server write lock.
+/// Spawns an independent `kaccod shim` for a validated [`PreparedLaunch`] under the shared
+/// [`WorkspaceLock`].
 ///
 /// Expects `prepared.server` to be canonicalized and workspace-validated, and `prepared.launch_request_id`
 /// to be validated by the calling operation.
@@ -389,14 +580,14 @@ pub(crate) async fn spawn_prepared(
     prepared: PreparedLaunch,
     backend_config: &crate::config::BackendConfig,
 ) -> Result<Launched> {
-    let server_lock =
-        kacco_lib::local::mc::server::config::ServerLock::acquire_write(&prepared.server)
-            .context("server is busy or another launch is being prepared")?;
+    let profile = prepared.mode.profile();
+    let workspace_lock = WorkspaceLock::acquire_write(&prepared.server)
+        .context("workspace is busy or another launch is being prepared")?;
     let directory = run_directory(&prepared.server)?;
     if let Some(record) = read_optional::<Record>(&directory.join("instance.json"))? {
         ensure!(record.version == 1, "unsupported shim discovery version");
         // A matching receipt proves this run ended, even after the folder was moved.
-        // Never send a stale record to an endpoint now owned by another server.
+        // Never send a stale record to an endpoint now owned by another workspace.
         let finished = read_receipt(&directory)?.filter(|receipt| {
             receipt.snapshot.reference == record.reference && receipt.snapshot.state.is_exited()
         });
@@ -435,18 +626,24 @@ pub(crate) async fn spawn_prepared(
     }
     ensure!(
         !is_running(&directory)?,
-        "server shim is already running or its running lock is held"
+        "shim is already running or its running lock is held"
     );
-    let current_revision = kacco_lib::local::mc::server::config::read_revision_locked(
-        &prepared.server,
-        &server_lock,
-    )
-    .context(
-        "cannot launch server while configuration is unavailable or has an unfinished publication",
-    )?;
+    let current_revision = match profile {
+        RuntimeProfile::MinecraftServer => {
+            kacco_lib::local::mc::server::config::read_revision_locked(
+                &prepared.server,
+                &workspace_lock,
+            )
+        }
+        RuntimeProfile::Velocity => kacco_lib::local::node::config::read_revision_locked(
+            &prepared.server,
+            &workspace_lock,
+        ),
+    }
+    .context("cannot launch while configuration is unavailable or has an unfinished publication")?;
     ensure!(
         current_revision == *prepared.plan.revision(),
-        "server configuration changed during launch preparation; retry launching"
+        "configuration changed during launch preparation; retry launching"
     );
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut hash = blake3::Hasher::new();
@@ -459,9 +656,14 @@ pub(crate) async fn spawn_prepared(
         key,
         launch_request_id: prepared.launch_request_id.clone(),
     };
-    let rcon_timeout_ms = u64::try_from(backend_config.server.rcon.timeout.as_millis())
-        .ok()
-        .filter(|&ms| ms > 0);
+    let rcon_timeout_ms = match profile {
+        RuntimeProfile::MinecraftServer => {
+            u64::try_from(backend_config.server.rcon.timeout.as_millis())
+                .ok()
+                .filter(|&ms| ms > 0)
+        }
+        RuntimeProfile::Velocity => None,
+    };
     let bootstrap = Bootstrap {
         launch: prepared,
         record,
@@ -522,10 +724,11 @@ fn run_hint_path(run_id: &str) -> Result<PathBuf> {
         .with_extension("shim"))
 }
 
-/// Exclusive live-run discovery hint; neither its content nor its name contains a server path.
+/// Exclusive live-run discovery hint; neither its content nor its name contains a workspace path.
 struct RunHint {
     path: PathBuf,
 }
+
 impl RunHint {
     fn create(record: &Record) -> Result<Self> {
         let path = run_hint_path(&record.reference.run_id)?;
@@ -545,6 +748,7 @@ impl RunHint {
         Ok(hint)
     }
 }
+
 impl Drop for RunHint {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
@@ -552,17 +756,19 @@ impl Drop for RunHint {
 }
 
 pub(crate) async fn full_status(input: FullStatusInput) -> Result<FullStatusOutput> {
-    let server = std::fs::canonicalize(&input.server).context("failed to resolve server root")?;
-    crate::workspace::require_current(&server)?;
+    let server =
+        std::fs::canonicalize(&input.server).context("failed to resolve workspace root")?;
+    let domain = crate::workspace::resolve_host_domain(&server, input.expected_domain)?;
+    crate::workspace::require_current_for_domain(&server, domain)?;
     let Some(directory) = existing_run_directory(&server)? else {
-        return Ok(FullStatusOutput::NoManagedRun { server });
+        return Ok(FullStatusOutput::NoManagedRun { server, domain });
     };
     let Some(record) = read_optional::<Record>(&directory.join("instance.json"))? else {
         ensure!(
             !is_running(&directory)?,
             "running lock is held but there is no shim instance record"
         );
-        return Ok(FullStatusOutput::NoManagedRun { server });
+        return Ok(FullStatusOutput::NoManagedRun { server, domain });
     };
     ensure!(record.version == 1, "unsupported shim discovery version");
 
@@ -663,17 +869,25 @@ fn locate(request_input: &mut Request) -> Result<(Record, Option<PathBuf>)> {
         .filter(|server| !server.as_os_str().is_empty())
         .map(std::fs::canonicalize)
         .transpose()
-        .context("failed to resolve server root")?;
+        .context("failed to resolve workspace root")?;
     if let Some(server) = &server {
-        crate::workspace::require_current(server)?;
+        let domain =
+            crate::workspace::resolve_host_domain(server, request_input.expected_domain())?;
+        crate::workspace::require_current_for_domain(server, domain)?;
+        if let Request::Command(input) = request_input
+            && input.require_rcon
+            && domain == HostDomain::Node
+        {
+            bail!("RCON is not supported for Velocity Node workspaces");
+        }
     }
     let record: Record = if let Some(server) = &server {
         read_optional(&run_dir_path(server).join("instance.json"))?
-            .context("no shim instance; launch the server first")?
+            .context("no shim instance; launch the workspace first")?
     } else {
         let run_id = request_input
             .run_id()
-            .context("operation requires server or run_id")?;
+            .context("operation requires workspace path or run_id")?;
         read_optional(&run_hint_path(run_id)?)?.context("shim run id was not found")?
     };
     ensure!(record.version == 1, "unsupported shim discovery version");
@@ -681,7 +895,7 @@ fn locate(request_input: &mut Request) -> Result<(Record, Option<PathBuf>)> {
         request_input
             .run_id()
             .is_none_or(|id| id == record.reference.run_id),
-        "run id no longer identifies this server instance"
+        "run id no longer identifies this workspace instance"
     );
     if let Request::Inspect(input) = request_input {
         input.run_id = Some(record.reference.run_id.clone());
@@ -923,7 +1137,7 @@ async fn retained_logs(
         return Ok(());
     }
     ensure!(
-        receipt.version == RECEIPT_VERSION,
+        matches!(receipt.version, 2..=RECEIPT_VERSION),
         "unsupported finished receipt version {}",
         receipt.version
     );
@@ -944,6 +1158,7 @@ async fn retained_logs(
         }
     }
 }
+
 impl Receipt {
     fn reply(self, request: Request) -> Result<Value> {
         match request {
@@ -951,7 +1166,7 @@ impl Receipt {
             Request::Kill(_) => Ok(serde_json::to_value(KillResult::AlreadyExited)?),
             Request::Command(_) => Ok(serde_json::to_value(CommandResult {
                 status: CommandStatus::Exited,
-                channel: self.snapshot.actual_channel,
+                channel: self.snapshot.channel.actual_channel(),
                 output: None,
                 result: CommandOutcome::Unknown,
                 diagnostic: Some("Java has exited".into()),
@@ -960,6 +1175,7 @@ impl Receipt {
         }
     }
 }
+
 async fn request(record: &Record, input: &Request) -> Result<Value> {
     let shim_config = crate::config::current().shim;
     let endpoint = Endpoint::for_key(&record.key)?;
@@ -989,6 +1205,7 @@ async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(reader: &mut R) -
     reader.read_exact(&mut bytes).await?;
     serde_json::from_slice(&bytes).context("invalid shim frame")
 }
+
 async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(writer: &mut W, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     ensure!(bytes.len() <= 32 * 1024 * 1024, "shim frame exceeds limit");
@@ -997,6 +1214,7 @@ async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(writer: &mut W, value:
     writer.flush().await?;
     Ok(())
 }
+
 fn run_dir_path(server: &Path) -> PathBuf {
     kacco_lib::config::layout::current().meta_path(server, "run")
 }
@@ -1024,6 +1242,7 @@ fn run_directory(server: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&path)?;
     Ok(path)
 }
+
 fn private_file(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).write(true).truncate(true);
@@ -1036,6 +1255,7 @@ fn private_file(path: &Path) -> Result<File> {
         .open(path)
         .with_context(|| format!("failed to open shim file {path:?}"))
 }
+
 fn lock(path: &Path) -> Result<File> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => ensure!(
@@ -1054,9 +1274,10 @@ fn lock(path: &Path) -> Result<File> {
     }
     let file = options.open(path)?;
     file.try_lock()
-        .context("server shim is already running or launching")?;
+        .context("shim is already running or launching")?;
     Ok(file)
 }
+
 fn read_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match File::open(path) {
         Ok(file) => Ok(Some(
@@ -1066,6 +1287,7 @@ fn read_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         Err(error) => Err(error).with_context(|| format!("failed to read shim data {path:?}")),
     }
 }
+
 fn publish<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let mut temporary =
         tempfile::NamedTempFile::new_in(path.parent().context("missing shim data parent")?)?;
@@ -1074,6 +1296,7 @@ fn publish<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
+
 fn detach(command: &mut tokio::process::Command) {
     #[cfg(unix)]
     unsafe {
@@ -1096,12 +1319,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_v1_receipt_maps_legacy_states_and_validates_receipt_version() {
+    fn receipts_support_v1_v2_compatibility_v3_round_trip_and_reject_future_versions() {
         let dir = tempfile::tempdir().unwrap();
         let finished = dir.path().join("finished.json");
 
-        // Legacy v1 receipt: omitted version, legacy string state + exit_code, omitted logs.
-        let legacy_crashed = r#"{
+        // Legacy v1 receipt: omitted version, omitted profile, legacy string state + exit_code.
+        let legacy_v1 = r#"{
             "snapshot": {
                 "reference": { "run_id": "00000000-0000-0000-0000-000000000001" },
                 "state": "exited",
@@ -1112,9 +1335,16 @@ mod tests {
                 "stderr": { "oldest": 0, "latest": 32 }
             }
         }"#;
-        std::fs::write(&finished, legacy_crashed).unwrap();
+        std::fs::write(&finished, legacy_v1).unwrap();
         let receipt = read_receipt(dir.path()).unwrap().unwrap();
         assert_eq!(receipt.version, 1);
+        assert_eq!(
+            receipt.snapshot.channel,
+            RuntimeChannel::Server {
+                communication: Communication::Auto,
+                actual: Channel::Stdin,
+            }
+        );
         assert_eq!(
             receipt.snapshot.state,
             State::Exited {
@@ -1128,35 +1358,137 @@ mod tests {
             (receipt.snapshot.logs.oldest, receipt.snapshot.logs.latest),
             (0, 0)
         );
+        assert_eq!(Snapshot::from(receipt.snapshot).domain(), HostDomain::Server);
 
-        let legacy_clean = r#"{
+        // Legacy v2 receipt without `profile` defaults to Server and converts legacy state.
+        let legacy_v2_server = r#"{
+            "version": 2,
             "snapshot": {
                 "reference": { "run_id": "00000000-0000-0000-0000-000000000002" },
-                "state": "exited",
-                "exit_code": 0,
+                "state": { "kind": "running", "server_status": "done", "rcon_status": "connected" },
                 "communication": "auto",
-                "actual_channel": "stdin"
+                "actual_channel": "rcon",
+                "logs": { "oldest": 0, "latest": 16 }
             }
         }"#;
-        std::fs::write(&finished, legacy_clean).unwrap();
+        std::fs::write(&finished, legacy_v2_server).unwrap();
         let receipt = read_receipt(dir.path()).unwrap().unwrap();
+        assert_eq!(receipt.version, 2);
+        assert_eq!(
+            receipt.snapshot.channel,
+            RuntimeChannel::Server {
+                communication: Communication::Auto,
+                actual: Channel::Rcon,
+            }
+        );
         assert_eq!(
             receipt.snapshot.state,
-            State::Exited {
-                reason: ExitReason::Exited,
+            State::Running {
+                runtime: RuntimeState::Server {
+                    stage: ServerStage::Done,
+                    rcon: RconStatus::Connected,
+                },
             }
         );
 
-        let future = r#"{
-            "version": 99,
+        // Legacy v2 Velocity receipt converts cleanly to Node channel and NodeStage.
+        let legacy_v2_velocity = r#"{
+            "version": 2,
+            "profile": "velocity",
             "snapshot": {
                 "reference": { "run_id": "00000000-0000-0000-0000-000000000003" },
-                "state": "exited",
-                "communication": "auto",
-                "actual_channel": "stdin"
+                "state": { "kind": "stopping", "server_status": "stopping", "rcon_status": "unavailable" },
+                "communication": "stdin",
+                "actual_channel": "stdin",
+                "logs": { "oldest": 0, "latest": 42 }
             }
         }"#;
-        std::fs::write(&finished, future).unwrap();
-        assert!(read_receipt(dir.path()).is_err());
+        std::fs::write(&finished, legacy_v2_velocity).unwrap();
+        let receipt = read_receipt(dir.path()).unwrap().unwrap();
+        assert_eq!(receipt.version, 2);
+        assert_eq!(receipt.snapshot.channel, RuntimeChannel::Node);
+        assert_eq!(
+            receipt.snapshot.state,
+            State::Stopping {
+                runtime: RuntimeState::Node {
+                    stage: NodeStage::Stopping,
+                },
+            }
+        );
+        assert_eq!(Snapshot::from(receipt.snapshot).domain(), HostDomain::Node);
+
+        // v3 Server receipt round-trips without redundant profile fields.
+        let v3_server = Receipt {
+            version: RECEIPT_VERSION,
+            snapshot: RunSnapshot {
+                reference: RunReference {
+                    run_id: "00000000-0000-0000-0000-000000000004".into(),
+                },
+                state: State::Exited {
+                    reason: ExitReason::Exited,
+                },
+                channel: RuntimeChannel::Server {
+                    communication: Communication::Rcon,
+                    actual: Channel::Rcon,
+                },
+                logs: CursorRange {
+                    oldest: 0,
+                    latest: 24,
+                },
+            },
+        };
+        publish(&finished, &v3_server).unwrap();
+        let raw: Value = serde_json::from_slice(&std::fs::read(&finished).unwrap()).unwrap();
+        assert!(raw.get("profile").is_none());
+        assert!(raw["snapshot"].get("profile").is_none());
+        let decoded = read_receipt(dir.path()).unwrap().unwrap();
+        assert_eq!(decoded.version, 3);
+        assert_eq!(
+            decoded.snapshot.channel,
+            RuntimeChannel::Server {
+                communication: Communication::Rcon,
+                actual: Channel::Rcon,
+            }
+        );
+        assert_eq!(Snapshot::from(decoded.snapshot).domain(), HostDomain::Server);
+
+        // v3 Node receipt round-trips cleanly.
+        let v3_node = Receipt {
+            version: RECEIPT_VERSION,
+            snapshot: RunSnapshot {
+                reference: RunReference {
+                    run_id: "00000000-0000-0000-0000-000000000005".into(),
+                },
+                state: State::Exited {
+                    reason: ExitReason::Exited,
+                },
+                channel: RuntimeChannel::Node,
+                logs: CursorRange {
+                    oldest: 0,
+                    latest: 42,
+                },
+            },
+        };
+        publish(&finished, &v3_node).unwrap();
+        let decoded = read_receipt(dir.path()).unwrap().unwrap();
+        assert_eq!(decoded.version, 3);
+        assert_eq!(decoded.snapshot.channel, RuntimeChannel::Node);
+        assert_eq!(Snapshot::from(decoded.snapshot).domain(), HostDomain::Node);
+
+        // Unsupported future version (> 3) is rejected before decoding snapshot.
+        for version in [0, RECEIPT_VERSION + 1, 99] {
+            let future = format!(
+                r#"{{
+                    "version": {version},
+                    "snapshot": {{ "future_only": true }}
+                }}"#
+            );
+            std::fs::write(&finished, future).unwrap();
+            let err = read_receipt(dir.path()).err().unwrap();
+            assert!(
+                err.to_string().contains("unsupported finished receipt version"),
+                "{err:#}"
+            );
+        }
     }
 }

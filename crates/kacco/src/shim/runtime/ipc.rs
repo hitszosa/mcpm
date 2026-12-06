@@ -61,6 +61,19 @@ pub(super) fn accept_connection<R, W>(
 }
 
 impl Runtime {
+    fn check_expected_domain(&self, expected: Option<HostDomain>) -> Result<()> {
+        if let Some(expected) = expected
+            && expected != self.mode.domain()
+        {
+            bail!(
+                "managed instance belongs to a {} workspace; this operation requires a {} workspace",
+                self.mode.domain(),
+                expected
+            );
+        }
+        Ok(())
+    }
+
     async fn subscribe<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         &self,
         mut input: LogsInput,
@@ -71,6 +84,7 @@ impl Runtime {
             input.reference.run_id == self.reference.run_id,
             "EndpointCollision: refusing logs for a different run"
         );
+        self.check_expected_domain(input.expected_domain)?;
         let mut channel = self.output.clone();
         channel.borrow_and_update();
         loop {
@@ -102,6 +116,7 @@ impl Runtime {
             }
         }
     }
+
     async fn subscribe_status<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         &self,
         input: StatusInput,
@@ -112,13 +127,15 @@ impl Runtime {
             input.reference.run_id == self.reference.run_id,
             "EndpointCollision: refusing status for a different run"
         );
+        self.check_expected_domain(input.expected_domain)?;
         // Register before taking the initial snapshot, so no transition can fall between them.
         let mut changed = self.status.subscribe();
         changed.borrow_and_update();
         let default_interval_ms = self.shim_config.runtime.default_status_interval_ms();
         let interval = input.interval_with_default(default_interval_ms);
         let timeout = input.timeout_with_default(default_interval_ms);
-        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        let mut heartbeat =
+            tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let snapshot = self.snapshot_from(&self.shared.lock().unwrap());
@@ -140,6 +157,7 @@ impl Runtime {
             }
         }
     }
+
     async fn subscribe_commands<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         &self,
         input: CommandsInput,
@@ -150,6 +168,7 @@ impl Runtime {
             input.reference.run_id == self.reference.run_id,
             "command results belong to a different run"
         );
+        self.check_expected_domain(input.expected_domain)?;
         let mut updates = self.command_updates.subscribe();
         let mut cursor = self.shared.lock().unwrap().events.next;
         let ready: std::result::Result<CommandEvent, ErrorReport> = Ok(CommandEvent::Ready);
@@ -202,12 +221,13 @@ impl Runtime {
             request.run_id() == Some(self.reference.run_id.as_str()),
             "EndpointCollision: endpoint belongs to a different run; refusing request"
         );
+        self.check_expected_domain(request.expected_domain())?;
         match request {
             Request::FullStatus { .. } => Ok(serde_json::to_value(self.full_status().await)?),
             Request::LaunchResult { request_id, .. } => {
                 ensure!(
                     request_id == self.launch_request_id,
-                    "AlreadyRunning: this server has an active Java; use attach"
+                    "AlreadyRunning: this workspace has an active Java process; use attach"
                 );
                 Ok(serde_json::to_value(self.launched())?)
             }

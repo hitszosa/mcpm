@@ -1,10 +1,12 @@
 //! Workspace inspection and explicit-connection precedence using the workspace codec.
 
-use super::{Kind, Remote};
+use std::path::PathBuf;
+
 use anyhow::Result;
 use kacco_exec::operation::{self, Connection, Target};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+
+use super::{Kind, Remote};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
@@ -14,14 +16,15 @@ pub struct WorkspaceInfo {
 }
 
 pub fn inspect(path: &std::path::Path) -> Result<WorkspaceInfo> {
-    match super::kind(path)? {
-        Kind::Local => Ok(WorkspaceInfo {
-            kind: Kind::Local,
+    let (kind, manifest_version) = super::kind_with_manifest_version(path)?;
+    match kind {
+        Kind::Server | Kind::Node => Ok(WorkspaceInfo {
+            kind,
             connection: None,
             remote_path: None,
         }),
         Kind::Remote => {
-            let remote = Remote::load(path)?;
+            let remote = Remote::load_for_manifest(path, manifest_version)?;
             Ok(WorkspaceInfo {
                 kind: Kind::Remote,
                 connection: Some(remote.connection()),

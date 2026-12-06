@@ -1,9 +1,10 @@
 //! Resolution and analysis of stream-captured Minecraft crash report paths.
 
-use super::*;
 use std::collections::HashSet;
 
-/// Resolves raw crash report paths captured during one server generation against
+use super::*;
+
+/// Resolves raw crash report paths captured during one generation against
 /// `working_directory`, deduplicating by canonical path in arrival order and analysing each file.
 pub(super) fn resolve_crash_reports(
     raw_paths: &[String],
@@ -62,8 +63,9 @@ fn strip_windows_verbatim(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use kacco_lib::local::mc::crash_report::CrashReportType;
+
+    use super::*;
 
     #[test]
     fn resolves_multiple_reports_deduplicates_and_keeps_containment() {

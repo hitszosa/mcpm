@@ -34,7 +34,7 @@ use kacco_lib::{
 use serde::{Deserialize, Serialize};
 
 use super::info::{ServerInfo, StartCommand};
-use crate::{server::shim, workspace};
+use crate::{shim, workspace};
 
 const INSTALLER_EVENT_CHANNEL_CAPACITY: usize = 128;
 
@@ -594,7 +594,7 @@ where
                 error
             }
         })
-        .map_err(super::shim::attach_executable_tip)?;
+        .map_err(crate::operations::shim::attach_executable_tip)?;
 
     // Last cancellation check before entering the non-interruptible publication commit window.
     sender.checkpoint()?;
@@ -677,7 +677,7 @@ where
 fn preflight_host(path: &Path) -> Result<PreflightSnapshot> {
     let root = fs::canonicalize(path)
         .with_context(|| format!("failed to resolve server directory {path:?}"))?;
-    workspace::require_local(&root)?;
+    workspace::require_server(&root)?;
     shim::ensure_inactive_readonly(&root)?;
     match loader_install::preflight(&root) {
         Ok(snapshot) => Ok(snapshot),

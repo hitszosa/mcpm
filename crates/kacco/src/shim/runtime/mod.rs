@@ -1,17 +1,6 @@
-//! Drives the shim's pure lifecycle from process, pipe, timer, and IPC events.
+//! Drives the shim's pure lifecycle from process, pipe, timer, and IPC events across
+//! Minecraft Server and Velocity Node runtime profiles.
 
-use super::*;
-use kacco_lib::local::mc::{
-    log::{ConsoleLogScanner, ServerStatusEvent},
-    server::{
-        config::ArgumentPort,
-        launch::{JavaProcess, LaunchPlan, rcon},
-        restart::{
-            CompiledRestartPolicy, ExitObservation, ObservedCrashReport, RestartHistory,
-            current_local_timestamp,
-        },
-    },
-};
 use std::{
     io::Read,
     process::{ChildStderr, ChildStdin, ChildStdout},
@@ -21,11 +10,25 @@ use std::{
     },
     time::Instant,
 };
+
+use kacco_lib::local::{
+    managed::{
+        log::{ConsoleLogScanner, ServerStatusEvent},
+        process::{ArgumentPort, JavaProcess, LaunchPlan},
+        restart::{
+            CompiledRestartPolicy, ExitObservation, ObservedCrashReport, RestartDecision,
+            RestartHistory, current_local_timestamp,
+        },
+    },
+    mc::server::launch::rcon,
+};
 use tokio::{
     sync::{Mutex as AsyncMutex, Notify, Semaphore, watch},
     task::JoinSet,
     time::Instant as TimerInstant,
 };
+
+use super::*;
 
 mod commands;
 mod configuration;
@@ -35,8 +38,52 @@ mod state;
 mod status;
 
 use commands::{CommandLane, GenerationCommandIo, remove_obsolete_command_databases};
-use configuration::{GenerationConfiguration, Startup};
-use state::{Generation, StateMachine, Transition, Work};
+use configuration::{ConfigurationTarget, GenerationConfiguration, Startup};
+use state::{DomainInit, Generation, StateMachine, Transition, Work};
+
+/// Domain-scoped runtime settings owned by a shim instance (single source of truth for
+/// profile, domain, Server communication policy, and RCON timeout).
+#[derive(Clone, Copy)]
+enum RuntimeMode {
+    Server {
+        communication: Communication,
+        rcon_timeout: Duration,
+    },
+    Node,
+}
+
+impl RuntimeMode {
+    const fn profile(self) -> RuntimeProfile {
+        match self {
+            Self::Server { .. } => RuntimeProfile::MinecraftServer,
+            Self::Node => RuntimeProfile::Velocity,
+        }
+    }
+
+    const fn domain(self) -> HostDomain {
+        self.profile().domain()
+    }
+
+    const fn channel(self, actual: Channel) -> RuntimeChannel {
+        match self {
+            Self::Server { communication, .. } => RuntimeChannel::Server {
+                communication,
+                actual,
+            },
+            Self::Node => RuntimeChannel::Node,
+        }
+    }
+
+    const fn configuration_target(self, startup: Startup) -> ConfigurationTarget {
+        match self {
+            Self::Server { communication, .. } => ConfigurationTarget::Server {
+                communication,
+                startup,
+            },
+            Self::Node => ConfigurationTarget::Node,
+        }
+    }
+}
 
 /// Shared shim runtime coordinating Java supervision, serialized commands, and IPC streams.
 ///
@@ -44,13 +91,14 @@ use state::{Generation, StateMachine, Transition, Work};
 /// - `runtime/mod.rs`: Supervision loop, process spawning, drain finalization, and state projection
 /// - `runtime/commands.rs`: RCON probing, `@kill`, and serialized command execution
 /// - `runtime/ipc.rs`: IPC request routing and live log/status/command subscriptions
-/// - `runtime/status.rs`: Full status projection and on-demand network observation
+/// - `runtime/status.rs`: Full status projection, lazy first-boot port refresh, and network observation
 struct Runtime {
     reference: ShimRef,
-    communication: Communication,
+    mode: RuntimeMode,
+    working_dir: PathBuf,
+    argument_port: ArgumentPort,
     launch_request_id: String,
     shim_config: crate::config::ShimConfig,
-    rcon_timeout: Duration,
     shared: Mutex<Shared>,
     listeners: AtomicUsize,
     commands: AsyncMutex<CommandLane>,
@@ -82,13 +130,21 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
         let layout = kacco_lib::config::AppLayout::from_app_name(app_name)?;
         kacco_lib::config::layout::init(layout)?;
     }
-    let communication = launch.communication;
-    let rcon_timeout = rcon_timeout_ms
-        .filter(|&ms| ms > 0)
-        .map(Duration::from_millis)
-        .unwrap_or(kacco_lib::local::mc::server::DEFAULT_RCON_TIMEOUT);
+    let mode = match launch.mode {
+        LaunchMode::Server { communication } => {
+            let rcon_timeout = rcon_timeout_ms
+                .filter(|&ms| ms > 0)
+                .map(Duration::from_millis)
+                .unwrap_or(kacco_lib::local::mc::server::DEFAULT_RCON_TIMEOUT);
+            RuntimeMode::Server {
+                communication,
+                rcon_timeout,
+            }
+        }
+        LaunchMode::Node => RuntimeMode::Node,
+    };
     let directory = run_directory(&launch.server)?;
-    // This shim owns one server. Relative paths stay valid if its folder is renamed.
+    // This shim owns one workspace. Relative paths stay valid if its folder is renamed.
     std::env::set_current_dir(&directory).context("failed to enter shim run directory")?;
     let directory = PathBuf::from(".");
     let _lock = lock(&directory.join(RUNNING_LOCK))?;
@@ -102,13 +158,14 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             error
         }
     })?;
-    // Only the owning shim reads properties, including strict initial RCON validation.
+    // Only the owning shim reads runtime properties/velocity.toml, including strict initial RCON validation.
     let plan = launch.plan;
+    let working_dir = plan.directory().to_path_buf();
+    let argument_port = launch.argument_port;
     let configuration = GenerationConfiguration::read(
-        plan.directory(),
-        launch.argument_port,
-        communication,
-        Startup::Initial,
+        mode.configuration_target(Startup::Initial),
+        &working_dir,
+        argument_port,
     )?;
     remove_obsolete_command_databases(&directory)?;
     let previous = read_receipt(&directory)?;
@@ -127,7 +184,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
         shim_config.limits.history_bytes(),
         shim_config.limits.history_max_responses,
     )?;
-    let (generation, command_io, spawned, rcon_ready) = spawn(&plan, configuration, 0)?;
+    let (generation, command_io, spawned, domain_init) = spawn(&plan, configuration, 0)?;
     let (log_updates, output) = watch::channel(());
     let (status, _) = watch::channel(());
     let (command_updates, _) = watch::channel(());
@@ -136,14 +193,15 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             server: PathBuf::new(),
             run_id: record.reference.run_id.clone(),
         },
-        communication,
+        mode,
+        working_dir,
+        argument_port,
         launch_request_id: record.launch_request_id.clone(),
         shim_config,
-        rcon_timeout,
         shared: Mutex::new(Shared {
             machine: StateMachine::with_pipe_drain_timeout(
                 generation,
-                rcon_ready,
+                domain_init,
                 shim_config.timeouts.pipe_drain,
             ),
             logs: logs::Buffer::with_capacity(shim_config.limits.log_capacity_per_source()),
@@ -175,7 +233,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut requests = JoinSet::new();
     let mut probes = JoinSet::new();
-    runtime.start_probe(&mut probes, 0, rcon_ready);
+    runtime.start_probe(&mut probes, 0, domain_init);
     let mut restart_history = RestartHistory::new();
     let mut retired_commands = None;
 
@@ -216,15 +274,13 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
                 deadline,
                 cancelled: false,
             } if deadline <= Instant::now() => {
-                let Some((spawned, generation, rcon_ready)) =
-                    runtime.respawn(&plan, launch.argument_port).await
-                else {
+                let Some((spawned, generation, domain_init)) = runtime.respawn(&plan).await else {
                     break;
                 };
                 let (process, new_pipes) = spawned.drain(&runtime, generation);
                 java = Some(process);
                 pipes = new_pipes;
-                runtime.start_probe(&mut probes, generation, rcon_ready);
+                runtime.start_probe(&mut probes, generation, domain_init);
                 continue;
             }
             Work::Restarting { deadline, .. } => Some(TimerInstant::from_std(deadline)),
@@ -267,9 +323,10 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
         shared.logs.closed = true;
         shared.output = None;
         shared.logs.persist(&directory, &record.reference.run_id)?;
+        let snapshot: RunSnapshot = runtime.snapshot_from(&shared).into();
         let receipt = Receipt {
             version: RECEIPT_VERSION,
-            snapshot: runtime.snapshot_from(&shared).into(),
+            snapshot,
         };
         publish(&directory.join("finished.json"), &receipt)?;
     }
@@ -306,8 +363,13 @@ impl Runtime {
         Ok(())
     }
 
-    fn start_probe(self: &Arc<Self>, probes: &mut JoinSet<()>, generation: u64, rcon_ready: bool) {
-        if rcon_ready {
+    fn start_probe(
+        self: &Arc<Self>,
+        probes: &mut JoinSet<()>,
+        generation: u64,
+        initial: DomainInit,
+    ) {
+        if matches!(initial, DomainInit::Server { rcon_ready: true }) {
             let runtime = self.clone();
             probes.spawn(async move { runtime.probe_rcon(generation).await });
         }
@@ -352,7 +414,7 @@ impl Runtime {
             tracing::warn!("{message}");
         }
         let log_fields = match &outcome.decision {
-            kacco_lib::local::mc::server::restart::RestartDecision::Restart {
+            RestartDecision::Restart {
                 rule,
                 delay,
                 attempt,
@@ -366,15 +428,11 @@ impl Runtime {
         let scheduled = self
             .transition(|machine| machine.finish_drain(reason, outcome.decision, Instant::now()));
         if scheduled && let Some((rule, attempt, delay_ms)) = log_fields {
-            tracing::info!(%rule, attempt, delay_ms, "scheduling server auto-restart");
+            tracing::info!(%rule, attempt, delay_ms, "scheduling auto-restart");
         }
     }
 
-    async fn respawn(
-        &self,
-        plan: &LaunchPlan,
-        argument_port: ArgumentPort,
-    ) -> Option<(PipedJava, u64, bool)> {
+    async fn respawn(&self, plan: &LaunchPlan) -> Option<(PipedJava, u64, DomainInit)> {
         let id = {
             let mut shared = self.shared.lock().unwrap();
             let Some(id) = shared.machine.next_generation_id() else {
@@ -384,17 +442,16 @@ impl Runtime {
             id
         };
         let configuration = GenerationConfiguration::read(
-            plan.directory(),
-            argument_port,
-            self.communication,
-            Startup::Restart,
+            self.mode.configuration_target(Startup::Restart),
+            &self.working_dir,
+            self.argument_port,
         );
         match configuration.and_then(|config| spawn(plan, config, id)) {
-            Ok((generation, command_io, mut spawned, rcon_ready)) => {
+            Ok((generation, command_io, mut spawned, domain_init)) => {
                 let mut lane = self.commands.lock().await;
-                if self.transition(|machine| machine.respawn(generation, rcon_ready)) {
+                if self.transition(|machine| machine.respawn(generation, domain_init)) {
                     lane.install(command_io);
-                    Some((spawned, id, rcon_ready))
+                    Some((spawned, id, domain_init))
                 } else {
                     let _ = spawned.java.kill();
                     None
@@ -436,6 +493,7 @@ impl Runtime {
     fn launched(&self) -> Launched {
         Launched {
             reference: self.reference.clone(),
+            domain: self.mode.domain(),
             initial_cursor: 0,
             state: self
                 .shared
@@ -448,12 +506,11 @@ impl Runtime {
     }
 
     fn snapshot_from(&self, shared: &Shared) -> Snapshot {
-        let (state, actual_channel) = shared.machine.project(Instant::now());
+        let (state, actual) = shared.machine.project(Instant::now());
         Snapshot {
             reference: self.reference.clone(),
             state,
-            communication: self.communication,
-            actual_channel,
+            channel: self.mode.channel(actual),
             logs: shared.logs.range(),
         }
     }
@@ -463,28 +520,30 @@ fn spawn(
     plan: &LaunchPlan,
     configuration: GenerationConfiguration,
     id: u64,
-) -> Result<(Generation, GenerationCommandIo, PipedJava, bool)> {
+) -> Result<(Generation, GenerationCommandIo, PipedJava, DomainInit)> {
     let mut java = JavaProcess::spawn(plan.clone())
-        .map_err(crate::operations::server::shim::attach_executable_tip)?;
+        .map_err(crate::operations::shim::attach_executable_tip)?;
     let started_at = Instant::now();
     let stdin: ChildStdin = java.take_stdin().context("missing Java stdin")?;
     let stdout = java.take_stdout().context("missing Java stdout")?;
     let stderr = java.take_stderr().context("missing Java stderr")?;
-    let GenerationConfiguration {
-        planned_game_port,
-        rcon_config,
-        rcon_settings,
-        configuration_error,
-    } = configuration;
-    let rcon_ready = rcon_settings.is_some();
-    let generation = Generation::new(
-        id,
-        java.process_tree(),
-        started_at,
-        planned_game_port,
-        rcon_config,
-    );
-    let command_io = GenerationCommandIo::new(id, stdin, rcon_settings, configuration_error);
+    let (endpoints, command_io, domain_init) = match configuration {
+        GenerationConfiguration::Server {
+            endpoints,
+            rcon_settings,
+            configuration_error,
+        } => {
+            let rcon_ready = rcon_settings.is_some();
+            let command_io =
+                GenerationCommandIo::server(id, stdin, rcon_settings, configuration_error);
+            (endpoints, command_io, DomainInit::Server { rcon_ready })
+        }
+        GenerationConfiguration::Node { endpoints } => {
+            let command_io = GenerationCommandIo::node(id, stdin);
+            (endpoints, command_io, DomainInit::Node)
+        }
+    };
+    let generation = Generation::new(id, java.process_tree(), started_at, endpoints);
     Ok((
         generation,
         command_io,
@@ -493,7 +552,7 @@ fn spawn(
             stdout,
             stderr,
         },
-        rcon_ready,
+        domain_init,
     ))
 }
 
@@ -560,9 +619,10 @@ fn drain(
     runtime: Arc<Runtime>,
     progress: Arc<PipeProgress>,
 ) {
+    let dialect = runtime.mode.profile().log_dialect();
     std::thread::spawn(move || {
         let mut bytes = vec![0; MAX_LOG_BLOCK_BYTES];
-        let mut scanner = ConsoleLogScanner::default();
+        let mut scanner = ConsoleLogScanner::with_dialect(dialect);
         loop {
             match source.read(&mut bytes) {
                 Ok(0) => {

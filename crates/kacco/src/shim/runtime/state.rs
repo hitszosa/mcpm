@@ -1,15 +1,24 @@
-//! Pure Java lifecycle transitions, generation ownership, and compatibility projection for shim IPC.
+//! Pure Java lifecycle transitions, generation ownership, and typed domain projection for shim IPC.
 
-use super::{Channel, ExitReason, PlannedGamePortInfo, RconStatus, ServerStatus, State};
-use kacco_lib::local::mc::{
-    log::ServerStatusEvent,
-    server::{
-        launch::{LaunchExit, ProcessTree},
-        properties::RconEndpointConfig,
-        restart::RestartDecision,
-    },
-};
 use std::time::{Duration, Instant};
+
+use kacco_lib::local::managed::{
+    log::ServerStatusEvent,
+    process::{LaunchExit, ProcessTree},
+    restart::RestartDecision,
+};
+
+use super::{
+    Channel, ExitReason, NodeStage, RconStatus, RuntimeState, ServerStage, State,
+    configuration::GenerationEndpoints,
+};
+
+/// Initial domain-scoped presentation parameters for a newly spawned generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DomainInit {
+    Server { rcon_ready: bool },
+    Node,
+}
 
 pub(super) struct StateMachine<P = ProcessTree> {
     phase: Phase<P>,
@@ -19,11 +28,11 @@ pub(super) struct StateMachine<P = ProcessTree> {
 impl<P: Clone> StateMachine<P> {
     pub(super) fn with_pipe_drain_timeout(
         generation: Generation<P>,
-        rcon_ready: bool,
+        initial: DomainInit,
         pipe_drain_timeout: Duration,
     ) -> Self {
         Self {
-            phase: Phase::Alive(AliveState::new(generation, rcon_ready)),
+            phase: Phase::Alive(AliveState::new(generation, initial)),
             pipe_drain_timeout,
         }
     }
@@ -31,6 +40,13 @@ impl<P: Clone> StateMachine<P> {
     pub(super) fn generation(&self) -> Option<&Generation<P>> {
         match &self.phase {
             Phase::Alive(alive) => Some(&alive.generation),
+            _ => None,
+        }
+    }
+
+    pub(super) fn generation_mut(&mut self) -> Option<&mut Generation<P>> {
+        match &mut self.phase {
+            Phase::Alive(alive) => Some(&mut alive.generation),
             _ => None,
         }
     }
@@ -96,25 +112,11 @@ impl<P: Clone> StateMachine<P> {
         let Some(presentation) = self.live_presentation(generation) else {
             return Transition::silent(());
         };
-        if matches!(presentation.activity, Activity::Killing { .. })
-            || presentation.server_status == ServerStatus::Stopping
-        {
+        if matches!(presentation.activity, Activity::Killing { .. }) {
             return Transition::silent(());
         }
-        let current = presentation.server_status;
-        let next = match (current, event) {
-            (
-                ServerStatus::Done,
-                ServerStatusEvent::GeneratingChunks(_) | ServerStatusEvent::Done,
-            ) => current,
-            (_, ServerStatusEvent::GeneratingChunks(progress)) => {
-                ServerStatus::GeneratingChunks(progress)
-            }
-            (_, ServerStatusEvent::Done) => ServerStatus::Done,
-            (_, ServerStatusEvent::Stopping) => ServerStatus::Stopping,
-        };
-        presentation.server_status = next;
-        Transition::new((), next != current)
+        let changed = presentation.domain.observe_log(event);
+        Transition::new((), changed)
     }
 
     /// Returns the live Java process handle while RCON probing is permitted for `generation`.
@@ -122,7 +124,8 @@ impl<P: Clone> StateMachine<P> {
         match &self.phase {
             Phase::Alive(alive)
                 if alive.generation.id == generation
-                    && matches!(alive.presentation.activity, Activity::Running) =>
+                    && matches!(alive.presentation.activity, Activity::Running)
+                    && matches!(alive.presentation.domain, DomainPresentation::Server { .. }) =>
             {
                 Some(alive.generation.process.clone())
             }
@@ -134,35 +137,27 @@ impl<P: Clone> StateMachine<P> {
         let Some(presentation) = self.live_presentation(generation) else {
             return Transition::silent(());
         };
-        if presentation.rcon_status == RconStatus::Unavailable
-            || matches!(presentation.activity, Activity::Killing { .. })
-        {
+        if matches!(presentation.activity, Activity::Killing { .. }) {
             return Transition::silent(());
         }
-        let current = presentation.rcon_status;
-        let target = if connected && !presentation.activity.stop_requested() {
-            RconStatus::Connected
-        } else {
-            RconStatus::Unknown
-        };
-        presentation.rcon_status = target;
-        Transition::new((), current != target)
+        let changed = presentation
+            .domain
+            .set_rcon(connected, presentation.activity.stop_requested());
+        Transition::new((), changed)
     }
 
     pub(super) fn command_channel(&mut self, generation: u64, channel: Channel) -> Transition<()> {
-        let current = match &mut self.phase {
+        let domain = match &mut self.phase {
             Phase::Alive(alive) if alive.generation.id == generation => {
-                &mut alive.presentation.channel
+                &mut alive.presentation.domain
             }
             // Let the last in-flight command publish its effective channel for the same run.
             Phase::Draining(draining) if draining.reaped.generation_id == generation => {
-                &mut draining.channel
+                &mut draining.domain
             }
             _ => return Transition::silent(()),
         };
-        let changed = *current != channel;
-        *current = channel;
-        Transition::new((), changed)
+        Transition::new((), domain.set_channel(channel))
     }
 
     pub(super) fn command(&mut self, allow_cancel: bool) -> Transition<CommandAction<P>> {
@@ -175,14 +170,14 @@ impl<P: Clone> StateMachine<P> {
                 });
             }
             Phase::Draining(DrainingState {
-                channel,
+                domain,
                 cancellation: Some(cancellation),
                 ..
-            }) => (*channel, cancellation),
+            }) => (domain.channel(), cancellation),
             Phase::Restarting(restarting) => (restarting.channel, &mut restarting.cancellation),
             Phase::Draining(draining) => {
                 return Transition::silent(CommandAction::Unavailable {
-                    channel: draining.channel,
+                    channel: draining.domain.channel(),
                     restarting: false,
                 });
             }
@@ -219,8 +214,7 @@ impl<P: Clone> StateMachine<P> {
         }
         let changed = !presentation.activity.stop_requested();
         presentation.activity = Activity::Stopping;
-        presentation.server_status = ServerStatus::Stopping;
-        presentation.rcon_status = presentation.disconnected_rcon();
+        presentation.domain.begin_stop();
         Transition::new((), changed)
     }
 
@@ -235,13 +229,16 @@ impl<P: Clone> StateMachine<P> {
                     stop_requested: presentation.activity.stop_requested(),
                     delivered: false,
                 };
-                return Transition::new(KillAction::Terminate(presentation.channel), true);
+                return Transition::new(
+                    KillAction::Terminate(presentation.domain.channel()),
+                    true,
+                );
             }
             Phase::Draining(DrainingState {
-                channel,
+                domain,
                 cancellation: Some(cancellation),
                 ..
-            }) => (*channel, cancellation),
+            }) => (domain.channel(), cancellation),
             Phase::Restarting(restarting) => (restarting.channel, &mut restarting.cancellation),
             _ => return Transition::silent(KillAction::AlreadyExited),
         };
@@ -299,9 +296,7 @@ impl<P: Clone> StateMachine<P> {
         self.phase = Phase::Draining(DrainingState {
             reaped,
             activity: presentation.activity.visible(),
-            server_status: presentation.server_status,
-            rcon_status: presentation.disconnected_rcon(),
-            channel: presentation.channel,
+            domain: presentation.domain.disconnected(),
             cancellation: (has_restart_rules && !killing).then_some(RestartCancellation::Pending),
         });
         Transition::silent(())
@@ -324,7 +319,7 @@ impl<P: Clone> StateMachine<P> {
         let Phase::Draining(draining) = &self.phase else {
             unreachable!("only a draining generation can be finalized");
         };
-        let channel = draining.channel;
+        let channel = draining.domain.channel();
         let scheduled = match decision {
             RestartDecision::Restart {
                 rule,
@@ -365,7 +360,7 @@ impl<P: Clone> StateMachine<P> {
     pub(super) fn respawn(
         &mut self,
         generation: Generation<P>,
-        rcon_ready: bool,
+        initial: DomainInit,
     ) -> Transition<bool> {
         let Phase::Restarting(restarting) = &self.phase else {
             unreachable!("only a scheduled restart can respawn");
@@ -375,7 +370,7 @@ impl<P: Clone> StateMachine<P> {
             return Transition::new(false, true);
         }
         debug_assert_eq!(restarting.previous_generation_id + 1, generation.id);
-        self.phase = Phase::Alive(AliveState::new(generation, rcon_ready));
+        self.phase = Phase::Alive(AliveState::new(generation, initial));
         Transition::new(true, true)
     }
 
@@ -403,8 +398,7 @@ pub(super) struct Generation<P = ProcessTree> {
     id: u64,
     process: P,
     started_at: Instant,
-    planned_game_port: Option<PlannedGamePortInfo>,
-    rcon_config: RconEndpointConfig,
+    endpoints: GenerationEndpoints,
 }
 
 impl<P> Generation<P> {
@@ -412,16 +406,18 @@ impl<P> Generation<P> {
         id: u64,
         process: P,
         started_at: Instant,
-        planned_game_port: Option<PlannedGamePortInfo>,
-        rcon_config: RconEndpointConfig,
+        endpoints: GenerationEndpoints,
     ) -> Self {
         Self {
             id,
             process,
             started_at,
-            planned_game_port,
-            rcon_config,
+            endpoints,
         }
+    }
+
+    pub(super) fn id(&self) -> u64 {
+        self.id
     }
 
     pub(super) fn process(&self) -> &P {
@@ -432,8 +428,12 @@ impl<P> Generation<P> {
         millis(now.duration_since(self.started_at))
     }
 
-    pub(super) fn endpoints(&self) -> (Option<PlannedGamePortInfo>, &RconEndpointConfig) {
-        (self.planned_game_port, &self.rcon_config)
+    pub(super) fn endpoints(&self) -> &GenerationEndpoints {
+        &self.endpoints
+    }
+
+    pub(super) fn endpoints_mut(&mut self) -> &mut GenerationEndpoints {
+        &mut self.endpoints
     }
 }
 
@@ -453,18 +453,12 @@ struct AliveState<P> {
 }
 
 impl<P> AliveState<P> {
-    fn new(generation: Generation<P>, rcon_ready: bool) -> Self {
+    fn new(generation: Generation<P>, initial: DomainInit) -> Self {
         Self {
             generation,
             presentation: Presentation {
                 activity: Activity::Running,
-                server_status: ServerStatus::StartingOrUnknown,
-                rcon_status: if rcon_ready {
-                    RconStatus::Unknown
-                } else {
-                    RconStatus::Unavailable
-                },
-                channel: Channel::Stdin,
+                domain: DomainPresentation::new(initial),
             },
         }
     }
@@ -473,17 +467,15 @@ impl<P> AliveState<P> {
 struct DrainingState {
     reaped: Reaped,
     activity: VisibleActivity,
-    server_status: ServerStatus,
-    rcon_status: RconStatus,
-    channel: Channel,
+    domain: DomainPresentation,
     cancellation: Option<RestartCancellation>,
 }
 
 impl DrainingState {
     fn project(&self) -> (State, Channel) {
         (
-            self.activity.project(self.server_status, self.rcon_status),
-            self.channel,
+            self.activity.project(self.domain.runtime_state()),
+            self.domain.channel(),
         )
     }
 }
@@ -521,11 +513,152 @@ impl RestartCancellation {
     }
 }
 
+#[derive(Clone, Copy)]
+enum DomainPresentation {
+    Server {
+        stage: ServerStage,
+        rcon: RconStatus,
+        channel: Channel,
+    },
+    Node {
+        stage: NodeStage,
+    },
+}
+
+impl DomainPresentation {
+    fn new(initial: DomainInit) -> Self {
+        match initial {
+            DomainInit::Server { rcon_ready } => Self::Server {
+                stage: ServerStage::StartingOrUnknown,
+                rcon: if rcon_ready {
+                    RconStatus::Unknown
+                } else {
+                    RconStatus::Unavailable
+                },
+                channel: Channel::Stdin,
+            },
+            DomainInit::Node => Self::Node {
+                stage: NodeStage::Starting,
+            },
+        }
+    }
+
+    fn channel(self) -> Channel {
+        match self {
+            Self::Server { channel, .. } => channel,
+            Self::Node { .. } => Channel::Stdin,
+        }
+    }
+
+    fn runtime_state(self) -> RuntimeState {
+        match self {
+            Self::Server { stage, rcon, .. } => RuntimeState::Server { stage, rcon },
+            Self::Node { stage } => RuntimeState::Node { stage },
+        }
+    }
+
+    fn observe_log(&mut self, event: ServerStatusEvent) -> bool {
+        match self {
+            Self::Server { stage, .. } => {
+                if *stage == ServerStage::Stopping {
+                    return false;
+                }
+                let current = *stage;
+                let next = match (current, event) {
+                    (
+                        ServerStage::Done,
+                        ServerStatusEvent::GeneratingChunks(_) | ServerStatusEvent::Done,
+                    ) => current,
+                    (_, ServerStatusEvent::GeneratingChunks(progress)) => {
+                        ServerStage::GeneratingChunks(progress)
+                    }
+                    (_, ServerStatusEvent::Done) => ServerStage::Done,
+                    (_, ServerStatusEvent::Stopping) => ServerStage::Stopping,
+                };
+                *stage = next;
+                next != current
+            }
+            Self::Node { stage } => {
+                if *stage == NodeStage::Stopping {
+                    return false;
+                }
+                let current = *stage;
+                let next = match (current, event) {
+                    (_, ServerStatusEvent::GeneratingChunks(_)) => current,
+                    (NodeStage::Done, ServerStatusEvent::Done) => current,
+                    (_, ServerStatusEvent::Done) => NodeStage::Done,
+                    (_, ServerStatusEvent::Stopping) => NodeStage::Stopping,
+                };
+                *stage = next;
+                next != current
+            }
+        }
+    }
+
+    fn begin_stop(&mut self) {
+        match self {
+            Self::Server { stage, rcon, .. } => {
+                *stage = ServerStage::Stopping;
+                *rcon = disconnect_rcon(*rcon);
+            }
+            Self::Node { stage } => {
+                *stage = NodeStage::Stopping;
+            }
+        }
+    }
+
+    fn disconnected(self) -> Self {
+        match self {
+            Self::Server {
+                stage,
+                rcon,
+                channel,
+            } => Self::Server {
+                stage,
+                rcon: disconnect_rcon(rcon),
+                channel,
+            },
+            Self::Node { stage } => Self::Node { stage },
+        }
+    }
+
+    fn set_rcon(&mut self, connected: bool, stop_requested: bool) -> bool {
+        let Self::Server { rcon, .. } = self else {
+            return false;
+        };
+        if *rcon == RconStatus::Unavailable {
+            return false;
+        }
+        let current = *rcon;
+        let target = if connected && !stop_requested {
+            RconStatus::Connected
+        } else {
+            RconStatus::Unknown
+        };
+        *rcon = target;
+        current != target
+    }
+
+    fn set_channel(&mut self, next: Channel) -> bool {
+        let Self::Server { channel, .. } = self else {
+            return false;
+        };
+        let changed = *channel != next;
+        *channel = next;
+        changed
+    }
+}
+
+fn disconnect_rcon(rcon: RconStatus) -> RconStatus {
+    match rcon {
+        RconStatus::Unavailable => RconStatus::Unavailable,
+        RconStatus::Unknown | RconStatus::Connected => RconStatus::Unknown,
+    }
+}
+
 struct Presentation {
     activity: Activity,
-    server_status: ServerStatus,
-    rcon_status: RconStatus,
-    channel: Channel,
+    domain: DomainPresentation,
 }
 
 impl Presentation {
@@ -533,16 +666,9 @@ impl Presentation {
         (
             self.activity
                 .visible()
-                .project(self.server_status, self.rcon_status),
-            self.channel,
+                .project(self.domain.runtime_state()),
+            self.domain.channel(),
         )
-    }
-
-    fn disconnected_rcon(&self) -> RconStatus {
-        match self.rcon_status {
-            RconStatus::Unavailable => RconStatus::Unavailable,
-            RconStatus::Unknown | RconStatus::Connected => RconStatus::Unknown,
-        }
     }
 }
 
@@ -584,16 +710,10 @@ enum VisibleActivity {
 }
 
 impl VisibleActivity {
-    fn project(&self, server_status: ServerStatus, rcon_status: RconStatus) -> State {
+    fn project(&self, runtime: RuntimeState) -> State {
         match self {
-            Self::Running => State::Running {
-                server_status,
-                rcon_status,
-            },
-            Self::Stopping => State::Stopping {
-                server_status,
-                rcon_status,
-            },
+            Self::Running => State::Running { runtime },
+            Self::Stopping => State::Stopping { runtime },
             Self::Killing => State::Killing,
         }
     }
@@ -643,27 +763,46 @@ fn millis(duration: Duration) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::operations::server::shim::PlannedPortSource;
     use std::num::NonZeroU16;
 
-    fn generation(id: u64, started_at: Instant, port: u16) -> Generation<u32> {
+    use kacco_lib::local::mc::server::properties::RconEndpointConfig;
+
+    use super::*;
+    use crate::operations::shim::{NodePortSource, PlannedPort, ServerPortSource};
+
+    fn server_generation(id: u64, started_at: Instant, port: u16) -> Generation<u32> {
         Generation::new(
             id,
             700 + id as u32,
             started_at,
-            Some(PlannedGamePortInfo {
-                port: NonZeroU16::new(port).unwrap(),
-                source: PlannedPortSource::Properties,
-            }),
-            if id == 0 {
-                RconEndpointConfig::Disabled
-            } else {
-                RconEndpointConfig::Configured {
-                    host: "localhost".into(),
-                    port: port + 1,
-                    default_port: false,
-                }
+            GenerationEndpoints::Server {
+                game_port: Some(PlannedPort {
+                    port: NonZeroU16::new(port).unwrap(),
+                    source: ServerPortSource::Properties,
+                }),
+                rcon_config: if id == 0 {
+                    RconEndpointConfig::Disabled
+                } else {
+                    RconEndpointConfig::Configured {
+                        host: "localhost".into(),
+                        port: port + 1,
+                        default_port: false,
+                    }
+                },
+            },
+        )
+    }
+
+    fn node_generation(id: u64, started_at: Instant, port: Option<u16>) -> Generation<u32> {
+        Generation::new(
+            id,
+            900 + id as u32,
+            started_at,
+            GenerationEndpoints::Node {
+                proxy_port: port.map(|value| PlannedPort {
+                    port: NonZeroU16::new(value).unwrap(),
+                    source: NodePortSource::VelocityToml,
+                }),
             },
         )
     }
@@ -678,19 +817,29 @@ mod tests {
 
     const TEST_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-    fn machine(generation: Generation<u32>, rcon_ready: bool) -> StateMachine<u32> {
-        StateMachine::with_pipe_drain_timeout(generation, rcon_ready, TEST_PIPE_DRAIN_TIMEOUT)
+    fn server_machine(generation: Generation<u32>, rcon_ready: bool) -> StateMachine<u32> {
+        StateMachine::with_pipe_drain_timeout(
+            generation,
+            DomainInit::Server { rcon_ready },
+            TEST_PIPE_DRAIN_TIMEOUT,
+        )
+    }
+
+    fn node_machine(generation: Generation<u32>) -> StateMachine<u32> {
+        StateMachine::with_pipe_drain_timeout(generation, DomainInit::Node, TEST_PIPE_DRAIN_TIMEOUT)
     }
 
     #[test]
-    fn drain_keeps_legacy_projection_but_respawn_replaces_the_entire_generation() {
+    fn drain_keeps_projection_but_respawn_replaces_the_entire_generation() {
         let now = Instant::now();
-        let mut machine = machine(generation(0, now, 25565), false);
+        let mut machine = server_machine(server_generation(0, now, 25565), false);
         assert!(machine.observe_log(0, ServerStatusEvent::Done).changed);
         assert!(machine.observe_log(0, ServerStatusEvent::Stopping).changed);
         let running = State::Running {
-            server_status: ServerStatus::Stopping,
-            rcon_status: RconStatus::Unavailable,
+            runtime: RuntimeState::Server {
+                stage: ServerStage::Stopping,
+                rcon: RconStatus::Unavailable,
+            },
         };
         assert_eq!(machine.project(now), (running.clone(), Channel::Stdin));
         assert!(!machine.reap(LaunchExit::Code(1), now, true).changed);
@@ -730,16 +879,19 @@ mod tests {
             }
         );
         let transition = machine.respawn(
-            generation(machine.next_generation_id().unwrap(), next, 25570),
-            true,
+            server_generation(machine.next_generation_id().unwrap(), next, 25570),
+            DomainInit::Server { rcon_ready: true },
         );
         assert!(transition.action && transition.changed);
         let live = machine.generation().unwrap();
         assert_eq!((live.id, *live.process(), live.started_at), (1, 701, next));
-        assert!(matches!(live.endpoints(), (
-            Some(PlannedGamePortInfo { port, source: PlannedPortSource::Properties }),
-            RconEndpointConfig::Configured { port: 25571, .. }
-        ) if port.get() == 25570));
+        assert!(matches!(
+            live.endpoints(),
+            GenerationEndpoints::Server {
+                game_port: Some(PlannedPort { port, source: ServerPortSource::Properties }),
+                rcon_config: RconEndpointConfig::Configured { port: 25571, .. },
+            } if port.get() == 25570
+        ));
         assert!(!machine.accepts_logs(0));
         assert!(!machine.observe_log(0, ServerStatusEvent::Stopping).changed);
         assert!(!machine.rcon(0, true).changed);
@@ -748,8 +900,10 @@ mod tests {
             machine.project(next),
             (
                 State::Running {
-                    server_status: ServerStatus::StartingOrUnknown,
-                    rcon_status: RconStatus::Unknown
+                    runtime: RuntimeState::Server {
+                        stage: ServerStage::StartingOrUnknown,
+                        rcon: RconStatus::Unknown,
+                    },
                 },
                 Channel::Stdin,
             )
@@ -760,7 +914,7 @@ mod tests {
     fn graceful_stop_then_kill_is_monotonic_and_exit_classification_requires_delivery() {
         let now = Instant::now();
         for delivered in [false, true] {
-            let mut machine = machine(generation(0, now, 25565), true);
+            let mut machine = server_machine(server_generation(0, now, 25565), true);
             assert!(machine.rcon(0, true).changed);
             assert!(machine.command_channel(0, Channel::Rcon).changed);
             assert!(machine.begin_stop(0).changed);
@@ -768,8 +922,10 @@ mod tests {
                 machine.project(now),
                 (
                     State::Stopping {
-                        server_status: ServerStatus::Stopping,
-                        rcon_status: RconStatus::Unknown
+                        runtime: RuntimeState::Server {
+                            stage: ServerStage::Stopping,
+                            rcon: RconStatus::Unknown,
+                        },
                     },
                     Channel::Rcon,
                 )
@@ -817,7 +973,7 @@ mod tests {
         let now = Instant::now();
         for restarting in [false, true] {
             for kill in [false, true] {
-                let mut machine = machine(generation(0, now, 25565), true);
+                let mut machine = server_machine(server_generation(0, now, 25565), true);
                 machine.rcon(0, true);
                 machine.reap(LaunchExit::Code(0), now, true);
                 if restarting {
@@ -831,8 +987,10 @@ mod tests {
                         machine.project(now),
                         (
                             State::Running {
-                                server_status: ServerStatus::StartingOrUnknown,
-                                rcon_status: RconStatus::Unknown
+                                runtime: RuntimeState::Server {
+                                    stage: ServerStage::StartingOrUnknown,
+                                    rcon: RconStatus::Unknown,
+                                },
                             },
                             Channel::Stdin,
                         )
@@ -855,7 +1013,10 @@ mod tests {
                 assert_eq!(machine.kill().action, KillAction::AlreadyExited);
                 if restarting {
                     assert!(machine.next_generation_id().is_none());
-                    let late_spawn = machine.respawn(generation(1, now, 25566), true);
+                    let late_spawn = machine.respawn(
+                        server_generation(1, now, 25566),
+                        DomainInit::Server { rcon_ready: true },
+                    );
                     assert!(!late_spawn.action && late_spawn.changed);
                 } else {
                     assert!(
@@ -877,7 +1038,7 @@ mod tests {
             }
         }
 
-        let mut no_policy = machine(generation(0, now, 25565), false);
+        let mut no_policy = server_machine(server_generation(0, now, 25565), false);
         no_policy.reap(LaunchExit::Code(0), now, false);
         assert_eq!(
             no_policy.command(true).action,
@@ -887,5 +1048,50 @@ mod tests {
             }
         );
         assert_eq!(no_policy.kill().action, KillAction::AlreadyExited);
+    }
+
+    #[test]
+    fn node_domain_tracks_node_stage_and_disables_rcon_probing_and_channel_switching() {
+        let now = Instant::now();
+        let mut machine = node_machine(node_generation(0, now, None));
+        assert_eq!(machine.probe(0), None);
+        assert!(!machine.rcon(0, true).changed);
+        assert!(!machine.command_channel(0, Channel::Rcon).changed);
+        assert!(!machine.observe_log(0, ServerStatusEvent::GeneratingChunks(50)).changed);
+        assert_eq!(
+            machine.project(now),
+            (
+                State::Running {
+                    runtime: RuntimeState::Node {
+                        stage: NodeStage::Starting,
+                    },
+                },
+                Channel::Stdin,
+            )
+        );
+        assert!(machine.observe_log(0, ServerStatusEvent::Done).changed);
+        assert_eq!(
+            machine.project(now),
+            (
+                State::Running {
+                    runtime: RuntimeState::Node {
+                        stage: NodeStage::Done,
+                    },
+                },
+                Channel::Stdin,
+            )
+        );
+        assert!(machine.begin_stop(0).changed);
+        assert_eq!(
+            machine.project(now),
+            (
+                State::Stopping {
+                    runtime: RuntimeState::Node {
+                        stage: NodeStage::Stopping,
+                    },
+                },
+                Channel::Stdin,
+            )
+        );
     }
 }

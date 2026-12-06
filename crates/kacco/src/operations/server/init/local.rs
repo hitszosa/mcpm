@@ -1,4 +1,4 @@
-//! Complete-data Local workspace initialization, independent of recognition and operations.
+//! Complete-data Local Minecraft Server initialization, independent of recognition and operations.
 
 use std::{
     fs, io,
@@ -12,7 +12,9 @@ use kacco_lib::local::mc::server::{
     config::{self, ConfigurationDraft, ConfigurationOverrides, OverwritePolicy, Published},
 };
 
-use super::{Writer, append_gitignore, require_current_if_registered, require_local};
+use crate::workspace::{
+    Kind, Writer, require_current_server_if_registered, require_init_kind,
+};
 
 /// All identity and configuration decisions are supplied by the caller.
 pub(crate) struct LocalInitialization<'a> {
@@ -42,7 +44,7 @@ pub(crate) struct LocalInitialized<G> {
     pub publication: Option<Published>,
 }
 
-/// Owns the shared write workflow. Runs caller-provided precommit work and Git setup
+/// Owns the shared server write workflow. Runs caller-provided precommit work and Git setup
 /// under the writer lease before publishing registration.
 pub(crate) fn initialize_local<G>(
     input: LocalInitialization<'_>,
@@ -53,26 +55,26 @@ pub(crate) fn initialize_local<G>(
 ) -> Result<LocalInitialized<G>> {
     checkpoint()?;
     phase(Phase::Validating)?;
-    require_local(&input.path)?;
-    require_current_if_registered(&input.path)?;
+    require_init_kind(&input.path, Kind::Server)?;
+    require_current_server_if_registered(&input.path)?;
     require_replaceable_registration(&input.path, input.force)?;
     checkpoint()?;
     phase(Phase::Writing)?;
     checkpoint()?;
     let writer = Writer::acquire_unprepared(&input.path)?;
     let precommit = || {
-        require_local(&input.path)?;
-        require_current_if_registered(&input.path)?;
+        require_init_kind(&input.path, Kind::Server)?;
+        require_current_server_if_registered(&input.path)?;
         require_replaceable_registration(&input.path, input.force)?;
         before_commit(&input.path)
     };
     if let Err(error) = precommit() {
-        return match writer.lock.discard_unpublished_directory() {
+        return match writer.discard_unpublished_directory() {
             Ok(()) => Err(error),
             Err(cleanup) => Err(CombinedError::new(error, cleanup).into()),
         };
     }
-    append_gitignore(&input.path)?;
+    writer.ensure_gitignore()?;
     let git = prepare_git(&input.path)?;
     let custom_template = input.config.load_custom_conf_template()?;
     let template_options = config::TemplateOptions {
@@ -103,7 +105,9 @@ pub(crate) fn initialize_local<G>(
         MinecraftServer::save_locked(input.path, input.metadata, writer.lock(), input.force)
             .map_err(MinecraftServerError::into_diagnostic)?
     };
-    writer.mark_local().context("Local server registration/configuration was written, but publishing workspace manifest failed; inspect the completed files before retrying")?;
+    writer.mark_server().context(
+        "Local server registration/configuration was written, but publishing workspace manifest failed; inspect the completed files before retrying",
+    )?;
     Ok(LocalInitialized {
         server,
         git,

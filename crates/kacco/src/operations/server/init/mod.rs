@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 
 mod model;
 pub use model::*;
-pub mod git;
+pub use crate::operations::git;
 mod implementation;
+pub(crate) mod local;
 pub mod prepare_remote;
 
 pub struct RecognizeServer;

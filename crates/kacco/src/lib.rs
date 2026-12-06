@@ -1,4 +1,4 @@
-//! kacco: Business operations, workspace codecs, and Host-side server shim runtime.
+//! kacco: Business operations, workspace codecs, and Host-side managed Java shim runtime.
 //!
 //! Responsibilities: operation Input/Output/errors and run; registry() assembles all operations;
 //! workspace codecs and Host-side shim lifecycle/IPC services.
@@ -7,5 +7,5 @@
 pub mod artifacts;
 pub mod config;
 pub mod operations;
-pub mod server;
+pub mod shim;
 pub mod workspace;
