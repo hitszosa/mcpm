@@ -5,7 +5,6 @@ use crossterm::{
     queue,
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
-use kacco::workspace::HostDomain;
 use kacco_rich::Role;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -31,20 +30,16 @@ pub(super) struct RestartView<'a> {
     pub countdown_label: String,
 }
 
-pub(super) struct ConfirmationView<'a> {
-    pub reason: &'a str,
-    pub remaining_secs: u64,
-}
-
 pub(super) struct DrawFrame<'a> {
-    pub domain: HostDomain,
     pub draft: &'a str,
     pub cursor: usize,
+    pub input_title: Line<'static>,
+    pub input_content: Line<'a>,
+    pub confirming: bool,
     pub status: Line<'a>,
     pub partial: &'a str,
     pub restart: Option<RestartView<'a>>,
-    pub confirmation: Option<ConfirmationView<'a>>,
-    pub suggestions: super::suggestions::View<'a>,
+    pub suggestions: super::suggestions::render::RenderedPanel<'a>,
     pub speed: Vec<Line<'static>>,
 }
 
@@ -270,13 +265,14 @@ impl Screen {
     }
     pub fn draw(&mut self, frame_data: DrawFrame<'_>) -> io::Result<()> {
         let DrawFrame {
-            domain,
             draft,
             cursor,
+            input_title,
+            input_content,
+            confirming,
             status,
             partial,
             restart,
-            confirmation,
             suggestions,
             speed,
         } = frame_data;
@@ -343,65 +339,6 @@ impl Screen {
             .saturating_add(self.suggestion_rows)
             .saturating_add(self.speed_rows)
             .min(size.height.max(1));
-        let leading_spaces = draft.len() - draft.trim_start_matches(' ').len();
-        let diagnostic = suggestions.diagnostic.as_ref();
-        let leading_warning = match domain {
-            HostDomain::Server => "Leading spaces: Minecraft may not recognize this command",
-            HostDomain::Node => "Leading spaces: Velocity may not recognize this command",
-        };
-        let input_heading = match domain {
-            HostDomain::Server => "Command Input",
-            HostDomain::Node => "Velocity Command Input",
-        };
-        let confirming = confirmation.is_some();
-        let title = if let Some(confirm) = confirmation {
-            Line::styled(
-                format!(
-                    " Confirm send ({}s) · {} · Enter again to send ",
-                    confirm.remaining_secs, confirm.reason
-                ),
-                style(Role::Warning),
-            )
-        } else if let Some(diagnostic) = diagnostic {
-            let prefix = if leading_spaces > 0 {
-                format!(" · {leading_warning}")
-            } else {
-                String::new()
-            };
-            Line::styled(
-                format!(
-                    " {input_heading} · {} · Enter still sends{prefix} ",
-                    diagnostic.message
-                ),
-                style(Role::Danger),
-            )
-        } else if leading_spaces > 0 {
-            Line::styled(
-                format!(" {input_heading} · {leading_warning} "),
-                style(Role::Warning),
-            )
-        } else {
-            Line::from(format!(" {input_heading} · {}+↑/↓ height ", modifier_name()))
-        };
-        let mut spans = Vec::new();
-        if leading_spaces > 0 {
-            // Reverse colors make otherwise invisible space cells visible without changing text.
-            spans.push(Span::styled(
-                &draft[..leading_spaces],
-                style(Role::Warning).add_modifier(Modifier::REVERSED),
-            ));
-        }
-        if let Some(diagnostic) = diagnostic {
-            spans.push(Span::raw(&draft[leading_spaces..diagnostic.range.start]));
-            spans.push(Span::styled(
-                &draft[diagnostic.range.clone()],
-                style(Role::Danger).add_modifier(Modifier::UNDERLINED),
-            ));
-            spans.push(Span::raw(&draft[diagnostic.range.end..]));
-        } else {
-            spans.push(Span::raw(&draft[leading_spaces..]));
-        }
-        let content = Line::from(spans);
         self.with_sync_frame(|screen| {
             screen.resize_viewport(target_viewport)?;
             let restart_rows = screen.restart_rows;
@@ -463,12 +400,12 @@ impl Screen {
                 let width = input.width.saturating_sub(4) as usize;
                 let cursor_width = UnicodeWidthStr::width(&draft[..cursor]);
                 let horizontal = cursor_width.saturating_sub(width.saturating_sub(1));
-                let mut input_block = panel(title, true).padding(Padding::horizontal(1));
+                let mut input_block = panel(input_title, true).padding(Padding::horizontal(1));
                 if confirming {
                     input_block = input_block.border_style(style(Role::Warning));
                 }
                 frame.render_widget(
-                    Paragraph::new(content)
+                    Paragraph::new(input_content)
                         .block(input_block)
                         .scroll((0, horizontal.min(u16::MAX as usize) as u16)),
                     input,

@@ -31,7 +31,25 @@ mod inline;
 mod speed;
 mod suggestions;
 pub(crate) use inline::modifier_name;
-pub(crate) use suggestions::help_page_count;
+pub(crate) use suggestions::{MAX_INPUT_BYTES, ValidityPolicy, help_page_count};
+
+/// Argument syntax flavor attached to a registered `@` built-in command hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuiltinSyntax {
+    /// Strict zero-argument built-in command (`@detach`, `@stop`, `@kill`, `@speed`).
+    NoArgs,
+    /// Frontend `@debug` syntax backed by [`debug::VARIABLES`].
+    Debug,
+}
+
+/// Hint registration descriptor for one frontend `@` built-in command.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BuiltinHint {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub validity: ValidityPolicy,
+    pub syntax: BuiltinSyntax,
+}
 
 struct ConsoleRestartBar {
     bar: ProgressBar,
@@ -128,32 +146,27 @@ impl RestartCountdown {
 /// Result of checking a command's recommendation validity before submission.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SendDecision {
-    /// Safe to send immediately (either recommended valid or confirmed within the 3-second window).
+    /// Safe to send immediately (either recommended valid or confirmed within the confirmation window).
     Send,
     /// First attempt for a command currently flagged as not recommended; hold submission.
-    NeedsConfirmation { reason: String },
+    NeedsConfirmation { reason: String, window_secs: u64 },
 }
 
-/// Tracks the 3-second double-submit confirmation window for non-recommended commands.
+/// Tracks the double-submit confirmation window for non-recommended commands.
 #[derive(Default)]
 struct SendConfirmGuard {
     pending: Option<PendingConfirmation>,
-}
-
-struct PendingConfirmation {
-    text: String,
-    reason: Cow<'static, str>,
-    deadline: Instant,
 }
 
 impl SendConfirmGuard {
     fn evaluate(
         &mut self,
         text: &str,
-        recommendation: suggestions::Recommendation,
+        policy: ValidityPolicy,
+        runtime: RuntimeState,
         now: Instant,
     ) -> SendDecision {
-        match recommendation {
+        match policy.evaluate(runtime) {
             suggestions::Recommendation::Valid => {
                 self.pending = None;
                 SendDecision::Send
@@ -169,12 +182,17 @@ impl SendConfirmGuard {
                 } else {
                     let message = reason.clone().into_owned();
                     let confirm_window = crate::config::get().server.attach.confirm_window;
+                    let window_secs = confirm_window.as_millis().div_ceil(1_000).max(1) as u64;
                     self.pending = Some(PendingConfirmation {
                         text: text.to_owned(),
+                        policy,
                         reason,
                         deadline: now + confirm_window,
                     });
-                    SendDecision::NeedsConfirmation { reason: message }
+                    SendDecision::NeedsConfirmation {
+                        reason: message,
+                        window_secs,
+                    }
                 }
             }
         }
@@ -192,23 +210,30 @@ impl SendConfirmGuard {
             self.pending = None;
             return;
         }
-        match suggestions::Suggestions::command_recommendation(runtime) {
+        match pending.policy.evaluate(runtime) {
             suggestions::Recommendation::Valid => self.pending = None,
             suggestions::Recommendation::Invalid { reason } => pending.reason = reason,
         }
     }
 
-    fn view(&self, now: Instant) -> Option<inline::ConfirmationView<'_>> {
+    fn view(&self, now: Instant) -> Option<suggestions::render::ConfirmationInfo<'_>> {
         let pending = self.pending.as_ref()?;
         let remaining = pending.deadline.checked_duration_since(now)?;
         if remaining.is_zero() {
             return None;
         }
-        Some(inline::ConfirmationView {
+        Some(suggestions::render::ConfirmationInfo {
             reason: pending.reason.as_ref(),
             remaining_secs: remaining.as_millis().div_ceil(1_000) as u64,
         })
     }
+}
+
+struct PendingConfirmation {
+    text: String,
+    policy: ValidityPolicy,
+    reason: Cow<'static, str>,
+    deadline: Instant,
 }
 
 /// One inline terminal owner; all asynchronous terminal diagnostics are routed through its Channel.
@@ -218,12 +243,12 @@ pub(crate) struct Display {
     streams: [text::Stream; 3],
     formatting: [log::Formatting; 3],
     stderr_start: bool,
-    pub draft: String,
-    pub cursor: usize,
+    draft: String,
+    cursor: usize,
     pub state: State,
     pub channel: RuntimeChannel,
     restart_countdown: Option<RestartCountdown>,
-    suggestions: suggestions::Suggestions,
+    suggestions: suggestions::SuggestionEngine,
     confirm: SendConfirmGuard,
     speed_full: bool,
     debug: debug::DebugVariables,
@@ -263,7 +288,14 @@ impl Display {
             restart_countdown: None,
             state,
             channel,
-            suggestions: suggestions::Suggestions::new(channel.domain()),
+            suggestions: match channel.domain() {
+                HostDomain::Server => {
+                    suggestions::SuggestionEngine::new(suggestions::minecraft::MinecraftDialect)
+                }
+                HostDomain::Node => {
+                    suggestions::SuggestionEngine::new(suggestions::velocity::VelocityDialect)
+                }
+            },
             confirm: SendConfirmGuard::default(),
             speed_full: false,
             debug: debug::DebugVariables::default(),
@@ -304,34 +336,30 @@ impl Display {
         }
         Ok(())
     }
-    pub fn builtin_hints(
-        &mut self,
-        definitions: impl Iterator<Item = (&'static str, &'static str)>,
-    ) {
+    pub fn builtin_hints(&mut self, definitions: impl IntoIterator<Item = BuiltinHint>) {
         self.suggestions
-            .builtin_hints(definitions.map(|(name, description)| {
-                let syntax = match name {
-                    "@debug" => suggestions::debug_syntax(),
-                    _ => suggestions::Syntax::plain(""),
+            .register_builtins(definitions.into_iter().map(|hint| {
+                let syntax = match hint.syntax {
+                    BuiltinSyntax::NoArgs => suggestions::Syntax::no_args(),
+                    BuiltinSyntax::Debug => debug::syntax(),
                 };
-                let validity = match name {
-                    "@stop" => suggestions::ValidityPolicy::RequiresDone,
-                    _ => suggestions::ValidityPolicy::Always,
-                };
-                (name, description, syntax, validity)
+                suggestions::CommandSpec {
+                    name: Cow::Borrowed(hint.name),
+                    display_prefix: "",
+                    description: (!hint.description.is_empty()).then_some(hint.description),
+                    syntax,
+                    validity: hint.validity,
+                    alias: None,
+                }
             }));
     }
     pub fn check_send_recommendation(
         &mut self,
         text: &str,
-        builtin_name: Option<&str>,
+        policy: ValidityPolicy,
     ) -> SendDecision {
         let runtime = self.effective_runtime();
-        let recommendation = match builtin_name {
-            Some(name) => self.suggestions.builtin_recommendation(name, runtime),
-            None => suggestions::Suggestions::command_recommendation(runtime),
-        };
-        self.confirm.evaluate(text, recommendation, Instant::now())
+        self.confirm.evaluate(text, policy, runtime, Instant::now())
     }
     pub fn clear_confirmation(&mut self) {
         self.confirm.clear();
@@ -342,19 +370,84 @@ impl Display {
     }
     pub fn help_result(&mut self, pages: Option<&[String]>) {
         if self.is_tui() && self.channel.domain() == HostDomain::Server {
-            self.suggestions.help_result(pages);
+            let commands = pages.map(suggestions::minecraft::parse_pages);
+            self.suggestions.set_dynamic_commands(commands);
+        }
+    }
+    pub fn reset_catalog(&mut self) {
+        self.suggestions.reset_dynamic_catalog();
+    }
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+    pub fn insert_char(&mut self, ch: char) {
+        if self.draft.len() + ch.len_utf8() <= suggestions::MAX_INPUT_BYTES {
+            self.draft.insert(self.cursor, ch);
+            self.cursor += ch.len_utf8();
+            self.suggestions.reset_selection();
+        }
+    }
+    pub fn backspace(&mut self) {
+        if self.cursor > 0 {
+            let previous = previous_char_boundary(&self.draft, self.cursor);
+            self.draft.drain(previous..self.cursor);
+            self.cursor = previous;
+            self.suggestions.reset_selection();
+        }
+    }
+    pub fn delete_char(&mut self) {
+        if self.cursor < self.draft.len() {
+            let next = next_char_boundary(&self.draft, self.cursor);
+            self.draft.drain(self.cursor..next);
+            self.suggestions.reset_selection();
+        }
+    }
+    pub fn move_cursor_left(&mut self) {
+        let next = previous_char_boundary(&self.draft, self.cursor);
+        self.set_cursor(next);
+    }
+    pub fn move_cursor_right(&mut self) {
+        let next = next_char_boundary(&self.draft, self.cursor);
+        self.set_cursor(next);
+    }
+    pub fn move_cursor_home(&mut self) {
+        self.set_cursor(0);
+    }
+    pub fn move_cursor_end(&mut self) {
+        let end = self.draft.len();
+        self.set_cursor(end);
+    }
+    pub fn set_cursor(&mut self, cursor: usize) {
+        let clamped = suggestions::head::clamp_cursor(&self.draft, cursor);
+        if clamped != self.cursor {
+            self.cursor = clamped;
+            self.suggestions.reset_selection();
+        }
+    }
+    pub fn clear_draft(&mut self) {
+        self.draft.clear();
+        self.cursor = 0;
+        self.suggestions.reset_selection();
+    }
+    pub fn edit_draft_for_history(&mut self, navigate: impl FnOnce(&mut String) -> bool) -> bool {
+        if navigate(&mut self.draft) {
+            self.cursor = self.draft.len();
+            self.suggestions.reset_selection();
+            true
+        } else {
+            false
         }
     }
     pub fn move_suggestion(&mut self, down: bool) {
-        self.suggestions.navigate(&self.draft, down);
+        let runtime = self.effective_runtime();
+        self.suggestions
+            .navigate(&self.draft, self.cursor, runtime, down);
     }
     pub fn accept_suggestion(&mut self) {
-        if let Some(cursor) = self.suggestions.accept(&mut self.draft) {
+        let runtime = self.effective_runtime();
+        if let Some(cursor) = self.suggestions.accept(&mut self.draft, self.cursor, runtime) {
             self.cursor = cursor;
         }
-    }
-    pub fn reset_suggestion(&mut self) {
-        self.suggestions.reset();
     }
     pub fn history_divider(&mut self) -> Result<()> {
         if let Some(screen) = &mut self.screen {
@@ -735,15 +828,25 @@ impl Display {
             .iter()
             .find(|stream| !stream.partial().is_empty())
             .map_or("", text::Stream::partial);
+        let confirmation = self.confirm.view(now);
+        let frame = self.suggestions.frame(&self.draft, self.cursor, runtime);
+        let input = suggestions::render::input(
+            &self.draft,
+            &frame,
+            confirmation.as_ref(),
+            inline::modifier_name(),
+        );
+        let panel = suggestions::render::panel(&frame);
         screen.draw(inline::DrawFrame {
-            domain: self.channel.domain(),
             draft: &self.draft,
             cursor: self.cursor,
+            input_title: input.title,
+            input_content: input.content,
+            confirming: confirmation.is_some(),
             status,
             partial,
             restart: restart_view,
-            confirmation: self.confirm.view(now),
-            suggestions: self.suggestions.view(&self.draft, runtime),
+            suggestions: panel,
             speed: speed::lines(traffic, self.speed_full),
         })?;
         Ok(())
@@ -1082,6 +1185,20 @@ fn status_line(state: &State, channel: RuntimeChannel) -> Line<'static> {
     }
 }
 
+fn previous_char_boundary(text: &str, cursor: usize) -> usize {
+    text[..cursor]
+        .char_indices()
+        .next_back()
+        .map_or(0, |(index, _)| index)
+}
+
+fn next_char_boundary(text: &str, cursor: usize) -> usize {
+    text[cursor..]
+        .chars()
+        .next()
+        .map_or(cursor, |ch| cursor + ch.len_utf8())
+}
+
 fn terminal_width() -> u16 {
     crossterm::terminal::size().map_or(80, |(width, _)| width.max(3))
 }
@@ -1151,13 +1268,11 @@ mod tests {
         };
         let mut guard = SendConfirmGuard::default();
         let t0 = Instant::now();
-        let invalid = suggestions::Suggestions::command_recommendation(server_runtime(
-            ServerStage::StartingOrUnknown,
-        ));
+        let starting = server_runtime(ServerStage::StartingOrUnknown);
 
         // First attempt holds submission and exposes a countdown view.
         assert!(matches!(
-            guard.evaluate("list", invalid.clone(), t0),
+            guard.evaluate("list", ValidityPolicy::RequiresDone, starting, t0),
             SendDecision::NeedsConfirmation { .. }
         ));
         assert_eq!(guard.view(t0).unwrap().remaining_secs, 3);
@@ -1168,19 +1283,29 @@ mod tests {
 
         // Second identical attempt within 3s succeeds and clears the prompt.
         assert_eq!(
-            guard.evaluate("list", invalid.clone(), t0 + Duration::from_secs(2)),
+            guard.evaluate(
+                "list",
+                ValidityPolicy::RequiresDone,
+                starting,
+                t0 + Duration::from_secs(2)
+            ),
             SendDecision::Send
         );
         assert!(guard.view(t0 + Duration::from_secs(2)).is_none());
 
         // Expiration past 3s resets to a fresh first attempt.
         assert!(matches!(
-            guard.evaluate("@stop", invalid.clone(), t0),
+            guard.evaluate("@stop", ValidityPolicy::RequiresDone, starting, t0),
             SendDecision::NeedsConfirmation { .. }
         ));
         assert!(guard.view(t0 + Duration::from_secs(3)).is_none());
         assert!(matches!(
-            guard.evaluate("@stop", invalid.clone(), t0 + Duration::from_secs(3)),
+            guard.evaluate(
+                "@stop",
+                ValidityPolicy::RequiresDone,
+                starting,
+                t0 + Duration::from_secs(3)
+            ),
             SendDecision::NeedsConfirmation { .. }
         ));
 
@@ -1190,7 +1315,7 @@ mod tests {
 
         // Transitioning to ServerStage::Done clears pending confirmation and sends immediately.
         assert!(matches!(
-            guard.evaluate("say hi", invalid, t0),
+            guard.evaluate("say hi", ValidityPolicy::RequiresDone, starting, t0),
             SendDecision::NeedsConfirmation { .. }
         ));
         guard.refresh(
@@ -1204,12 +1329,16 @@ mod tests {
                 .reason
                 .contains("55%")
         );
-        guard.refresh(t0 + Duration::from_secs(1), server_runtime(ServerStage::Done));
+        guard.refresh(
+            t0 + Duration::from_secs(1),
+            server_runtime(ServerStage::Done),
+        );
         assert!(guard.view(t0 + Duration::from_secs(1)).is_none());
         assert_eq!(
             guard.evaluate(
                 "say hi",
-                suggestions::Suggestions::command_recommendation(server_runtime(ServerStage::Done)),
+                ValidityPolicy::RequiresDone,
+                server_runtime(ServerStage::Done),
                 t0 + Duration::from_secs(1),
             ),
             SendDecision::Send
