@@ -28,8 +28,9 @@ mod builtin;
 mod command_history;
 mod input;
 
-const MAX_HELP_PAGES: usize = 99;
 use input::Input;
+
+const MAX_HELP_PAGES: usize = 99;
 
 /// Parameters for attaching to an existing managed Java instance.
 #[derive(Debug)]
@@ -127,11 +128,7 @@ pub(crate) async fn flow(
         snapshot.channel,
         executor.traffic_stats(),
     )?;
-    display.builtin_hints(
-        builtin::definitions(domain)
-            .iter()
-            .map(|entry| (entry.name, entry.description)),
-    );
+    display.builtin_hints(builtin::hints(domain));
     let mut reader = input::Reader::new(display.is_tui())?;
     let mut diagnostics_open = display.is_tui();
     #[cfg(unix)]
@@ -418,6 +415,7 @@ pub(crate) async fn flow(
                     {
                         last_restarting_attempt = Some(*attempt);
                         exit_reported_for_generation = true;
+                        help = JoinSet::new();
                         display.finish_source(Source::Stdout)?;
                         display.finish_source(Source::Stderr)?;
                         display.exited(previous_exit)?;
@@ -425,8 +423,10 @@ pub(crate) async fn flow(
                     } else if let Some((rule, attempt, delay_ms)) = previous_restart
                         && matches!(snapshot.state, State::Running { .. })
                     {
+                        help = JoinSet::new();
                         help_requested = false;
                         exit_reported_for_generation = false;
+                        display.reset_catalog();
                         display.clear_confirmation();
                         display.restart_started(&rule, attempt, delay_ms)?;
                     }
@@ -500,24 +500,21 @@ pub(crate) async fn flow(
                                 }
                             } else {
                                 match key.code {
-                                    KeyCode::Enter if is_plain_enter => { submitted_line = Some((display.draft.clone(), true)); }
+                                    KeyCode::Enter if is_plain_enter => { submitted_line = Some((display.draft().to_owned(), true)); }
                                     KeyCode::Tab => { command_history.reset(); display.accept_suggestion(); }
                                     KeyCode::Up | KeyCode::Down => {
                                         let down = key.code == KeyCode::Down;
-                                        if command_history.navigate(&mut display.draft, down) {
-                                            display.cursor = display.draft.len();
-                                            display.reset_suggestion();
-                                        } else {
+                                        if !display.edit_draft_for_history(|draft| command_history.navigate(draft, down)) {
                                             display.move_suggestion(down);
                                         }
                                     }
-                                    KeyCode::Char(ch) if display.draft.len() + ch.len_utf8() <= 16 * 1024 => { command_history.reset(); display.reset_suggestion(); display.draft.insert(display.cursor, ch); display.cursor += ch.len_utf8(); }
-                                    KeyCode::Backspace if display.cursor > 0 => { command_history.reset(); display.reset_suggestion(); let previous = previous(&display.draft, display.cursor); display.draft.drain(previous..display.cursor); display.cursor = previous; }
-                                    KeyCode::Delete if display.cursor < display.draft.len() => { command_history.reset(); display.reset_suggestion(); let next = next(&display.draft, display.cursor); display.draft.drain(display.cursor..next); }
-                                    KeyCode::Left => display.cursor = previous(&display.draft, display.cursor),
-                                    KeyCode::Right => display.cursor = next(&display.draft, display.cursor),
-                                    KeyCode::Home => display.cursor = 0,
-                                    KeyCode::End => display.cursor = display.draft.len(),
+                                    KeyCode::Char(ch) => { command_history.reset(); display.insert_char(ch); }
+                                    KeyCode::Backspace => { command_history.reset(); display.backspace(); }
+                                    KeyCode::Delete => { command_history.reset(); display.delete_char(); }
+                                    KeyCode::Left => display.move_cursor_left(),
+                                    KeyCode::Right => display.move_cursor_right(),
+                                    KeyCode::Home => display.move_cursor_home(),
+                                    KeyCode::End => display.move_cursor_end(),
                                     _ => {},
                                 }
                             }
@@ -525,73 +522,115 @@ pub(crate) async fn flow(
                         Some(Input::Key(_)) => {},
                     }
                     let had_submission = submitted_line.is_some();
-                    if let Some((mut text, from_tui_enter)) = submitted_line {
-                        let builtin = builtin::parse(&text);
-                        let needs_server_done = !display.is_raw()
-                            && (matches!(builtin, Some(builtin::Builtin::Stop))
-                                || (builtin.is_none() && !text.is_empty()));
-                        let proceed = if needs_server_done {
-                            let builtin_name =
-                                matches!(builtin, Some(builtin::Builtin::Stop)).then_some("@stop");
-                            match display.check_send_recommendation(&text, builtin_name) {
-                                SendDecision::Send => true,
-                                SendDecision::NeedsConfirmation { reason } => {
-                                    if !from_tui_enter {
-                                        sync_terminal_size(&mut display, &reader)?;
-                                        display.notice(
-                                            "confirm",
-                                            &format!(
-                                                "{reason}; send the same command again within 3s to force send"
-                                            ),
-                                        )?;
-                                    }
-                                    false
+                    if let Some((text, from_tui_enter)) = submitted_line {
+                        match builtin::dispatch(&text) {
+                            builtin::Dispatch::Invalid { source, message } => {
+                                display.clear_confirmation();
+                                if from_tui_enter {
+                                    display.clear_draft();
                                 }
-                            }
-                        } else {
-                            display.clear_confirmation();
-                            true
-                        };
-                        if proceed {
-                            if from_tui_enter {
-                                display.draft.clear();
-                                display.cursor = 0;
-                                display.reset_suggestion();
-                            }
-                            if display.is_tui() {
-                                command_history.record(&text);
-                            }
-                            if matches!(builtin, Some(builtin::Builtin::Detach)) { detaching = true; }
-                            else if matches!(builtin, Some(builtin::Builtin::Speed)) {
+                                if display.is_tui() {
+                                    command_history.record(&text);
+                                }
                                 sync_terminal_size(&mut display, &reader)?;
-                                display.toggle_speed(executor.traffic_stats())?;
+                                display.notice(source, &message)?;
                             }
-                            else if let Some(builtin::Builtin::Debug(args)) = builtin {
-                                sync_terminal_size(&mut display, &reader)?;
-                                display.debug_command(args)?;
-                            }
-                            else if matches!(builtin, Some(builtin::Builtin::Kill)) {
-                                ensure!(actions.len() < 32, "too many pending control actions; Java was not stopped automatically");
-                                let executor = executor.clone();
-                                let reference = reference.clone();
-                                let listener_id = listener_id.clone();
-                                let id = uuid::Uuid::new_v4().to_string();
-                                submitted.insert(id.clone());
-                                actions.spawn(async move {
-                                    let result = shim_support::send_kill(&executor, &reference, expected_domain, &listener_id, id.clone()).await.map(Action::Kill);
-                                    (id, result)
-                                });
-                            } else if !text.is_empty() {
-                                let payload = if matches!(builtin, Some(builtin::Builtin::Stop)) {
-                                    CommandPayload::GracefulStop
-                                } else {
-                                    if text.strip_prefix('@').and_then(builtin::parse).is_some() {
-                                        text.remove(0);
+                            dispatch => {
+                                let policy = dispatch.validity();
+                                let proceed = if !display.is_raw() && !text.is_empty() {
+                                    match display.check_send_recommendation(&text, policy) {
+                                        SendDecision::Send => true,
+                                        SendDecision::NeedsConfirmation {
+                                            reason,
+                                            window_secs,
+                                        } => {
+                                            if !from_tui_enter {
+                                                sync_terminal_size(&mut display, &reader)?;
+                                                display.notice(
+                                                    "confirm",
+                                                    &format!(
+                                                        "{reason}; send the same command again within {window_secs}s to force send"
+                                                    ),
+                                                )?;
+                                            }
+                                            false
+                                        }
                                     }
-                                    CommandPayload::Literal(text)
+                                } else {
+                                    display.clear_confirmation();
+                                    true
                                 };
-                                ensure!(pending.len() + commands.len() < 32, "too many pending console commands; Java was not stopped automatically");
-                                pending.push_back(payload);
+                                if proceed {
+                                    if from_tui_enter {
+                                        display.clear_draft();
+                                    }
+                                    if display.is_tui() {
+                                        command_history.record(&text);
+                                    }
+                                    match dispatch {
+                                        builtin::Dispatch::Builtin(builtin::Builtin::Detach) => {
+                                            detaching = true;
+                                        }
+                                        builtin::Dispatch::Builtin(builtin::Builtin::Speed) => {
+                                            sync_terminal_size(&mut display, &reader)?;
+                                            display.toggle_speed(executor.traffic_stats())?;
+                                        }
+                                        builtin::Dispatch::Builtin(builtin::Builtin::Debug(
+                                            args,
+                                        )) => {
+                                            sync_terminal_size(&mut display, &reader)?;
+                                            display.debug_command(args)?;
+                                        }
+                                        builtin::Dispatch::Builtin(builtin::Builtin::Kill) => {
+                                            ensure!(
+                                                actions.len() < 32,
+                                                "too many pending control actions; Java was not stopped automatically"
+                                            );
+                                            let executor = executor.clone();
+                                            let reference = reference.clone();
+                                            let listener_id = listener_id.clone();
+                                            let id = uuid::Uuid::new_v4().to_string();
+                                            submitted.insert(id.clone());
+                                            actions.spawn(async move {
+                                                let result = shim_support::send_kill(
+                                                    &executor,
+                                                    &reference,
+                                                    expected_domain,
+                                                    &listener_id,
+                                                    id.clone(),
+                                                )
+                                                .await
+                                                .map(Action::Kill);
+                                                (id, result)
+                                            });
+                                        }
+                                        builtin::Dispatch::Builtin(builtin::Builtin::Stop) => {
+                                            ensure!(
+                                                pending.len() + commands.len() < 32,
+                                                "too many pending console commands; Java was not stopped automatically"
+                                            );
+                                            pending.push_back(CommandPayload::GracefulStop);
+                                        }
+                                        builtin::Dispatch::EscapedLiteral(literal) => {
+                                            ensure!(
+                                                pending.len() + commands.len() < 32,
+                                                "too many pending console commands; Java was not stopped automatically"
+                                            );
+                                            pending
+                                                .push_back(CommandPayload::Literal(literal.to_owned()));
+                                        }
+                                        builtin::Dispatch::Console(line) if !line.is_empty() => {
+                                            ensure!(
+                                                pending.len() + commands.len() < 32,
+                                                "too many pending console commands; Java was not stopped automatically"
+                                            );
+                                            pending
+                                                .push_back(CommandPayload::Literal(line.to_owned()));
+                                        }
+                                        builtin::Dispatch::Console(_)
+                                        | builtin::Dispatch::Invalid { .. } => {}
+                                    }
+                                }
                             }
                         }
                     }
@@ -620,20 +659,6 @@ fn sync_terminal_size(display: &mut Display, reader: &input::Reader) -> Result<(
         display.sync_terminal_size()?;
     }
     Ok(())
-}
-
-fn previous(text: &str, cursor: usize) -> usize {
-    text[..cursor]
-        .char_indices()
-        .next_back()
-        .map_or(0, |(index, _)| index)
-}
-
-fn next(text: &str, cursor: usize) -> usize {
-    text[cursor..]
-        .chars()
-        .next()
-        .map_or(cursor, |ch| cursor + ch.len_utf8())
 }
 
 async fn follow_logs(

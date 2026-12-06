@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use crate::display::server::attach::MAX_INPUT_BYTES;
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEvent};
 #[cfg(windows)]
@@ -133,13 +134,16 @@ fn lines(sender: &mpsc::Sender<Input>, stop: &AtomicBool) -> Result<()> {
         let mut bytes = Vec::new();
         let length = input
             .by_ref()
-            .take(16 * 1024 + 2)
+            .take((MAX_INPUT_BYTES + 2) as u64)
             .read_until(b'\n', &mut bytes)?;
         if length == 0 {
             let _ = sender.blocking_send(Input::Eof);
             break;
         }
-        anyhow::ensure!(length <= 16 * 1024 + 1, "Minecraft command exceeds 16 KiB");
+        anyhow::ensure!(
+            length <= MAX_INPUT_BYTES + 1,
+            "Minecraft command exceeds 16 KiB"
+        );
         if bytes.last() == Some(&b'\n') {
             bytes.pop();
             if bytes.last() == Some(&b'\r') {
