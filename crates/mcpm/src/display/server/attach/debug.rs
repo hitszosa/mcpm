@@ -1,16 +1,46 @@
 //! Frontend-only boolean debug variables controlled via `@debug <var_name> <true|false>`.
 
-/// Metadata describing one frontend attach debug variable.
+use super::suggestions::{
+    Syntax,
+    syntax::{ArgContext, ArgGrammar, Choice},
+};
+
+/// Metadata and accessors describing one frontend attach debug variable.
 pub(super) struct Descriptor {
     pub name: &'static str,
     pub description: &'static str,
+    get: fn(&DebugVariables) -> bool,
+    set: fn(&mut DebugVariables, bool),
 }
 
-/// Authoritative list of frontend attach debug variables.
+/// Authoritative list of frontend attach debug variables (single source of truth for execution and suggestions).
 pub(super) const VARIABLES: &[Descriptor] = &[Descriptor {
     name: "display_content_range",
     description: "underline the header-stripped content range on recognized log lines",
+    get: |vars| vars.display_content_range,
+    set: |vars, value| vars.display_content_range = value,
 }];
+
+/// Constructs the structured suggestion syntax for `@debug`, backed by [`VARIABLES`].
+pub(super) fn syntax() -> Syntax {
+    Syntax::structured("<var_name> <true|false>", DebugGrammar)
+}
+
+struct DebugGrammar;
+
+impl ArgGrammar for DebugGrammar {
+    fn evaluate<'a>(&'a self, ctx: &mut ArgContext<'a>) {
+        let vars = VARIABLES
+            .iter()
+            .map(|entry| Choice::primary(entry.name).desc(entry.description).space(true));
+        let Some(_) = ctx.expect_enum(0, vars, "Unknown debug variable") else {
+            return;
+        };
+        if ctx.check_bool(1) {
+            ctx.forbid_extra_args(2);
+        }
+    }
+}
 
 /// Session-local boolean debug flags owned by the attach frontend display.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -20,20 +50,18 @@ pub(super) struct DebugVariables {
 
 impl DebugVariables {
     pub fn get(&self, name: &str) -> Option<bool> {
-        match name {
-            "display_content_range" => Some(self.display_content_range),
-            _ => None,
-        }
+        VARIABLES
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| (entry.get)(self))
     }
 
     pub fn set(&mut self, name: &str, value: bool) -> bool {
-        match name {
-            "display_content_range" => {
-                self.display_content_range = value;
-                true
-            }
-            _ => false,
-        }
+        let Some(entry) = VARIABLES.iter().find(|entry| entry.name == name) else {
+            return false;
+        };
+        (entry.set)(self, value);
+        true
     }
 
     /// Executes `@debug` arguments and returns the human-readable notice to display.

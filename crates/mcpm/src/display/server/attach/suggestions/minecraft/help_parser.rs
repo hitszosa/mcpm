@@ -1,10 +1,12 @@
 //! RCON `help` response parser: strips pagination framing, splits glued entries, resolves aliases,
-//! and upgrades recognized command syntax into structured [`SyntaxChecker`] instances.
+//! and upgrades recognized command syntax into structured [`Syntax`] instances.
 
 use super::{
-    Command, CommandKind,
-    gamerule::GameruleSyntax,
-    syntax::{Syntax, ValidityPolicy},
+    super::{
+        CommandSpec, ValidityPolicy,
+        syntax::{Choice, Syntax},
+    },
+    gamerule,
 };
 use std::borrow::Cow;
 
@@ -16,8 +18,8 @@ pub(crate) fn help_page_count(output: &str) -> Option<usize> {
     strip_help_header(output).1
 }
 
-/// Parses one or more `help` response pages into Minecraft command suggestions.
-pub(super) fn parse_pages(pages: &[String]) -> Vec<Command> {
+/// Parses one or more `help` response pages into Minecraft [`CommandSpec`] entries.
+pub(in super::super::super) fn parse_pages(pages: &[String]) -> Vec<CommandSpec> {
     let mut entries: Vec<RawEntry> = Vec::new();
     for page in pages {
         parse_page(page, &mut entries);
@@ -35,9 +37,9 @@ pub(super) fn parse_pages(pages: &[String]) -> Vec<Command> {
         .zip(aliases)
         .map(|(entry, alias)| {
             let syntax = syntax_from_help(&entry.name, entry.arguments);
-            Command {
-                kind: CommandKind::Minecraft,
+            CommandSpec {
                 name: Cow::Owned(entry.name),
+                display_prefix: "/",
                 description: None,
                 syntax,
                 validity: ValidityPolicy::RequiresDone,
@@ -53,12 +55,41 @@ struct RawEntry {
 }
 
 fn syntax_from_help(name: &str, arguments: String) -> Syntax {
-    match name {
-        "gamerule" => GameruleSyntax::from_help(&arguments)
-            .map(Syntax::checked)
-            .unwrap_or_else(|| Syntax::plain(arguments)),
-        _ => Syntax::plain(arguments),
+    if name == "gamerule"
+        && let Some(syntax) = gamerule::from_help(&arguments)
+    {
+        return syntax;
     }
+    if let Some((items, _)) = parse_leading_enum(&arguments) {
+        let choices = items.into_iter().map(Choice::primary).collect();
+        return Syntax::enum_hints(arguments, choices);
+    }
+    Syntax::free(arguments)
+}
+
+/// Parses a non-nested leading `(opt1 | opt2 | ...)` group from Minecraft `help` arguments,
+/// returning the deduplicated option names (at least 2 alternatives) and the trailing suffix.
+pub(super) fn parse_leading_enum(arguments: &str) -> Option<(Vec<String>, &str)> {
+    let (group, suffix) = arguments.trim().strip_prefix('(')?.split_once(')')?;
+    if !suffix.is_empty() && !suffix.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut items = Vec::new();
+    let mut alternatives = 0;
+    for item in group.split('|').map(str::trim) {
+        if item.is_empty()
+            || item
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || "()<>[]{}|".contains(ch))
+        {
+            return None;
+        }
+        alternatives += 1;
+        if !items.iter().any(|existing: &String| existing == item) {
+            items.push(item.to_owned());
+        }
+    }
+    (alternatives >= 2).then_some((items, suffix))
 }
 
 fn parse_page(page: &str, entries: &mut Vec<RawEntry>) {
