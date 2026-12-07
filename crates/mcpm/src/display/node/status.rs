@@ -50,6 +50,27 @@ pub(super) fn write_console(
     write_styled_lines(&mut output, &style, &lines)
 }
 
+pub(super) const fn state_role(state: &State) -> Role {
+    match state {
+        State::Running { .. } => Role::Success,
+        State::Stopping { .. } | State::Restarting { .. } => Role::Warning,
+        State::Killing => Role::Danger,
+        State::Exited {
+            reason: ExitReason::Exited,
+        } => Role::Muted,
+        State::Exited { .. } => Role::Danger,
+    }
+}
+
+pub(super) const fn node_stage_display(stage: NodeStage) -> (&'static str, Role) {
+    match stage {
+        NodeStage::Starting => ("Starting", Role::Muted),
+        NodeStage::Done => ("Done", Role::Normal),
+        NodeStage::Stopping => ("Stopping", Role::Normal),
+        NodeStage::Exited => ("Exited", Role::Normal),
+    }
+}
+
 /// Builds semantic styled lines for a Velocity node status block, shared by static Console
 /// output and dynamic inline TUI rendering.
 pub(crate) fn styled_lines(
@@ -71,16 +92,7 @@ pub(crate) fn styled_lines(
         }
         FullStatusOutput::Managed(full) => {
             let state = &full.snapshot.state;
-            let state_role = match state {
-                State::Running { .. } => Role::Success,
-                State::Stopping { .. } | State::Restarting { .. } => Role::Warning,
-                State::Killing => Role::Danger,
-                State::Exited {
-                    reason: ExitReason::Exited,
-                } => Role::Muted,
-                State::Exited { .. } => Role::Danger,
-            };
-            header.push(StyledSegment::role(state_role, state.label()));
+            header.push(StyledSegment::role(state_role(state), state.label()));
             match state {
                 State::Running {
                     runtime: RuntimeState::Node { stage },
@@ -88,12 +100,7 @@ pub(crate) fn styled_lines(
                 | State::Stopping {
                     runtime: RuntimeState::Node { stage },
                 } => {
-                    let (stage_label, stage_role) = match stage {
-                        NodeStage::Starting => ("Starting", Role::Muted),
-                        NodeStage::Done => ("Done", Role::Normal),
-                        NodeStage::Stopping => ("Stopping", Role::Normal),
-                        NodeStage::Exited => ("Exited", Role::Normal),
-                    };
+                    let (stage_label, stage_role) = node_stage_display(*stage);
                     header.push(StyledSegment::plain(" "));
                     header.push(StyledSegment::role(Role::Muted, "·"));
                     header.push(StyledSegment::plain(" "));

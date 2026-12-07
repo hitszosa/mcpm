@@ -525,5 +525,5 @@ const fn secret_status_raw(status: ForwardingSecretStatus) -> &'static str {
 }
 
 pub(super) use crate::display::styled::{
-    StyledLine, StyledSegment, to_tui_lines, write_styled_lines,
+    StyledLine, StyledSegment, to_tui_line, to_tui_lines, write_styled_lines,
 };
