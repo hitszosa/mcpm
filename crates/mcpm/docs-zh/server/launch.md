@@ -2,27 +2,27 @@
 
 `mcpm launch` 启动 Minecraft 服务端；`mcpm attach` 连接已经运行的服务端。两者使用同一套日志、状态和命令界面。
 
-> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm launch` 与 `mcpm attach` 自动路由至 [Velocity 节点启动与连接](../node/operations.md#mcpm-node-launch)（传入 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout` 等服务端专属选项时报错）。
+> **Velocity 节点自动路由**：当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm launch` 与 `mcpm attach` 自动路由至 [Velocity 节点启动与连接](../node/operations.md#mcpm-node-launch)（传入 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout` 等服务端专属选项时报错）。在 Inline TUI 模式下，Velocity 的 `launch`/`attach` 会在实时日志与输入框之间默认展示带边框的动态状态面板。反之，`--no-cluster` 仅限 Velocity 节点，在 Minecraft 服务端工作区上会报错拒绝。
 
 ## 快速开始
 
 ```sh
 mcpm init ./server --start-script run.sh
-mcpm launch --server ./server
+mcpm launch ./server
 ```
 
 需要在后台运行时：
 
 ```sh
-mcpm launch --server ./server --detach
+mcpm launch ./server --detach
 ```
 
-命令输出运行 ID 后返回；之后可使用 `mcpm attach --server ./server` 重新连接，或使用 [`mcpm status`](status.md) 只读查看运行状态。
+命令输出运行 ID 后返回；之后可使用 `mcpm attach ./server` 重新连接，或使用 [`mcpm status`](status.md) 只读查看运行状态。
 
 ## `mcpm launch`
 
 ```text
-mcpm launch [OPTIONS]
+mcpm launch [OPTIONS] [PATH]
 ```
 
 读取 `launch.toml` 和 `conf.toml`，生成 Java 命令并启动。启动前会检查 Java、准备认证和必要的文件；启动完成后默认进入交互界面。
@@ -35,7 +35,7 @@ mcpm launch [OPTIONS]
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 已登记的服务端目录，默认当前目录。 |
+| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认当前目录。 |
 
 #### 启动覆盖
 
@@ -72,6 +72,7 @@ mcpm launch [OPTIONS]
 | 选项 | 说明 |
 | --- | --- |
 | `-c`, `--communication <MODE>` | 命令通道：`auto`（默认）、`rcon` 或 `stdin`。 |
+| `--no-cluster` | 跳过 `[cluster]` 子服编排，仅启动当前 Velocity 节点（仅限 Velocity 节点；在 Minecraft 服务端上报错拒绝）。 |
 | `-D`, `--detach` | 启动后输出运行 ID 并返回，不进入交互界面。 |
 | `-w`, `--wait [STATE]` | 配合 `-D` 使用，等待服务端到达 `done`（默认）或 `rcon` 后再输出运行 ID 并返回。 |
 | `--wait-timeout <DURATION>` | `--wait` 的最长等待时长（如 `30s`、`2m`、`500ms`）；要求配合 `--wait`。 |
@@ -83,10 +84,10 @@ mcpm launch [OPTIONS]
 ### 示例
 
 ```sh
-mcpm launch --server ./server
-mcpm launch --server ./server --detach
-mcpm launch --server ./server --communication rcon
-mcpm --ssh 'ssh user@host' launch --server /srv/minecraft
+mcpm launch ./server
+mcpm launch ./server --detach
+mcpm launch ./server --communication rcon
+mcpm --ssh 'ssh user@host' launch /srv/minecraft
 ```
 
 ### 临时覆盖
@@ -96,9 +97,9 @@ mcpm --ssh 'ssh user@host' launch --server /srv/minecraft
 最常用的方式是直接使用快捷选项：
 
 ```sh
-mcpm launch --server ./server -j /opt/jdk/bin/java -m 1G:4G -p 25566
-mcpm launch --server ./server -G g1 --world another-world
-mcpm launch --server ./server -E '-Dfile.encoding=UTF-8'
+mcpm launch ./server -j /opt/jdk/bin/java -m 1G:4G -p 25566
+mcpm launch ./server -G g1 --world another-world
+mcpm launch ./server -E '-Dfile.encoding=UTF-8'
 ```
 
 任意配置字段都可以通过 `-O` 覆盖：
@@ -112,9 +113,9 @@ mcpm launch --server ./server -E '-Dfile.encoding=UTF-8'
 示例：
 
 ```sh
-mcpm launch --server ./server -Ojvm.threadStack=2M
-mcpm launch --server ./server '-Ojvm.extraArguments:=["-Dfirst=1"]'
-mcpm launch --server ./server '-Ojvm.extraArguments=-Dsecond=2'
+mcpm launch ./server -Ojvm.threadStack=2M
+mcpm launch ./server '-Ojvm.extraArguments:=["-Dfirst=1"]'
+mcpm launch ./server '-Ojvm.extraArguments=-Dsecond=2'
 ```
 
 配置键使用 `conf.toml` 中的完整路径和大小写。值按目标字段的类型解析：`server.world=123` 是字符串，`server.port=123` 是数字。一次传多个列表项时使用 TOML 数组；Shell 参数包含空格时，为整个参数加引号。
@@ -129,7 +130,7 @@ mcpm launch --server ./server '-Ojvm.extraArguments=-Dsecond=2'
 | `conf.toml` | Java、内存、GC、认证、Minecraft 启动参数和用户附加参数。 |
 | `.mcpm/server.json` | Minecraft 和 Loader 身份登记。 |
 
-`launch` 从 `--server` 指定的目录读取 `launch.toml` 和 `conf.toml`；任一文件缺失时，`launch` 报错。
+`launch` 从目标目录读取 `launch.toml` 和 `conf.toml`；任一文件缺失时，`launch` 报错。
 
 `launch.toml` 通常由 `mcpm init` 根据启动脚本生成。`conf.toml` 保存用户的长期设置，可直接编辑。
 
@@ -203,7 +204,7 @@ apiUrl = "https://example.com/api/yggdrasil/"
 ## `mcpm attach`
 
 ```text
-mcpm attach [OPTIONS]
+mcpm attach [OPTIONS] [PATH]
 ```
 
 连接正在运行的服务端。连接后可查看日志、状态并发送命令。
@@ -214,7 +215,7 @@ mcpm attach [OPTIONS]
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 已登记的服务端目录，默认当前目录。 |
+| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认当前目录。 |
 | `-n`, `--history-lines <LINES>` | 回放的历史行数；默认使用终端高度，无法取得时为 24。 |
 | `--input-height <LINES>` | TUI 输入区初始高度，最小 3 行，默认 4。 |
 | `--no-ui` | 使用 Console/Raw 输出，不显示 TUI 输入区。 |
@@ -222,9 +223,9 @@ mcpm attach [OPTIONS]
 ### 示例
 
 ```sh
-mcpm attach --server ./server
-mcpm attach --server ./server --history-lines 100 --input-height 5
-mcpm --ssh 'ssh user@host' attach --server /srv/minecraft
+mcpm attach ./server
+mcpm attach ./server --history-lines 100 --input-height 5
+mcpm --ssh 'ssh user@host' attach /srv/minecraft
 ```
 
 ## 输出模式

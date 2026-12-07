@@ -8,7 +8,7 @@ mcpm manages Minecraft servers, Velocity proxy nodes, clients, mods, and caches.
 
 | Executable | Scope | Example |
 | --- | --- | --- |
-| `mcpm`, `mcpm-server` | Server commands, `node` command family, and auto-routing (`info`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`) | `mcpm status` / `mcpm node new ./proxy` |
+| `mcpm`, `mcpm-server` | Server commands, `node` command family, and auto-routing (`info`, `launch`, `attach`, `status`, `reload`, `logs`, `exec`, `stop`, `kill`, `wait`) | `mcpm status` / `mcpm node new ./proxy` |
 | `mcpmc`, `mcpm-client` | Local client command family | `mcpmc list` |
 | `mcpm-tools` | Complete command tree (`server`, `node`, `client`, `mods`, `cache`, `crash-report`, `customize`, `debug`) | `mcpm-tools node info ./proxy` |
 | `kaccod` | Remote execution and SSH multiplexing daemon | See [kaccod docs](../../kaccod/docs/README.md) |
@@ -18,7 +18,7 @@ mcpm manages Minecraft servers, Velocity proxy nodes, clients, mods, and caches.
 | Document | Scope |
 | --- | --- |
 | [Server commands](server/README.md) | Server creation, registration, configuration updates, operations, automation, and stash snapshots. |
-| [Node commands (Velocity)](node/README.md) | Velocity proxy creation, manual/remote registration, `node.toml` configuration, operations, and top-level auto-routing. |
+| [Node commands (Velocity)](node/README.md) | Velocity proxy creation, manual/remote registration, `node.toml` configuration, `[cluster]` orchestration, live topology status, `reload`, operations, and top-level auto-routing. |
 | [Mod commands](mods/README.md) | Standalone mod inspection (`list`, `info`, `deps`, `digest`), lifecycle (`enable`, `disable`, `remove`), dependency check and graph (`check`, `dep-graph`), caching, backups, and [remote mod sources](mods/source.md). |
 | [Legacy command reference](legacy/README.md) | Reference docs not yet migrated to the new layout (`client`, `cache`, `customize`, and others). |
 | [Recursive command help: `debug all-help`](debug/all-help.md) | Export long help for every command in the active binary. |

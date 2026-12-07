@@ -12,7 +12,7 @@ mcpm stash [OPTIONS] <COMMAND>
 
 | 选项 | 说明 |
 | --- | --- |
-| `--server <PATH>` | 服务端目录，或已登记的 Remote workspace。默认 `.`，可放在子命令前后。 |
+| `-s`, `--server <PATH>` | 服务端目录、已登记的 Remote workspace 或 `@route[/subroute...]` 集群子节点。默认 `.`，可放在子命令前后。 |
 | `--headers` | Raw TSV 输出表头；Console 下忽略。 |
 
 ## 通用规则

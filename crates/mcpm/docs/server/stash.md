@@ -12,7 +12,7 @@ mcpm stash [OPTIONS] <COMMAND>
 
 | Option | Description |
 | --- | --- |
-| `--server <PATH>` | Server directory, or a registered Remote workspace. Defaults to `.`; accepted before or after the subcommand. |
+| `-s`, `--server <PATH>` | Server directory, registered Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`; accepted before or after the subcommand. |
 | `--headers` | Include Raw TSV column headers; ignored in Console. |
 
 ## Common rules

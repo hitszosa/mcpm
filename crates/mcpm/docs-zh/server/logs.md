@@ -2,21 +2,21 @@
 
 `mcpm logs` 以只读方式查看或持续跟随托管运行产生的日志，支持正在运行的服务端以及最近一次已退出的留存日志。
 
-> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm logs` 自动路由至 [Velocity 节点日志](../node/operations.md#mcpm-node-logs)。
+> **Velocity 节点自动路由**：当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm logs` 自动路由至 [Velocity 节点日志](../node/operations.md#mcpm-node-logs)。
 
 目标选择见 [README](README.md)。
 
 ## 命令形式
 
 ```text
-mcpm logs [OPTIONS]
+mcpm logs [OPTIONS] [PATH]
 ```
 
 ## 选项
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认当前目录 `.`。 |
+| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认当前目录 `.`。 |
 | `-n`, `--lines <LINES>` | 显示最近若干逻辑行；未指定 `--all` 或 `--since-cursor` 时默认 `100`。 |
 | `-a`, `--all` | 输出当前保留缓冲中的全部日志。 |
 | `-f`, `--follow` | 持续跟随实时输出，直到 Java 退出或按下 Ctrl+C；默认不开启。 |
@@ -29,12 +29,12 @@ mcpm logs [OPTIONS]
 ## 示例
 
 ```sh
-mcpm logs -s ./server
-mcpm logs -s ./server -n 50 -f
-mcpm logs -s ./server -a --source stderr
-mcpm logs -s ./server -n 50 --print-cursor
-mcpm logs -s ./server --since-cursor 1048576 --print-cursor
-mcpm --ssh 'ssh user@host' logs -s /srv/minecraft -f
+mcpm logs ./server
+mcpm logs ./server -n 50 -f
+mcpm logs ./server -a --source stderr
+mcpm logs ./server -n 50 --print-cursor
+mcpm logs ./server --since-cursor 1048576 --print-cursor
+mcpm --ssh 'ssh user@host' logs /srv/minecraft -f
 ```
 
 ## 行为与数据源

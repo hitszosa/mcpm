@@ -176,6 +176,7 @@ mcpm --ssh 'ssh user@host' node info /srv/velocity
   - **Missing**: indicates `velocity.toml` has not been created yet (generated on first launch).
   - **Invalid**: reports TOML syntax or read errors without failing the command.
   - **Loaded**: displays `bind`, `player-info-forwarding-mode`, `forwarding-secret-file` status (`present`, `missing`, or `outside workspace` — secret file contents are never read), `[servers]` backend names, and `try` fallback order.
+- **Cluster summary**: when `[cluster]` is configured in `node.toml`, displays static cluster defaults (`portRange`, `autoStart`, `onStop`, `host`, `try`) and declared direct routes without starting or probing any child workspace.
 - **Start command**: shown when `--full-command` is requested (`unavailable` if `node.toml` is missing).
 
 ### Raw output

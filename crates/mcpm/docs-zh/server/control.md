@@ -2,14 +2,14 @@
 
 `mcpm stop`、`mcpm kill` 和 `mcpm wait` 提供非交互的服务端生命周期控制与同步等待，适合与 `mcpm launch -D`、[`mcpm logs`](logs.md)、[`mcpm exec`](exec.md) 及 [`mcpm status`](status.md) 组合使用。
 
-> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`stop`（发送 `shutdown`）、`kill` 与 `wait` 自动路由至 [Velocity 节点运维](../node/operations.md#mcpm-node-stop)（`wait -u rcon` 报错拒绝）。
+> **Velocity 节点自动路由**：当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`stop`（发送 `shutdown`）、`kill` 与 `wait` 自动路由至 [Velocity 节点运维](../node/operations.md#mcpm-node-stop)（`wait -u rcon` 报错拒绝）。
 
 目标选择见 [README](README.md)。
 
 ## `mcpm stop`
 
 ```text
-mcpm stop [OPTIONS]
+mcpm stop [OPTIONS] [PATH]
 ```
 
 向运行中的服务端发送 `stop`，或在等待自动重启（`Restarting`）期间取消待执行的重启。
@@ -18,7 +18,7 @@ mcpm stop [OPTIONS]
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认 `.`。 |
+| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
 | `-W`, `--no-wait` | 发送停止请求后立即返回，不等待 Java 退出。 |
 | `-t`, `--timeout <DURATION>` | 等待退出的最长时间（如 `30s`、`2m`、`1m30s`、`500ms` 或纯秒数 `30`）。 |
 | `--kill-on-timeout` | 超过 `--timeout` 仍未退出时升级为强制终止；要求同时指定 `-t`。 |
@@ -33,7 +33,7 @@ mcpm stop [OPTIONS]
 ## `mcpm kill`
 
 ```text
-mcpm kill [OPTIONS]
+mcpm kill [OPTIONS] [PATH]
 ```
 
 立即强制终止托管 Java 进程，或取消等待中的自动重启。
@@ -42,7 +42,7 @@ mcpm kill [OPTIONS]
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认 `.`。 |
+| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
 | `-W`, `--no-wait` | 发出强杀请求后立即返回，不等待退出回执落盘。 |
 
 若实例已退出或无托管运行记录，幂等返回 `0`。
@@ -50,7 +50,7 @@ mcpm kill [OPTIONS]
 ## `mcpm wait`
 
 ```text
-mcpm wait [OPTIONS] -u <STATE>
+mcpm wait [OPTIONS] -u <STATE> [PATH]
 ```
 
 基于事件订阅只读等待服务端到达目标状态，不在客户端做周期性轮询。
@@ -59,7 +59,7 @@ mcpm wait [OPTIONS] -u <STATE>
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认 `.`。 |
+| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
 | `-u`, `--until <STATE>` | 目标状态：`done`（Minecraft 启动完成）、`rcon`（RCON 已连接）或 `exited`（进程已退出）。 |
 | `-t`, `--timeout <DURATION>` | 最长等待时间（如 `60s`、`2m`）。 |
 
@@ -74,14 +74,14 @@ mcpm wait [OPTIONS] -u <STATE>
 
 ```sh
 # 后台启动并等待启动完成
-mcpm launch -s ./server -D -w done
+mcpm launch ./server -D -w done
 
 # 等待 RCON 就绪后执行命令
-mcpm wait -s ./server -u rcon -t 30s
+mcpm wait ./server -u rcon -t 30s
 mcpm exec -s ./server -r "say Server is live"
 
 # 优雅停服，超时 60 秒后强杀
-mcpm stop -s ./server -t 60s --kill-on-timeout
+mcpm stop ./server -t 60s --kill-on-timeout
 ```
 
 ## 输出模式

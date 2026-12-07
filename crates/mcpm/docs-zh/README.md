@@ -8,7 +8,7 @@ mcpm 用于管理 Minecraft 服务端、Velocity 代理节点、客户端、Mod 
 
 | 可执行程序 | 范围 | 示例 |
 | --- | --- | --- |
-| `mcpm`、`mcpm-server` | 服务端命令、`node` 命令族及自动路由命令（`info`、`launch`、`attach`、`status`、`logs`、`exec`、`stop`、`kill`、`wait`） | `mcpm status` / `mcpm node new ./proxy` |
+| `mcpm`、`mcpm-server` | 服务端命令、`node` 命令族及自动路由命令（`info`、`launch`、`attach`、`status`、`reload`、`logs`、`exec`、`stop`、`kill`、`wait`） | `mcpm status` / `mcpm node new ./proxy` |
 | `mcpmc`、`mcpm-client` | 本机客户端命令族 | `mcpmc list` |
 | `mcpm-tools` | 全量命令集合（`server`、`node`、`client`、`mods`、`cache`、`crash-report`、`customize`、`debug`） | `mcpm-tools node info ./proxy` |
 | `kaccod` | 远端执行与连接复用守护程序 | 参见 [kaccod 文档](../../kaccod/docs-zh/README.md) |
@@ -18,7 +18,7 @@ mcpm 用于管理 Minecraft 服务端、Velocity 代理节点、客户端、Mod 
 | 文档 | 内容 |
 | --- | --- |
 | [Server 命令族](server/README.md) | 服务端创建、登记、配置修改、日常运维、自动化控制与 Stash。 |
-| [Node 命令族（Velocity）](node/README.md) | Velocity 代理节点创建、手动/远端登记、`node.toml` 配置、日常运维与顶层自动路由。 |
+| [Node 命令族（Velocity）](node/README.md) | Velocity 代理节点创建、手动/远端登记、`node.toml` 配置、`[cluster]` 集群编排、实时拓扑图、`reload`、日常运维与顶层自动路由。 |
 | [Mod 命令族](mods/README.md) | 独立 Mod 检查（`list`、`info`、`deps`、`digest`）、启停删除（`enable`、`disable`、`remove`）、依赖检查与依赖图（`check`、`dep-graph`）、缓存、备份与[远程 Mod 来源](mods/source.md)。 |
 | [Legacy 命令参考](legacy/README.md) | 尚未迁入新文档体系的 `client`、`cache`、`customize` 等参考文档。 |
 | [递归命令帮助：`debug all-help`](debug/all-help.md) | 导出当前可执行文件的完整命令树帮助。 |
