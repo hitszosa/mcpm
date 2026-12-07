@@ -945,6 +945,13 @@ impl ManagedChildGroup {
         &self.bindings[0].route
     }
 
+    fn route_names(&self) -> Vec<String> {
+        self.bindings
+            .iter()
+            .map(|binding| binding.route.clone())
+            .collect()
+    }
+
     fn any_auto_start(&self) -> bool {
         self.bindings.iter().any(|binding| binding.auto_start)
     }
@@ -1235,8 +1242,10 @@ async fn reconcile_direct_children(
                         }
                     }
                 };
+                let child_routes = group.route_names();
                 child_stops.push(ManagedChildStop {
                     path: group.canonical_path,
+                    routes: child_routes,
                     action,
                 });
             }
@@ -1256,8 +1265,10 @@ async fn reconcile_direct_children(
                         OnStopPolicy::Always => ChildStopAction::Always,
                         OnStopPolicy::Keep | OnStopPolicy::Owned => ChildStopAction::Keep,
                     };
+                    let child_routes = group.route_names();
                     child_stops.push(ManagedChildStop {
                         path: group.canonical_path,
+                        routes: child_routes,
                         action,
                     });
                     continue;
@@ -1370,8 +1381,10 @@ async fn reconcile_direct_children(
                             },
                             OnStopPolicy::Always => ChildStopAction::Always,
                         };
+                        let child_routes = group.route_names();
                         child_stops.push(ManagedChildStop {
                             path: group.canonical_path,
+                            routes: child_routes,
                             action,
                         });
                     }

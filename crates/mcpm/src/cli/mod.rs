@@ -372,6 +372,11 @@ mod tests {
             .is_ok()
         );
         assert!(parse(Program::Mcpm, &["mcpm", "reload", "./proxy", "--no-start"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "stop", "./proxy", "-w", "all", "-t", "30s", "--kill-on-timeout"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "stop", "./server", "-w", "self"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "stop", "./server", "-w", "none"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "stop", "./server", "-W"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "stop", "./proxy", "-W", "-w", "all"]).is_err());
         assert!(parse(Program::McpmServer, &["mcpm-server", "reload", "./proxy", "--no-start"]).is_ok());
         for (program, prefix) in [
             (Program::Mcpm, vec!["mcpm", "node"]),
@@ -392,6 +397,10 @@ mod tests {
             assert!(parse(program, &argv(&["launch", "./proxy", "--no-cluster", "-j", "java", "-m", "512M:1G", "-G", "g1", "-p", "25577", "-E", "-Dfoo=1", "-D", "-w", "done", "--wait-timeout", "30s"])).is_ok());
             assert!(parse(program, &argv(&["status", "./proxy", "-d", "--interval", "500ms", "--no-graph", "--no-ui", "-H"])).is_ok());
             assert!(parse(program, &argv(&["reload", "./proxy", "--no-start"])).is_ok());
+            assert!(parse(program, &argv(&["stop", "./proxy", "-w", "all", "-t", "30s"])).is_ok());
+            assert!(parse(program, &argv(&["stop", "./proxy", "-w", "self"])).is_ok());
+            assert!(parse(program, &argv(&["stop", "./proxy", "-w", "none"])).is_ok());
+            assert!(parse(program, &argv(&["stop", "./proxy", "-W"])).is_ok());
             assert!(parse(program, &argv(&["wait", "./proxy", "-u", "done"])).is_ok());
             assert!(parse(program, &argv(&["wait", "./proxy", "-u", "exited"])).is_ok());
 
@@ -414,6 +423,8 @@ mod tests {
                 vec!["status", "./proxy", "--interval", "500ms"],
                 vec!["status", "./proxy", "-d", "--interval", "50ms"],
                 vec!["exec", "-s", "./proxy", "-i", "-r"],
+                vec!["stop", "./proxy", "-W", "-w", "self"],
+                vec!["stop", "./proxy", "-w", "done"],
                 vec!["wait", "./proxy", "-u", "rcon"],
             ] {
                 assert!(

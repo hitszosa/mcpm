@@ -1003,73 +1003,66 @@ pub(crate) async fn subscribe_logs(
 }
 
 pub(crate) async fn subscribe_status(
-    mut input: StatusInput,
+    input: StatusInput,
     shim_config: crate::config::ShimConfig,
     sender: kacco_exec::operation::StreamSender<Snapshot>,
 ) -> Result<()> {
-    let default_interval_ms = shim_config.runtime.default_status_interval_ms();
-    input.interval_ms.get_or_insert(default_interval_ms);
-    let timeout = input.timeout_with_default(default_interval_ms);
-    let mut request_input = Request::Status(input);
-    let (record, server) = locate(&mut request_input)?;
-    if let Some(snapshot) = terminal_status(&record, server.as_deref())? {
+    let mut subscription = StatusSubscription::connect(input, shim_config).await?;
+    while let Some(snapshot) = subscription.next().await? {
         sender.send(snapshot).await?;
-        return Ok(());
     }
-    if let Some(server) = &server
-        && !is_running(&run_dir_path(server))?
-    {
-        if let Some(snapshot) = terminal_status(&record, Some(server))? {
-            sender.send(snapshot).await?;
-            return Ok(());
+    Ok(())
+}
+
+/// Event-driven status stream over a live shim IPC channel or terminal `finished.json` receipt.
+pub(crate) struct StatusSubscription(StatusSubscriptionInner);
+
+enum StatusSubscriptionInner {
+    Immediate(Option<Snapshot>),
+    Live {
+        record: Record,
+        server: Option<PathBuf>,
+        timeout: Duration,
+        reader: Box<dyn AsyncRead + Unpin + Send>,
+        _writer: Box<dyn AsyncWrite + Unpin + Send>,
+        finished: bool,
+    },
+}
+
+impl StatusSubscription {
+    pub(crate) async fn connect(
+        mut input: StatusInput,
+        shim_config: crate::config::ShimConfig,
+    ) -> Result<Self> {
+        let default_interval_ms = shim_config.runtime.default_status_interval_ms();
+        input.interval_ms.get_or_insert(default_interval_ms);
+        let timeout = input.timeout_with_default(default_interval_ms);
+        let mut request_input = Request::Status(input);
+        let (record, server) = locate(&mut request_input)?;
+        if let Some(snapshot) = terminal_status(&record, server.as_deref())? {
+            return Ok(Self(StatusSubscriptionInner::Immediate(Some(snapshot))));
         }
-        bail!("shim is unmanaged or this is a copied running record; Java's exit was not confirmed");
-    }
-    let endpoint = Endpoint::for_key(&record.key)?;
-    let connection = tokio::time::timeout(shim_config.timeouts.connect, endpoint.connect())
-        .await
-        .context("state Channel connection timed out")?;
-    let (mut reader, mut writer) = match connection {
-        Ok(connection) => connection,
-        Err(error) => {
-            let error = error.context("state Channel unreachable; Java may still be running");
-            return match terminal_status(&record, server.as_deref()) {
-                Ok(Some(snapshot)) => {
-                    sender.send(snapshot).await?;
-                    Ok(())
-                }
-                Ok(None) => Err(error),
-                Err(receipt_error) => {
-                    Err(error.context(format!("failed to recheck exit receipt: {receipt_error:#}")))
-                }
-            };
+        if let Some(server) = &server
+            && !is_running(&run_dir_path(server))?
+        {
+            if let Some(snapshot) = terminal_status(&record, Some(server))? {
+                return Ok(Self(StatusSubscriptionInner::Immediate(Some(snapshot))));
+            }
+            bail!(
+                "shim is unmanaged or this is a copied running record; Java's exit was not confirmed"
+            );
         }
-    };
-    if let Err(error) = write_frame(&mut writer, &request_input).await {
-        return match terminal_status(&record, server.as_deref()) {
-            Ok(Some(snapshot)) => {
-                sender.send(snapshot).await?;
-                Ok(())
-            }
-            Ok(None) => Err(error),
-            Err(receipt_error) => {
-                Err(error.context(format!("failed to recheck exit receipt: {receipt_error:#}")))
-            }
-        };
-    }
-    loop {
-        let frame = tokio::time::timeout(timeout, read_frame(&mut reader))
+        let endpoint = Endpoint::for_key(&record.key)?;
+        let connection = tokio::time::timeout(shim_config.timeouts.connect, endpoint.connect())
             .await
-            .context("state Channel heartbeat timed out; Java's exit is not confirmed")?;
-        let reply: std::result::Result<Snapshot, ErrorReport> = match frame {
-            Ok(reply) => reply,
+            .context("state Channel connection timed out")?;
+        let (reader, mut writer) = match connection {
+            Ok(connection) => connection,
             Err(error) => {
-                let error = error
-                    .context("state Channel disconnected before a final Java exit snapshot");
+                let error = error.context("state Channel unreachable; Java may still be running");
                 return match terminal_status(&record, server.as_deref()) {
                     Ok(Some(snapshot)) => {
-                        sender.send(snapshot).await?;
-                        Ok(())
+                        Ok(Self(StatusSubscriptionInner::Immediate(Some(snapshot))))
                     }
                     Ok(None) => Err(error),
                     Err(receipt_error) => Err(error.context(format!(
@@ -1078,14 +1071,69 @@ pub(crate) async fn subscribe_status(
                 };
             }
         };
-        let mut snapshot = reply.map_err(ErrorReport::into_error)?;
-        if let Some(server) = &server {
-            snapshot.reference.server = server.clone();
+        if let Err(error) = write_frame(&mut writer, &request_input).await {
+            return match terminal_status(&record, server.as_deref()) {
+                Ok(Some(snapshot)) => Ok(Self(StatusSubscriptionInner::Immediate(Some(snapshot)))),
+                Ok(None) => Err(error),
+                Err(receipt_error) => Err(error.context(format!(
+                    "failed to recheck exit receipt: {receipt_error:#}"
+                ))),
+            };
         }
-        let exited = snapshot.state.is_exited();
-        sender.send(snapshot).await?;
-        if exited {
-            return Ok(());
+        Ok(Self(StatusSubscriptionInner::Live {
+            record,
+            server,
+            timeout,
+            reader: Box::new(reader),
+            _writer: Box::new(writer),
+            finished: false,
+        }))
+    }
+
+    pub(crate) async fn next(&mut self) -> Result<Option<Snapshot>> {
+        match &mut self.0 {
+            StatusSubscriptionInner::Immediate(slot) => Ok(slot.take()),
+            StatusSubscriptionInner::Live {
+                record,
+                server,
+                timeout,
+                reader,
+                finished,
+                ..
+            } => {
+                if *finished {
+                    return Ok(None);
+                }
+                let frame = tokio::time::timeout(*timeout, read_frame(reader))
+                    .await
+                    .context("state Channel heartbeat timed out; Java's exit is not confirmed")?;
+                let reply: std::result::Result<Snapshot, ErrorReport> = match frame {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        let error = error.context(
+                            "state Channel disconnected before a final Java exit snapshot",
+                        );
+                        return match terminal_status(record, server.as_deref()) {
+                            Ok(Some(snapshot)) => {
+                                *finished = true;
+                                Ok(Some(snapshot))
+                            }
+                            Ok(None) => Err(error),
+                            Err(receipt_error) => Err(error.context(format!(
+                                "failed to recheck exit receipt: {receipt_error:#}"
+                            ))),
+                        };
+                    }
+                };
+                let mut snapshot = reply.map_err(ErrorReport::into_error)?;
+                if let Some(server) = server {
+                    snapshot.reference.server = server.clone();
+                }
+                if snapshot.state.is_exited() {
+                    *finished = true;
+                }
+                Ok(Some(snapshot))
+            }
         }
     }
 }

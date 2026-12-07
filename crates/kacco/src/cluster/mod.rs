@@ -9,6 +9,7 @@ pub(crate) mod graph;
 pub(crate) mod launch;
 pub(crate) mod port;
 pub(crate) mod resolve;
+pub(crate) mod stop;
 
 pub use graph::{ClusterGraphNode, ClusterStatusGraph, ClusterTargetKind, GraphNodeFlag};
 pub use launch::{ReloadOutput, ReloadRouteAction, ReloadRouteOutcome};

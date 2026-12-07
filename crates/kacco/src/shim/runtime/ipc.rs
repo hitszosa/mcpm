@@ -140,6 +140,34 @@ impl Runtime {
         loop {
             let snapshot = self.snapshot_from(&self.shared.lock().unwrap());
             let exited = snapshot.state.is_exited();
+            if exited && matches!(self.mode, RuntimeMode::Node) {
+                let mut done = self.teardown_done.subscribe();
+                while !*done.borrow_and_update() {
+                    tokio::select! {
+                        _ = reader.read_u8() => return Ok(()),
+                        changed = done.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                        _ = heartbeat.tick() => {
+                            let mut keepalive = snapshot.clone();
+                            keepalive.state = State::Stopping {
+                                runtime: RuntimeState::Node {
+                                    stage: NodeStage::Stopping,
+                                },
+                            };
+                            let reply: std::result::Result<Snapshot, ErrorReport> = Ok(keepalive);
+                            tokio::select! {
+                                _ = reader.read_u8() => return Ok(()),
+                                sent = tokio::time::timeout(timeout, write_frame(writer, &reply)) => {
+                                    sent.context("state Channel write timed out")??;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let reply: std::result::Result<Snapshot, ErrorReport> = Ok(snapshot);
             tokio::select! {
                 _ = reader.read_u8() => return Ok(()),

@@ -5,7 +5,7 @@ Operational commands for running, inspecting, reloading, and automating a manage
 Every command on this page works in two equivalent ways:
 
 - **Explicit (`mcpm node <cmd>`)**: strictly requires the target to be a Velocity Node workspace and exposes only Node-compatible options.
-- **Auto-routed (`mcpm <cmd>`)**: detects whether the target on the Host is a Minecraft Server or a Velocity Node automatically; passing Minecraft-only options (such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, `--mirror-timeout`, `-r`/`--require-rcon`, or `-u rcon`) against a Velocity Node returns an explicit error, while Velocity-only commands/flags (`reload`, `--no-cluster`, `--no-graph`, `status -d`/`--dynamic`) return an explicit error on a Minecraft Server.
+- **Auto-routed (`mcpm <cmd>`)**: detects whether the target on the Host is a Minecraft Server or a Velocity Node automatically; passing Minecraft-only options (such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, `--mirror-timeout`, `-r`/`--require-rcon`, or `-u rcon`) against a Velocity Node returns an explicit error, while Velocity-only commands/flags (`reload`, `--no-cluster`, `--no-graph`, `status -d`/`--dynamic`, `stop -w all`) return an explicit error on a Minecraft Server.
 
 Operational commands select the target workspace with positional `[PATH]` (except `exec`, which uses `-s`, `--server <PATH>`; all default to `.`), support `@route[/subroute...]` cluster child selectors when run inside a running cluster node, and inherit common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` (see [README](../README.md#common-options)).
 
@@ -314,14 +314,25 @@ mcpm node stop [OPTIONS] [PATH]
 | Option | Description |
 | --- | --- |
 | `[PATH]` | Registered Velocity node directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
-| `-W`, `--no-wait` | Return immediately after dispatching `shutdown` without waiting for exit. |
-| `-t`, `--timeout <DURATION>` | Maximum wait duration (for example `30s`, `2m`, `1m30s`, `500ms`, or plain seconds `30`). |
-| `--kill-on-timeout` | Escalate to force-kill when `--timeout` expires. Requires `-t`. |
+| `-w`, `--wait <MODE>` | Wait mode: `all` (default; wait for Velocity and all cluster subnodes stopped by `onStop` policies), `self` (wait only for this Velocity node), or `none` (return immediately after dispatching `shutdown`). |
+| `-W`, `--no-wait` | Shorthand for `--wait none`: return immediately after dispatching `shutdown` without waiting for exit. Conflicts with `-w`, `-t`, and `--kill-on-timeout`. |
+| `-t`, `--timeout <DURATION>` | Maximum total wait duration (for example `30s`, `2m`, `1m30s`, `500ms`, or plain seconds `30`). Conflicts with `-W` and `-w none`. |
+| `--kill-on-timeout` | Escalate remaining unexited targets to force-kill when `--timeout` expires. Requires `-t`. |
 
-- Waits until Java reaches `Exited` by default.
-- Idempotent: exits `0` when the node is already stopped or has no managed run.
-- **Cluster child shutdown**: when a Velocity node with `[cluster]` stops gracefully (or cancels a pending auto-restart), its shim applies the recorded `onStop` policy for each direct managed child (`keep` skips, `owned` stops only children spawned by this Velocity run, `always` stops running children regardless of origin) via non-blocking graceful stop dispatch. `[[restart_on]]` respawns do not stop children.
-- `Ctrl+C` stops waiting with exit code `130` without escalating to kill.
+### Examples
+
+```sh
+mcpm node stop ./proxy
+mcpm stop ./proxy -w self
+mcpm node stop ./proxy -t 60s --kill-on-timeout
+```
+
+### Behavior
+
+- **Live wait progress and detach**: terminal stderr displays the servers currently waiting to exit and clears automatically on completion, leaving a concise summary line on stdout without per-subnode exit listings. Pressing `Ctrl+C` detaches from waiting with exit code `130` while shutdown continues in the background, without escalating to kill.
+- **Idempotency and resumption**: exits `0` when the node (and, in `all` mode, its cascaded subnodes) is already stopped or has no managed run; if Velocity has already exited while cascaded subnodes are still stopping, running `stop -w all` resumes waiting for the remaining subnodes.
+- **Cluster child shutdown**: when a Velocity node with `[cluster]` stops gracefully (or cancels a pending auto-restart), it applies the recorded `onStop` policy for each direct managed child (`keep` leaves running, `owned` stops only children spawned by this Velocity run, `always` stops running children regardless of origin). `[[restart_on]]` respawns do not stop children.
+- **Timeout reporting**: exceeding `--timeout` without `--kill-on-timeout` fails and lists every server that has not exited on stderr; with `--kill-on-timeout`, timed-out targets are listed on stderr and escalated to force-kill (if the root Velocity node itself is force-killed on timeout, child servers are not stopped).
 
 ---
 

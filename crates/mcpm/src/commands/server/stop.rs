@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Args, builder::StyledStr};
+use kacco::operations::shim::StopWaitMode;
 use kacco_rich::rich;
 
 use crate::{
@@ -11,24 +12,34 @@ use crate::{
         CommandOutcome,
         supports::managed::{
             TargetArgs, shim_support,
-            stop::{self as managed_stop, StopRequest},
+            stop::{self as managed_stop, StopRequest, StopWaitArg},
         },
     },
-    help::{self, Help},
+    help::{self, Help, NODE_ONLY_TAG},
     ssh::SshArgs,
 };
 
 fn after_help() -> StyledStr {
+    let node = &crate::program::roots().node;
     let mut help = Help::new();
+    help.section(
+        "Workspace Routing",
+        &rich!(
+            "
+            - Automatically targets either a [Minecraft Server](primary) (sends `stop`) or a [Velocity Node](primary) (sends `shutdown`), or cancels a pending auto-restart.
+            - By default, waits for `self` on Minecraft Server workspaces and `all` (Velocity plus cascaded cluster subnodes) on Velocity Node workspaces.
+            - `-w all` [{NODE_ONLY_TAG}](warning) is rejected on Minecraft Server workspaces; use `{node} stop --help` for Velocity-specific details.
+            "
+        ),
+    );
     help.section(
         "Behavior",
         &rich!(
             "
-            - Automatically targets either a [Minecraft Server](primary) (sends `stop`) or a [Velocity Node](primary) (sends `shutdown`), or cancels a pending auto-restart.
-            - Waits until Java exits by default; pass `-W`/`--no-wait` to return immediately after dispatch.
+            - Wait modes (`-w`/`--wait`): [all](primary) [{NODE_ONLY_TAG}](warning) waits for Velocity and all cluster subnodes stopped by `onStop` policies; [self](primary) waits only for the target process; [none](primary) (or `-W`/`--no-wait`) returns immediately after dispatch.
+            - Displays servers currently waiting to exit on terminal stderr; `Ctrl+C` stops waiting and detaches with exit code `130` while shutdown continues in the background.
             - Idempotent: exits `0` if the target is already stopped or has no managed run.
-            - Exceeding `--timeout` fails without force-killing unless `--kill-on-timeout` is passed explicitly.
-            - `Ctrl+C` cancels waiting with exit code `130` without escalating to force-kill.
+            - Exceeding `--timeout` lists all servers that have not exited and fails without force-killing unless `--kill-on-timeout` is passed explicitly.
             "
         ),
     );
@@ -36,8 +47,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): concise stop result on terminal stdout; idempotent notices on stderr.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `action\\tstate\\trun_id\\tdetail`.
+            - [Console](primary): live waiting list on stderr, concise stop summary on terminal stdout; idempotent notices and timeout warnings on stderr.
+            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `action\\tstate\\trun_id\\tdetail` (`action` becomes `killed` when any target is force-killed on timeout); unexited targets on timeout failure are listed on stderr.
             "
         ),
     );
@@ -50,11 +61,21 @@ pub(super) struct StopArgs {
     #[command(flatten)]
     target: TargetArgs,
     #[arg(
+        short = 'w',
+        long,
+        value_enum,
+        value_name = "MODE",
+        help = help::inline(&rich!(
+            "Wait mode (defaults to `self` for Server, `all` for Node): `self`, `none`, or `all` [{NODE_ONLY_TAG}](warning)"
+        ))
+    )]
+    wait: Option<StopWaitArg>,
+    #[arg(
         short = 'W',
         long,
-        conflicts_with_all = ["timeout", "kill_on_timeout"],
+        conflicts_with_all = ["wait", "timeout", "kill_on_timeout"],
         help = help::inline(&rich!(
-            "Return after dispatching graceful stop without waiting for Java to exit"
+            "Shorthand for `--wait none`: return after dispatching graceful stop without waiting"
         ))
     )]
     no_wait: bool,
@@ -64,24 +85,29 @@ pub(super) struct StopArgs {
         value_name = "DURATION",
         value_parser = shim_support::parse_duration,
         help = help::inline(&rich!(
-            "Maximum wait duration before failing (e.g. `30s`, `2m`, `1m30s`, `500ms`)"
+            "Maximum total wait duration before failing (e.g. `30s`, `2m`, `1m30s`, `500ms`)"
         ))
     )]
     timeout: Option<Duration>,
     #[arg(
         long,
         requires = "timeout",
-        help = help::inline(&rich!("Escalate to force-kill if waiting exceeds `--timeout`"))
+        help = help::inline(&rich!("Escalate remaining unexited targets to force-kill if waiting exceeds `--timeout`"))
     )]
     kill_on_timeout: bool,
 }
 
 pub(super) fn run(args: StopArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let wait = if args.no_wait {
+        Some(StopWaitMode::None)
+    } else {
+        args.wait.map(Into::into)
+    };
     managed_stop::run(
         StopRequest {
             server: args.target.server,
             expected_domain: None,
-            no_wait: args.no_wait,
+            wait,
             timeout: args.timeout,
             kill_on_timeout: args.kill_on_timeout,
         },

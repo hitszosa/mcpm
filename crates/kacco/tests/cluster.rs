@@ -32,6 +32,7 @@ use kacco::{
             Command as ShimCommand, CommandInput, CommandPayload, CommandVisibility,
             FullStatus, FullStatusInput, FullStatusOutput, Launch, LaunchEvent, LaunchInput,
             LaunchOrigin, LaunchOverrides, LaunchTarget, Launched, ServerLaunchOptions, ShimRef,
+            Stop, StopEvent, StopInput, StopOutcome, StopWaitMode,
         },
         status::{
             ClusterTargetKind, GraphNodeFlag, Query as StatusQuery, StatusQueryInput,
@@ -1066,4 +1067,295 @@ event = {{ path = "../event", port = "auto", autoStart = false }}
     wait_exited(&session, &lobby).await;
     wait_exited(&session, &survival).await;
     let _ = event;
+}
+
+#[tokio::test]
+async fn stop_wait_modes_cascade_across_nested_subnodes_and_report_timeout_targets() {
+    let session = client().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let base_port = free_port_block(10);
+    let p_root = base_port;
+    let p_range_start = base_port + 1;
+    let p_range_end = base_port + 8;
+
+    let fast = create_server(tmp.path(), "fast", serde_json::json!({ "type": "vanilla" }));
+    let slow = create_server(tmp.path(), "slow", serde_json::json!({ "type": "vanilla" }));
+    let kept = create_server(tmp.path(), "kept", serde_json::json!({ "type": "vanilla" }));
+
+    // `slow` acknowledges `stop` by logging Stopping, then blocks until force-killed.
+    write_script(
+        &slow.join("runner"),
+        r#"
+printf '[00:00:01 INFO]: Done (0.10s)! For help, type "help"\n'
+while IFS= read -r line; do
+  if [ "$line" = "stop" ]; then
+    printf '[00:00:02 INFO]: Stopping server\n'
+    while true; do sleep 1; done
+  fi
+done
+"#,
+    );
+
+    let sub = create_node(
+        tmp.path(),
+        "sub-proxy",
+        &format!(
+            r#"
+[cluster]
+portRange = "{p_range_start}-{p_range_end}"
+
+[cluster.servers]
+fast = {{ path = "../fast", port = "auto", onStop = "owned" }}
+slow = {{ path = "../slow", port = "auto", onStop = "owned" }}
+kept = {{ path = "../kept", port = "auto", onStop = "keep" }}
+"#
+        ),
+    );
+    let root = create_node(
+        tmp.path(),
+        "root-proxy",
+        &format!(
+            r#"
+[proxy]
+port = {p_root}
+
+[cluster]
+portRange = "{p_range_start}-{p_range_end}"
+
+[cluster.servers]
+minigames = {{ path = "../sub-proxy", port = "auto", onStop = "owned" }}
+"#
+        ),
+    );
+
+    let (_, issues) = run_launch(
+        &session,
+        LaunchInput {
+            server: root.clone(),
+            target: LaunchTarget::Node,
+            overrides: LaunchOverrides::default(),
+            launch_request_id: uuid::Uuid::new_v4().to_string(),
+            no_cluster: false,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(issues.is_empty(), "unexpected launch issues: {issues:?}");
+    for ws in [&root, &sub, &fast, &slow, &kept] {
+        wait_done(&session, ws).await;
+    }
+
+    // 1. Minecraft Server workspaces must reject `--wait all`.
+    let mut server_all = operation::call::<Stop>(
+        &session,
+        &StopInput {
+            server: kept.clone(),
+            expected_domain: None,
+            wait: Some(StopWaitMode::All),
+            timeout_ms: None,
+            kill_on_timeout: false,
+        },
+    )
+    .await
+    .unwrap();
+    let server_err = format!("{:#}", server_all.next().await.unwrap().unwrap_err());
+    assert!(
+        server_err.contains("--wait all is only supported for Velocity Node workspaces"),
+        "unexpected error: {server_err}"
+    );
+
+    // 2. Stop `root` with `StopWaitMode::SelfOnly`: root exits while `slow` stays active.
+    let mut self_stream = operation::call::<Stop>(
+        &session,
+        &StopInput {
+            server: root.clone(),
+            expected_domain: Some(HostDomain::Node),
+            wait: Some(StopWaitMode::SelfOnly),
+            timeout_ms: Some(5_000),
+            kill_on_timeout: false,
+        },
+    )
+    .await
+    .unwrap();
+    let mut self_outcome = None;
+    while let Some(item) = self_stream.next().await {
+        if let StopEvent::Finished { outcome } = item.unwrap() {
+            self_outcome = Some(outcome);
+        }
+    }
+    match self_outcome.expect("self stop must emit Finished") {
+        StopOutcome::Exited {
+            subnodes_stopped,
+            root_killed_on_timeout,
+            ..
+        } => {
+            assert_eq!(subnodes_stopped, 0);
+            assert!(!root_killed_on_timeout);
+        }
+        other => panic!("expected Exited outcome, got {other:?}"),
+    }
+
+    // Wait until `sub` and `fast` finish cascading so `slow` is the remaining unexited grandchild.
+    wait_exited(&session, &sub).await;
+    wait_exited(&session, &fast).await;
+
+    // 3. Re-entering `StopWaitMode::All` on the already-exited `root` resumes waiting on `slow`
+    // and, on timeout without `kill_on_timeout`, lists `@minigames/slow` in the diagnostic branches.
+    let mut timeout_stream = operation::call::<Stop>(
+        &session,
+        &StopInput {
+            server: root.clone(),
+            expected_domain: Some(HostDomain::Node),
+            wait: Some(StopWaitMode::All),
+            timeout_ms: Some(350),
+            kill_on_timeout: false,
+        },
+    )
+    .await
+    .unwrap();
+    let mut waiting_routes = Vec::new();
+    let mut timeout_err = None;
+    while let Some(item) = timeout_stream.next().await {
+        match item {
+            Ok(StopEvent::Waiting { target }) => waiting_routes.push(target.route),
+            Ok(_) => {}
+            Err(err) => {
+                timeout_err = Some(err);
+                break;
+            }
+        }
+    }
+    assert_eq!(waiting_routes, vec![Some("@minigames/slow".to_owned())]);
+    let timeout_err = timeout_err.expect("must time out waiting for slow");
+    let report = kacco_exec::error::ErrorReport::capture(&timeout_err);
+    let rendered_causes = std::iter::once(report.message.as_str())
+        .chain(report.causes.iter().map(String::as_str))
+        .chain(report.branches.iter().map(|b| b.message.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered_causes.contains("timed out waiting for 1 subnode to exit")
+            && rendered_causes.contains("@minigames/slow"),
+        "expected timeout error tree to list @minigames/slow, got: {rendered_causes}"
+    );
+
+    // 4. Re-entering `StopWaitMode::All` with `kill_on_timeout = true` escalates `@minigames/slow`
+    // to force-kill while leaving `kept` (`onStop = "keep"`) untouched and running.
+    let mut kill_stream = operation::call::<Stop>(
+        &session,
+        &StopInput {
+            server: root.clone(),
+            expected_domain: Some(HostDomain::Node),
+            wait: Some(StopWaitMode::All),
+            timeout_ms: Some(250),
+            kill_on_timeout: true,
+        },
+    )
+    .await
+    .unwrap();
+    let mut escalated_routes = Vec::new();
+    let mut final_outcome = None;
+    while let Some(item) = kill_stream.next().await {
+        match item.unwrap() {
+            StopEvent::EscalatingKill {
+                root_timed_out,
+                targets,
+                ..
+            } => {
+                assert!(!root_timed_out);
+                escalated_routes = targets.into_iter().map(|t| t.route).collect();
+            }
+            StopEvent::Finished { outcome } => final_outcome = Some(outcome),
+            StopEvent::Waiting { .. } | StopEvent::TargetExited { .. } => {}
+        }
+    }
+    assert_eq!(escalated_routes, vec![Some("@minigames/slow".to_owned())]);
+    match final_outcome.expect("escalated stop must emit Finished") {
+        StopOutcome::Exited {
+            subnodes_stopped,
+            killed_subnodes,
+            ..
+        } => {
+            assert_eq!(subnodes_stopped, 3); // sub-proxy + fast + slow
+            assert_eq!(killed_subnodes.len(), 1);
+            assert_eq!(killed_subnodes[0].route.as_deref(), Some("@minigames/slow"));
+        }
+        other => panic!("expected Exited outcome, got {other:?}"),
+    }
+
+    // 5. Relaunch `fast` standalone under a new `run_id` and repeat `StopWaitMode::All` on the
+    // already-exited `root`: must still return `AlreadyStopped` idempotently without failing on
+    // the new `run_id` or stopping the newly launched `fast` instance (and `kept` stays Running).
+    let (relaunched_fast, _) = run_launch(
+        &session,
+        LaunchInput {
+            server: fast.clone(),
+            target: LaunchTarget::Server {
+                options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides::default(),
+            launch_request_id: uuid::Uuid::new_v4().to_string(),
+            no_cluster: false,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap();
+    wait_done(&session, &fast).await;
+
+    let mut idempotent_stream = operation::call::<Stop>(
+        &session,
+        &StopInput {
+            server: root.clone(),
+            expected_domain: Some(HostDomain::Node),
+            wait: Some(StopWaitMode::All),
+            timeout_ms: None,
+            kill_on_timeout: false,
+        },
+    )
+    .await
+    .unwrap();
+    match idempotent_stream.next().await.unwrap().unwrap() {
+        StopEvent::Finished {
+            outcome: StopOutcome::AlreadyStopped { .. },
+        } => {}
+        other => panic!("expected AlreadyStopped, got {other:?}"),
+    }
+
+    let fast_after = wait_done(&session, &fast).await;
+    assert!(matches!(
+        fast_after,
+        FullStatusOutput::Managed(full)
+            if full.snapshot.reference.run_id == relaunched_fast.reference.run_id
+                && full.snapshot.state.is_done()
+    ));
+
+    let kept_status = wait_done(&session, &kept).await;
+    assert!(matches!(
+        kept_status,
+        FullStatusOutput::Managed(full) if full.snapshot.state.is_done()
+    ));
+
+    for srv in [&kept, &fast] {
+        let mut none_stream = operation::call::<Stop>(
+            &session,
+            &StopInput {
+                server: srv.clone(),
+                expected_domain: None,
+                wait: Some(StopWaitMode::None),
+                timeout_ms: None,
+                kill_on_timeout: false,
+            },
+        )
+        .await
+        .unwrap();
+        match none_stream.next().await.unwrap().unwrap() {
+            StopEvent::Finished {
+                outcome: StopOutcome::Dispatched { .. },
+            } => {}
+            other => panic!("expected Dispatched, got {other:?}"),
+        }
+        wait_exited(&session, srv).await;
+    }
 }

@@ -80,6 +80,7 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
 | `cluster::launch` | 维护内存递归上下文 `ClusterLaunchCtx { ancestors, used_ports }`，执行零副作用 `ensure_inactive_readonly` 入口门禁、拒绝 `Kind::Remote` 与同层同路径 `port`/`onStop` 冲突、按 4 级优先级键（`(0) 显式端口 Server` → `(1) 显式端口 Node` → `(2) auto Node` → `(3) auto Server`）随到随查处理直接子服、落盘 `sync_velocity_toml` 与 `.mcpm/run/cluster-state.json`、拦截环路（含对已运行子 `Node` 的只读回环检查）、单子服失败不回滚并通过 `LaunchEvent::ClusterIssue` 向上冒泡，同时承载单层 `reload_node` 与面向 `LaunchInput.cluster_child` 的单子服集群感知启动 `launch_cluster_child`。 |
 | `cluster::resolve` | 负责 `@route[/subroute...]` 语法解析（`parse_child_selector`）与 Host 侧只读逐跳寻址（`resolve_child`），强制校验沿途所有父级 Velocity 节点均处于 `State::Running`，并拦截不存在路由、非 Node 中间节点、External 路由与环路。 |
 | `cluster::graph` | 按需只读 DFS 拓扑图采集器，构建 `ClusterStatusGraph`（`root_path`、`root_loader`、`root_routes`、`children`、`shared_targets`），识别环路（`GraphNodeFlag::Cycle`）、折叠共享 DAG 节点（`GraphNodeFlag::Shared`）、对比 `planned_addr` 与 `velocity.toml` 路由地址判定漂移（`GraphNodeFlag::Drift`），并汇总离线/错误状态、Loader 标识、`spawned_by_parent` 与子服 `LaunchOrigin`。 |
+| `cluster::stop` | 面向 `shim.stop`（`StopWaitMode::All`）的并发递归关服等待协调器：消费各层 Velocity `shim` 退出时落盘至 `cluster-state.json` 的 `ClusterShutdownReceipt` 实际派发名单，去重共享 DAG 节点并防环，流式推送 `StopEvent::{Waiting, TargetExited, EscalatingKill}`，在 `--timeout` 下汇总所有未退出子服或并发升级强杀。 |
 
 ## `node.reload`
 

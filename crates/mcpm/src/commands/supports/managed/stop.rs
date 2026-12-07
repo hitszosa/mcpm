@@ -1,164 +1,146 @@
-//! Shared graceful stop and auto-restart cancellation execution flow.
+//! Shared streaming graceful stop frontend delegating execution to Host `shim.stop`.
 
 use std::{path::PathBuf, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
 use kacco::{
-    operations::shim::{
-        CommandPayload, CommandStatus, CommandVisibility, ExitReason, FullStatusOutput, KillResult,
-        State,
-    },
+    operations::shim::{Stop, StopEvent, StopInput, StopWaitMode},
     workspace::HostDomain,
 };
 
-use super::shim_support::{self, WaitOutcome, WaitTarget, WaitTimeout};
+use super::shim_support;
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
-    display::server::control as display,
+    display::server::control::{self as display, StopProgress},
     ssh::SshArgs,
 };
+
+/// CLI wait mode shared by `mcpm stop` and `mcpm node stop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum StopWaitArg {
+    /// Wait for the Velocity node and all cascaded cluster subnodes stopped by `onStop` policies.
+    All,
+    /// Wait only for the target workspace's own Java process to exit.
+    #[value(name = "self")]
+    SelfOnly,
+    /// Return immediately after dispatching graceful stop without waiting for Java to exit.
+    None,
+}
+
+impl From<StopWaitArg> for StopWaitMode {
+    fn from(value: StopWaitArg) -> Self {
+        match value {
+            StopWaitArg::All => Self::All,
+            StopWaitArg::SelfOnly => Self::SelfOnly,
+            StopWaitArg::None => Self::None,
+        }
+    }
+}
 
 /// Parameters for gracefully stopping a managed instance or cancelling auto-restart.
 #[derive(Debug)]
 pub(crate) struct StopRequest {
     pub(crate) server: PathBuf,
     pub(crate) expected_domain: Option<HostDomain>,
-    pub(crate) no_wait: bool,
+    pub(crate) wait: Option<StopWaitMode>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) kill_on_timeout: bool,
 }
 
-/// Dispatches graceful stop (or restart cancellation), waits for exit unless `no_wait`, and
-/// optionally escalates to kill on timeout.
+/// Streams `shim.stop` from the owning Host, rendering live waiting targets on stderr and
+/// detaching cleanly (`130`) on `Ctrl+C` without force-killing active processes.
 pub(crate) fn run(request: StopRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    if request.wait == Some(StopWaitMode::None) {
+        ensure!(
+            request.timeout.is_none() && !request.kill_on_timeout,
+            "--timeout and --kill-on-timeout cannot be combined with `--wait none` or `--no-wait`"
+        );
+    }
+    let timeout_ms = request
+        .timeout
+        .map(|duration| {
+            u64::try_from(duration.as_millis())
+                .context("timeout duration exceeds supported range")
+                .map(|ms| ms.max(1))
+        })
+        .transpose()?;
+
     let runtime = Runtime::new()?;
-    runtime.block_on(run_async(request, ssh))
+    runtime.block_on(run_async(request, timeout_ms, ssh))
 }
 
-async fn run_async(request: StopRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+async fn run_async(
+    request: StopRequest,
+    timeout_ms: Option<u64>,
+    ssh: SshArgs,
+) -> Result<CommandOutcome> {
+    let cascade_requested = request.wait != Some(StopWaitMode::SelfOnly)
+        && request.wait != Some(StopWaitMode::None);
     let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
-    let status = shim_support::full_status(&executor, server, request.expected_domain).await?;
-    let domain = status.domain();
-    let FullStatusOutput::Managed(full) = status else {
-        display::write_already_stopped(domain, "already_stopped", None, None)?;
-        return Ok(CommandOutcome::Completed);
-    };
-    let reference = full.snapshot.reference;
-    if let State::Exited { reason } = &full.snapshot.state {
-        display::write_already_stopped(
-            domain,
-            "already_stopped",
-            Some(&reference.run_id),
-            Some(reason),
-        )?;
-        return Ok(CommandOutcome::Completed);
-    }
-
-    let listener_id = uuid::Uuid::new_v4().to_string();
-    let mut cancelled_restart = false;
-    if matches!(
-        full.snapshot.state,
-        State::Running { .. } | State::Restarting { .. }
-    ) {
-        let was_restarting = matches!(full.snapshot.state, State::Restarting { .. });
-        let result = shim_support::send_command(
-            &executor,
-            &reference,
-            Some(domain),
-            &listener_id,
-            uuid::Uuid::new_v4().to_string(),
-            CommandPayload::GracefulStop,
-            CommandVisibility::User,
-        )
+    let mut events = executor
+        .call::<Stop>(StopInput {
+            server,
+            expected_domain: request.expected_domain,
+            wait: request.wait,
+            timeout_ms,
+            kill_on_timeout: request.kill_on_timeout,
+        })
         .await?;
-        if result.status == CommandStatus::Exited {
-            let final_snap =
-                shim_support::inspect(&executor, reference.server.clone(), Some(domain)).await?;
-            if let Some(reason) = final_snap.state.exit_reason() {
-                display::write_already_stopped(
-                    domain,
-                    "already_stopped",
-                    Some(&final_snap.reference.run_id),
-                    Some(reason),
-                )?;
-                return Ok(CommandOutcome::Completed);
+
+    let mut progress = StopProgress::default();
+    let mut outcome = None;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+
+    loop {
+        tokio::select! {
+            biased;
+            signal = &mut ctrl_c => {
+                signal.context("failed to listen for Ctrl+C")?;
+                drop(progress);
+                drop(events);
+                display::write_stop_wait_detached()?;
+                return Ok(CommandOutcome::Exited(130));
             }
-            // Otherwise the shim is still draining pipes/writing finished.json; fall through to
-            // wait (or return immediately if --no-wait) so running.lock is released before exit 0.
-        } else {
-            cancelled_restart = was_restarting;
+            item = events.next() => match item {
+                Some(Ok(StopEvent::Waiting { target })) => {
+                    progress.waiting(&target);
+                }
+                Some(Ok(StopEvent::TargetExited { path, run_id, .. })) => {
+                    progress.target_exited(&path, &run_id);
+                }
+                Some(Ok(StopEvent::EscalatingKill {
+                    elapsed_secs,
+                    root_timed_out,
+                    targets,
+                })) => {
+                    let cascade_skipped = root_timed_out
+                        && cascade_requested
+                        && targets
+                            .first()
+                            .is_some_and(|target| target.domain == HostDomain::Node);
+                    progress.escalating_kill(
+                        elapsed_secs,
+                        root_timed_out,
+                        &targets,
+                        cascade_skipped,
+                    )?;
+                }
+                Some(Ok(StopEvent::Finished { outcome: final_outcome })) => {
+                    outcome = Some(final_outcome);
+                }
+                Some(Err(error)) => {
+                    drop(progress);
+                    return Err(error);
+                }
+                None => break,
+            }
         }
     }
 
-    if request.no_wait {
-        if cancelled_restart {
-            display::write_dispatched(
-                "cancelled_restart",
-                "exiting",
-                "Cancelled auto-restart",
-                &reference.run_id,
-            )?;
-        } else {
-            display::write_dispatched("stop_sent", "stopping", "Stop sent", &reference.run_id)?;
-        }
-        return Ok(CommandOutcome::Completed);
-    }
-
-    let mut escalated = false;
-    let final_snap = match shim_support::wait_until(
-        &executor,
-        &reference,
-        Some(domain),
-        WaitTarget::Exited,
-        request.timeout,
-    )
-    .await
-    {
-        Ok(WaitOutcome::Reached(snap)) => *snap,
-        Ok(WaitOutcome::Interrupted) => return Ok(CommandOutcome::Exited(130)),
-        Err(error) if request.kill_on_timeout && error.is::<WaitTimeout>() => {
-            let elapsed = error
-                .downcast_ref::<WaitTimeout>()
-                .map_or(0.0, |timeout| timeout.elapsed_secs);
-            display::write_escalating_kill(elapsed)?;
-            let kill_result = shim_support::send_kill(
-                &executor,
-                &reference,
-                Some(domain),
-                &listener_id,
-                uuid::Uuid::new_v4().to_string(),
-            )
-            .await
-            .context("failed to escalate stop timeout to kill")?;
-            escalated = kill_result == KillResult::Accepted;
-            match shim_support::wait_until(
-                &executor,
-                &reference,
-                Some(domain),
-                WaitTarget::Exited,
-                None,
-            )
-            .await?
-            {
-                WaitOutcome::Reached(snap) => *snap,
-                WaitOutcome::Interrupted => return Ok(CommandOutcome::Exited(130)),
-            }
-        }
-        Err(error) => return Err(error),
-    };
-
-    let reason = final_snap
-        .state
-        .exit_reason()
-        .cloned()
-        .unwrap_or(ExitReason::Exited);
-    let action = if escalated {
-        "killed"
-    } else if cancelled_restart {
-        "cancelled_restart"
-    } else {
-        "stopped"
-    };
-    display::write_exited(action, &reference.run_id, &reason)?;
+    drop(progress);
+    let outcome = outcome.context("stop stream ended without a terminal outcome")?;
+    display::write_stop_outcome(&outcome)?;
     Ok(CommandOutcome::Completed)
 }

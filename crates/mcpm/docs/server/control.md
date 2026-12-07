@@ -19,16 +19,18 @@ Sends `stop` to a running server, or cancels a pending auto-restart (`Restarting
 | Option | Description |
 | --- | --- |
 | `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
-| `-W`, `--no-wait` | Return immediately after dispatching stop without waiting for Java to exit. |
-| `-t`, `--timeout <DURATION>` | Maximum time to wait for exit (e.g. `30s`, `2m`, `1m30s`, `500ms`, or plain seconds `30`). |
-| `--kill-on-timeout` | Escalate to force-kill when `--timeout` expires. Requires `-t`. |
+| `-w`, `--wait <MODE>` | Wait mode: `self` (wait only for the target process to exit; Minecraft Server default), `none` (return immediately after dispatch), or `all` (wait for the Velocity node and all cluster subnodes stopped by `onStop` policies; Velocity Node default, rejected on Minecraft Server workspaces). |
+| `-W`, `--no-wait` | Shorthand for `--wait none`: return immediately after dispatching stop without waiting for exit. Conflicts with `-w`, `-t`, and `--kill-on-timeout`. |
+| `-t`, `--timeout <DURATION>` | Maximum total time to wait for exit (e.g. `30s`, `2m`, `1m30s`, `500ms`, or plain seconds `30`). Conflicts with `-W` and `-w none`. |
+| `--kill-on-timeout` | Escalate remaining unexited targets to force-kill when `--timeout` expires. Requires `-t`. |
 
 ### Behavior
 
-- Waits until Java reaches `Exited` by default so subsequent file operations (backups, `stash` switches) are safe once the command returns.
-- **Idempotent**: exits `0` if the server is already stopped or has no managed run.
-- Never force-kills on timeout unless `--kill-on-timeout` is passed explicitly.
-- Ctrl+C stops waiting with exit code `130` without escalating to kill.
+- Defaults to `self` on Minecraft Server workspaces and `all` on Velocity Node workspaces so subsequent file operations (backups, `stash` switches, or relaunches) are safe once the command returns.
+- Displays servers currently waiting to exit on terminal stderr and clears the live list once finished, printing a concise summary line on stdout.
+- **Idempotent**: exits `0` if the target (and, in `all` mode, its cascaded subnodes) is already stopped or has no managed run.
+- Exceeding `--timeout` fails with a non-zero exit code and lists every server that has not exited on stderr without force-killing, unless `--kill-on-timeout` is passed explicitly.
+- `Ctrl+C` stops waiting with exit code `130` while shutdown continues in the background, without escalating to kill.
 
 ## `mcpm kill`
 
@@ -91,11 +93,11 @@ mcpm stop ./server -t 60s --kill-on-timeout
 
 | Command | `action` | `state` | Meaning |
 | --- | --- | --- | --- |
-| `stop` | `already_stopped` | `no_managed_run` or `exited` | Server was already stopped |
-| `stop` | `stop_sent` | `stopping` | Stop dispatched (`-W`) |
+| `stop` | `already_stopped` | `no_managed_run` or `exited` | Target (and cascaded subnodes in `all` mode) was already stopped |
+| `stop` | `stop_sent` | `stopping` | Stop dispatched (`-w none` / `-W`) |
 | `stop` | `cancelled_restart` | `exiting` or `exited` | Pending auto-restart was cancelled |
-| `stop` | `stopped` | `exited` | Server exited after stop |
-| `stop` | `killed` | `exited` | Escalated to force-kill via `--kill-on-timeout` |
+| `stop` | `stopped` | `exited` | Target (and cascaded subnodes in `all` mode) exited after stop |
+| `stop` | `killed` | `exited` | Target or any cascaded subnode escalated to force-kill via `--kill-on-timeout` |
 | `kill` | `already_exited` | `no_managed_run` or `exited` | Server had already exited |
 | `kill` | `kill_sent` | `killing` | Kill dispatched (`-W`) |
 | `kill` | `killed` | `exited` | Server terminated and exit receipt published |
