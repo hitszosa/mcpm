@@ -33,11 +33,11 @@ mod verify;
 pub(super) fn run(args: StashArgs, ssh: SshArgs) -> Result<()> {
     let runtime = Runtime::new()?;
     runtime.block_on(async {
-        let (executor, path, _) = ssh.create_executor(Some(args.server)).await?;
+        let resolved = ssh.connect_workspace(args.server).await?;
         let context = Context {
-            path: path.context("stash requires a server path")?,
+            path: resolved.path,
             headers: args.headers,
-            executor,
+            executor: resolved.executor,
         };
         let mut out = io::stdout().lock();
         match args.command {
@@ -115,6 +115,7 @@ fn after_help() -> StyledStr {
 pub(super) struct StashArgs {
     /// Server directory on the owning host, or a registered Remote workspace.
     #[arg(
+        short = 's',
         long,
         global = true,
         default_value = ".",

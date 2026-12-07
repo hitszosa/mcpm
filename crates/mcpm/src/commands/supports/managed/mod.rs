@@ -14,17 +14,27 @@ pub(crate) mod exec;
 pub(crate) mod kill;
 pub(crate) mod launch;
 pub(crate) mod logs;
+pub(crate) mod reload;
 pub(crate) mod shim_support;
+pub(crate) mod status;
 pub(crate) mod stop;
 pub(crate) mod wait;
 
 /// Platform modifier key name (`Option` on macOS, `Alt` elsewhere) used by inline attach resize help.
 pub(crate) use crate::display::server::attach::modifier_name;
 
-/// The registered workspace directory that a managed command targets (`-s, --server <PATH>`).
+/// The registered workspace directory that a managed command targets (`[PATH]`).
 #[derive(Debug, Args)]
 pub(crate) struct TargetArgs {
-    /// Registered server or node directory on the selected host.
+    /// Registered server or node directory on the selected host (or `@route[/subroute...]` for a running cluster child).
+    #[arg(value_name = "PATH", default_value = ".")]
+    pub(crate) server: PathBuf,
+}
+
+/// The registered workspace directory for managed commands whose positional arguments are occupied (`-s, --server <PATH>`).
+#[derive(Debug, Args)]
+pub(crate) struct ServerFlagArgs {
+    /// Registered server or node directory on the selected host (or `@route[/subroute...]` for a running cluster child).
     #[arg(short = 's', long, value_name = "PATH", default_value = ".")]
     pub(crate) server: PathBuf,
 }

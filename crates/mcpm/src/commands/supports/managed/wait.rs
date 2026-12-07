@@ -32,7 +32,7 @@ pub(crate) fn run(request: WaitRequest, ssh: SshArgs) -> Result<CommandOutcome> 
 
 async fn run_async(request: WaitRequest, ssh: SshArgs) -> Result<CommandOutcome> {
     let target = request.target;
-    let (executor, server, _) = shim_support::connect(ssh, request.server, "wait").await?;
+    let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
     let status = shim_support::full_status(&executor, server, request.expected_domain).await?;
     let domain = status.domain();
     if target == WaitTarget::Rcon && domain == HostDomain::Node {

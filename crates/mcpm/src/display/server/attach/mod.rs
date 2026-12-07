@@ -1,16 +1,22 @@
 //! Inline/Console/Raw attach output; Minecraft prefix coloring is exclusively frontend presentation.
 
 use crate::{
-    logging, terminal,
+    logging,
+    server::RemoteInfo,
+    terminal,
     theme::widgets::{loader as loader_style, style},
 };
 use anyhow::Result;
+use chrono::Local;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use kacco::{
-    operations::shim::{
-        Channel, CommandOutcome, CommandResult, CrashReportType, DetectedCrashReport, ExitReason,
-        LaunchExit, NodeStage, RconStatus, RuntimeChannel, RuntimeState, ServerStage, Source,
-        State,
+    operations::{
+        shim::{
+            Channel, CommandOutcome, CommandResult, CrashReportType, DetectedCrashReport,
+            ExitReason, LaunchExit, NodeStage, RconStatus, RuntimeChannel, RuntimeState,
+            ServerStage, Source, State,
+        },
+        status::StatusQueryOutput,
     },
     workspace::HostDomain,
 };
@@ -247,6 +253,8 @@ pub(crate) struct Display {
     cursor: usize,
     pub state: State,
     pub channel: RuntimeChannel,
+    remote: Option<RemoteInfo>,
+    node_status: Option<(StatusQueryOutput, String)>,
     restart_countdown: Option<RestartCountdown>,
     suggestions: suggestions::SuggestionEngine,
     confirm: SendConfirmGuard,
@@ -262,6 +270,7 @@ impl Display {
         height: u16,
         state: State,
         channel: RuntimeChannel,
+        remote: Option<RemoteInfo>,
         traffic: Option<SessionTrafficStats>,
     ) -> Result<Self> {
         let tui =
@@ -288,6 +297,8 @@ impl Display {
             restart_countdown: None,
             state,
             channel,
+            remote,
+            node_status: None,
             suggestions: match channel.domain() {
                 HostDomain::Server => {
                     suggestions::SuggestionEngine::new(suggestions::minecraft::MinecraftDialect)
@@ -312,6 +323,10 @@ impl Display {
         }
         self.state = state;
         self.expire_confirmation();
+    }
+    pub fn set_node_status(&mut self, status: StatusQueryOutput) {
+        let updated_at = Local::now().format("%H:%M:%S").to_string();
+        self.node_status = Some((status, updated_at));
     }
     pub fn is_tui(&self) -> bool {
         self.screen.is_some()
@@ -837,6 +852,18 @@ impl Display {
             inline::modifier_name(),
         );
         let panel = suggestions::render::panel(&frame);
+        let node_status = if self.channel.domain() == HostDomain::Node {
+            self.node_status.as_ref().map(|(status_out, updated_at)| {
+                let (title, lines) = crate::display::node::dynamic_status::framed_panel_content(
+                    status_out,
+                    self.remote.as_ref(),
+                    updated_at,
+                );
+                inline::NodeStatusView { title, lines }
+            })
+        } else {
+            None
+        };
         screen.draw(inline::DrawFrame {
             draft: &self.draft,
             cursor: self.cursor,
@@ -845,6 +872,7 @@ impl Display {
             confirming: confirmation.is_some(),
             status,
             partial,
+            node_status,
             restart: restart_view,
             suggestions: panel,
             speed: speed::lines(traffic, self.speed_full),

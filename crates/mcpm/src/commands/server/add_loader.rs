@@ -127,8 +127,10 @@ pub(super) fn run(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
 async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
     let request = args.loader.into_request(args.loader_version)?;
     let mirror_overrides = args.mirror.mirror_overrides()?;
-    let (executor, path, remote) = ssh.create_executor(Some(args.server)).await?;
-    let path = path.context("add-loader requires a server path")?;
+    let resolved = ssh.connect_workspace(args.server).await?;
+    let executor = resolved.executor;
+    let path = resolved.path;
+    let remote = resolved.remote;
     let family = request.family;
 
     let mut stream = executor

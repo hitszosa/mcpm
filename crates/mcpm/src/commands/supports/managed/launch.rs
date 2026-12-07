@@ -36,6 +36,7 @@ pub(crate) struct LaunchRequest {
     pub(crate) server: PathBuf,
     pub(crate) target: LaunchTarget,
     pub(crate) overrides: LaunchOverrides,
+    pub(crate) no_cluster: bool,
     pub(crate) detach: bool,
     pub(crate) wait: Option<WaitTarget>,
     pub(crate) wait_timeout: Option<Duration>,
@@ -43,17 +44,22 @@ pub(crate) struct LaunchRequest {
     pub(crate) input_height: u16,
 }
 
-/// Runs Host-routed streaming launch, optional detached wait, and interactive attachment.
+/// Runs Host-routed streaming launch, optional detached wait, or interactive attachment.
 pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome> {
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
-        let (executor, server, _) = shim_support::connect(ssh, request.server, "launch").await?;
+        let resolved = ssh.connect_workspace(request.server).await?;
+        let executor = resolved.executor;
+        let server = resolved.path;
+        let remote = resolved.remote;
         let mut events = executor
             .call::<shim::Launch>(shim::LaunchInput {
-                server,
+                server: server.clone(),
                 target: request.target,
                 overrides: request.overrides,
                 launch_request_id: uuid::Uuid::new_v4().to_string(),
+                no_cluster: request.no_cluster,
+                cluster_child: resolved.cluster_child,
             })
             .await?;
         let mut progress = crate::display::server::launch::LaunchProgress::default();
@@ -77,6 +83,9 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
                     }
                     Some(Ok(shim::LaunchEvent::Warning(warning))) => {
                         progress.warning(&warning);
+                    }
+                    Some(Ok(shim::LaunchEvent::ClusterIssue(issue))) => {
+                        progress.cluster_issue(&issue);
                     }
                     Some(Ok(shim::LaunchEvent::Starting)) => {
                         starting = true;
@@ -113,6 +122,7 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
         attach::flow(
             executor,
             launched.reference,
+            remote,
             Some(launched.domain),
             Some(launched.initial_cursor),
             None,
@@ -185,7 +195,7 @@ struct RoutedShortcutEntry {
 }
 
 /// Registers auto-routed `launch` shortcuts into functional groups:
-/// `-A`/`--auth` joins `Auth options [Minecraft Server Only]`; all other shortcuts stay under
+/// `-a`/`--auth` joins `Auth options [Minecraft Server Only]`; all other shortcuts stay under
 /// `Override options` with highlighted `[Minecraft Server Only]` / `[Velocity Node Only]` tags
 /// when supported by only one domain.
 pub(crate) fn register_routed_shortcuts(

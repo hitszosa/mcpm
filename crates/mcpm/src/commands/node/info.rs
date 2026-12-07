@@ -54,15 +54,15 @@ pub(super) struct InfoArgs {
 pub(super) fn run(args: InfoArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     let runtime = Runtime::new()?;
     let (info, remote) = runtime.block_on(async {
-        let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
-        let path = path.context("node info requires a directory path")?;
-        let info = executor
+        let resolved = ssh.connect_workspace(args.path).await?;
+        let info = resolved
+            .executor
             .call::<Info>(InfoInput {
-                path,
+                path: resolved.path,
                 full_command: args.full_command,
             })
             .await?;
-        Ok::<_, anyhow::Error>((info, remote))
+        Ok::<_, anyhow::Error>((info, resolved.remote))
     })?;
     let mut stdout = io::stdout().lock();
     crate::display::node::write_snapshot(&mut stdout, &info, args.full_command, remote.as_ref())

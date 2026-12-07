@@ -9,7 +9,7 @@ use crate::{
     progress::Progress,
     terminal,
 };
-use kacco::operations::shim::{JvmOptionSource, JvmOverrideWarning};
+use kacco::operations::shim::{ClusterIssue, JvmOptionSource, JvmOverrideWarning};
 use kacco_rich::rich;
 use std::{
     io,
@@ -59,11 +59,19 @@ impl LaunchProgress {
         let message = rich!(
             "[warning:](warning) `{earlier_flag}` ({earlier_source}) appears before `{later_flag}` ({later_source}); Java may let the later option take precedence."
         );
+        self.emit_warning(&message, &style);
+    }
+    pub(crate) fn cluster_issue(&mut self, issue: &ClusterIssue) {
+        let style = OutputStyle::stderr();
+        let message = crate::display::node::reload::cluster_issue_rich(issue);
+        self.emit_warning(&message, &style);
+    }
+    fn emit_warning(&self, message: &kacco_rich::Rich, style: &OutputStyle) {
         if let Some(progress) = &self.progress {
-            progress.println(&line(&message, &style));
+            progress.println(&line(message, style));
         } else {
             let mut stderr = io::stderr().lock();
-            let _ = block(&mut ConsoleWriter::new(&mut stderr), &message, &style);
+            let _ = block(&mut ConsoleWriter::new(&mut stderr), message, style);
         }
     }
     pub(crate) fn starting(&mut self) {

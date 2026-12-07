@@ -31,7 +31,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height.
+            - [Inline TUI](primary) (terminal default): keeps logs above, a framed dynamic status panel in the middle, and the inline input area at the bottom; `{modifier}+Up/Down` adjusts input height.
             - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
             - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
             "
@@ -42,8 +42,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - Requires a registered [Velocity Node](primary) workspace (`node.toml`) and exposes only Velocity-compatible launch options (use `{server} launch` for auto-routing).
-            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with console commands delivered over `stdin`.
-            - In TUI mode, hints cover both built-in `@` commands and Velocity's fixed console commands (`velocity`, `shutdown`, `glist`, `send`); leading `/` is flagged and stripped on `Tab`.
+            - When `[cluster]` is configured in `node.toml`, orchestrates direct child servers recursively and synchronizes `velocity.toml` before starting Velocity; pass `--no-cluster` to skip cluster orchestration and launch only this node.
+            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with console commands delivered over `stdin`; `launch` attaches by default (with TUI hints for built-in `@` commands and Velocity's fixed console commands `velocity`, `shutdown`, `glist`, `send`; leading `/` is flagged and stripped on `Tab`).
             - `-D`/`--detach`: return once Java starts and print its run ID; combine with `-w`/`--wait [done]` (and optional `--wait-timeout`) to wait until Velocity logs `Done` before returning.
             - Pressing `Ctrl+C` during startup preparation cancels before Java launches.
             "
@@ -66,9 +66,9 @@ fn after_help() -> clap::builder::StyledStr {
         "Examples",
         &rich!(
             "
-            `{node} launch -s ./proxy`
+            `{node} launch ./proxy`
 
-            `{node} launch -s ./proxy -m 512M:1G -p 25577 -D -w done`
+            `{node} launch ./proxy -m 512M:1G -p 25577 -D -w done`
             "
         ),
     );
@@ -119,6 +119,7 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             server: options.target.server,
             target: LaunchTarget::Node,
             overrides,
+            no_cluster: options.execution.no_cluster,
             detach: options.execution.detach,
             wait: options.execution.wait.map(Into::into),
             wait_timeout: options.execution.wait_timeout,
@@ -145,6 +146,9 @@ struct LaunchOptions {
 #[derive(Debug, Args)]
 #[command(next_help_heading = "Execution options")]
 struct ExecutionArgs {
+    /// Skip [cluster] child orchestration and launch only this Velocity node.
+    #[arg(long)]
+    no_cluster: bool,
     /// Return once the managed Java process starts, without attaching.
     #[arg(short = 'D', long)]
     detach: bool,

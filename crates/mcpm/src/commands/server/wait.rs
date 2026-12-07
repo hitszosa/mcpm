@@ -50,7 +50,7 @@ fn after_help() -> StyledStr {
             "
             `mcpm wait -u done --timeout 2m`
 
-            `mcpm wait -u exited -s ./server`
+            `mcpm wait ./server -u exited`
             "
         ),
     );

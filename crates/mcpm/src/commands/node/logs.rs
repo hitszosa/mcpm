@@ -35,11 +35,11 @@ fn after_help() -> StyledStr {
         "Examples",
         &rich!(
             "
-            `{node} logs -s ./proxy -n 50`
+            `{node} logs ./proxy -n 50`
 
-            `{node} logs -s ./proxy -f --source stderr`
+            `{node} logs ./proxy -f --source stderr`
 
-            `{node} logs -s ./proxy --since-cursor 4096 --print-cursor`
+            `{node} logs ./proxy --since-cursor 4096 --print-cursor`
             "
         ),
     );

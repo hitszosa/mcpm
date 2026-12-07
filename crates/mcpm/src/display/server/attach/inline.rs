@@ -23,6 +23,11 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
+pub(super) struct NodeStatusView {
+    pub title: Line<'static>,
+    pub lines: Vec<Line<'static>>,
+}
+
 pub(super) struct RestartView<'a> {
     pub attempt: u32,
     pub lines: Vec<Line<'a>>,
@@ -38,6 +43,7 @@ pub(super) struct DrawFrame<'a> {
     pub confirming: bool,
     pub status: Line<'a>,
     pub partial: &'a str,
+    pub node_status: Option<NodeStatusView>,
     pub restart: Option<RestartView<'a>>,
     pub suggestions: super::suggestions::render::RenderedPanel<'a>,
     pub speed: Vec<Line<'static>>,
@@ -47,6 +53,7 @@ pub(super) struct Screen {
     terminal: Terminal<AttachBackend>,
     frame: FrameStdout,
     height: u16,
+    node_status_rows: u16,
     restart_rows: u16,
     suggestion_rows: u16,
     speed_rows: u16,
@@ -80,6 +87,7 @@ impl Screen {
             )?,
             frame,
             height,
+            node_status_rows: 0,
             restart_rows: 0,
             suggestion_rows: 0,
             speed_rows,
@@ -272,6 +280,7 @@ impl Screen {
             confirming,
             status,
             partial,
+            node_status,
             restart,
             suggestions,
             speed,
@@ -309,6 +318,18 @@ impl Screen {
                 .saturating_add(1)
                 .min(available as usize) as u16
         };
+        let after_hints = available.saturating_sub(self.suggestion_rows);
+        let log_reserve = if size.height >= 12 { 4 } else { 0 };
+        let status_budget = after_hints
+            .saturating_sub(log_reserve)
+            .min((size.height / 2).max(5));
+        self.node_status_rows = match &node_status {
+            Some(view) if status_budget >= 3 => {
+                let body_rows = view.lines.len().max(1);
+                body_rows.saturating_add(2).min(status_budget as usize) as u16
+            }
+            _ => 0,
+        };
         let scroll = if self.suggestion_rows > 1
             && let Some(selected_index) = suggestions.selected
         {
@@ -335,17 +356,27 @@ impl Screen {
         };
         let target_viewport = self
             .height
+            .saturating_add(self.node_status_rows)
             .saturating_add(self.restart_rows)
             .saturating_add(self.suggestion_rows)
             .saturating_add(self.speed_rows)
             .min(size.height.max(1));
         self.with_sync_frame(|screen| {
             screen.resize_viewport(target_viewport)?;
+            let node_status_rows = screen.node_status_rows;
             let restart_rows = screen.restart_rows;
             let suggestion_rows = screen.suggestion_rows;
             let speed_rows = screen.speed_rows;
             screen.terminal.draw(|frame| {
-                let [restart_area, hints, input, footer, traffic] = Layout::vertical([
+                let [
+                    node_status_area,
+                    restart_area,
+                    hints,
+                    input,
+                    footer,
+                    traffic,
+                ] = Layout::vertical([
+                    Constraint::Length(node_status_rows),
                     Constraint::Length(restart_rows),
                     Constraint::Length(suggestion_rows),
                     Constraint::Min(1),
@@ -353,6 +384,12 @@ impl Screen {
                     Constraint::Length(speed_rows),
                 ])
                 .areas(frame.area());
+                if let Some(view) = node_status
+                    && node_status_area.height >= 3
+                {
+                    let block = panel(view.title, false).padding(Padding::horizontal(1));
+                    frame.render_widget(Paragraph::new(view.lines).block(block), node_status_area);
+                }
                 if let Some(view) = restart
                     && restart_area.height > 0
                 {

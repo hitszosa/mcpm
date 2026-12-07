@@ -30,7 +30,7 @@ pub(crate) fn run(request: KillRequest, ssh: SshArgs) -> Result<CommandOutcome> 
 }
 
 async fn run_async(request: KillRequest, ssh: SshArgs) -> Result<CommandOutcome> {
-    let (executor, server, _) = shim_support::connect(ssh, request.server, "kill").await?;
+    let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
     let status = shim_support::full_status(&executor, server, request.expected_domain).await?;
     let domain = status.domain();
     let FullStatusOutput::Managed(full) = status else {

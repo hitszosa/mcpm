@@ -7,10 +7,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use kacco::{
-    operations::shim::{
-        self, CommandInput, CommandPayload, CommandResult, CommandVisibility, ControlInput,
-        FullStatus, FullStatusInput, FullStatusOutput, Inspect, InspectInput, Kill, KillResult,
-        RconStatus, ShimRef, Snapshot, State, StatusInput, SubscribeStatus,
+    operations::{
+        shim::{
+            self, CommandInput, CommandPayload, CommandResult, CommandVisibility, ControlInput,
+            FullStatus, FullStatusInput, FullStatusOutput, Inspect, InspectInput, Kill, KillResult,
+            RconStatus, ShimRef, Snapshot, State, StatusInput, SubscribeStatus,
+        },
+        status::{Query as StatusQuery, StatusQueryInput, StatusQueryOutput},
     },
     workspace::HostDomain,
 };
@@ -21,15 +24,13 @@ use crate::{server::RemoteInfo, ssh::SshArgs};
 
 pub(crate) mod logs;
 
-/// Resolves the target Host executor and canonicalized workspace argument for a managed command.
+/// Resolves the target Host executor and workspace argument for a managed command (including `@` cluster selectors).
 pub(crate) async fn connect(
     ssh: SshArgs,
     server: PathBuf,
-    command: &str,
 ) -> Result<(Executor, PathBuf, Option<RemoteInfo>)> {
-    let (executor, path, remote) = ssh.create_executor(Some(server)).await?;
-    let path = path.with_context(|| format!("{command} requires a target directory path"))?;
-    Ok((executor, path, remote))
+    let resolved = ssh.connect_workspace(server).await?;
+    Ok((resolved.executor, resolved.path, resolved.remote))
 }
 
 /// Queries the current or terminal managed snapshot for a workspace directory.
@@ -57,6 +58,22 @@ pub(crate) async fn full_status(
         .call::<FullStatus>(FullStatusInput {
             server,
             expected_domain,
+        })
+        .await
+}
+
+/// Queries unified status, returning either single-instance status or a Velocity cluster topology graph.
+pub(crate) async fn status_query(
+    executor: &Executor,
+    server: PathBuf,
+    expected_domain: Option<HostDomain>,
+    no_graph: bool,
+) -> Result<StatusQueryOutput> {
+    executor
+        .call::<StatusQuery>(StatusQueryInput {
+            server,
+            expected_domain,
+            no_graph,
         })
         .await
 }

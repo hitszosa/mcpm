@@ -5,7 +5,10 @@ use std::{collections::HashSet, path::PathBuf, time::Duration};
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 use kacco::{
-    operations::shim::{self, *},
+    operations::{
+        shim::{self, *},
+        status::StatusQueryOutput,
+    },
     workspace::HostDomain,
 };
 use kacco_exec::service::Executor;
@@ -14,13 +17,17 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-use super::shim_support::{self, logs as history};
+use super::{
+    shim_support::{self, logs as history},
+    status::DEFAULT_DYNAMIC_INTERVAL,
+};
 use crate::{
     commands::{CommandOutcome as Exit, execution::Runtime},
     display::{
         server::attach::{Display, SendDecision, help_page_count},
         workspace::format_exit,
     },
+    server::RemoteInfo,
     ssh::SshArgs,
 };
 
@@ -46,7 +53,7 @@ pub(crate) struct AttachRequest {
 pub(crate) fn run(request: AttachRequest, ssh: SshArgs) -> Result<Exit> {
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
-        let (executor, server, _) = shim_support::connect(ssh, request.server, "attach").await?;
+        let (executor, server, remote) = shim_support::connect(ssh, request.server).await?;
         let snapshot = shim_support::inspect(&executor, server, request.expected_domain).await?;
         if let State::Exited { reason } = &snapshot.state {
             anyhow::bail!(
@@ -58,6 +65,7 @@ pub(crate) fn run(request: AttachRequest, ssh: SshArgs) -> Result<Exit> {
         flow(
             executor,
             snapshot.reference,
+            remote,
             Some(domain),
             None,
             Some(request.history_lines.unwrap_or_else(|| {
@@ -74,6 +82,7 @@ enum Update {
     Logs(LogBatch),
     History(Vec<(Source, Vec<u8>)>),
     Status(Snapshot),
+    NodeStatus(StatusQueryOutput),
     Command(CommandEvent),
     Failed(anyhow::Error),
 }
@@ -93,9 +102,14 @@ impl Drop for Tasks {
 }
 
 /// Runs the live attachment loop for an already-connected Host shim handle.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Direct connected handoff from attach, launch, and dynamic status"
+)]
 pub(crate) async fn flow(
     executor: Executor,
     reference: ShimRef,
+    remote: Option<RemoteInfo>,
     expected_domain: Option<HostDomain>,
     cursor: Option<u64>,
     history_lines: Option<usize>,
@@ -126,6 +140,7 @@ pub(crate) async fn flow(
         input_height,
         snapshot.state,
         snapshot.channel,
+        remote,
         executor.traffic_stats(),
     )?;
     display.builtin_hints(builtin::hints(domain));
@@ -157,7 +172,7 @@ pub(crate) async fn flow(
         "command result Channel did not establish a live subscription"
     );
     let (updates, mut events) = mpsc::channel(8);
-    let _tasks = Tasks(vec![
+    let mut task_handles = vec![
         tokio::spawn({
             let executor = executor.clone();
             let reference = reference.clone();
@@ -208,7 +223,16 @@ pub(crate) async fn flow(
                 }
             }
         }),
-    ]);
+    ];
+    if domain == HostDomain::Node && display.is_tui() {
+        let executor = executor.clone();
+        let server = reference.server.clone();
+        let updates = updates.clone();
+        task_handles.push(tokio::spawn(async move {
+            follow_node_status(&executor, server, DEFAULT_DYNAMIC_INTERVAL, &updates).await;
+        }));
+    }
+    let _tasks = Tasks(task_handles);
     drop(updates);
     let mut actions = JoinSet::new();
     let mut commands = JoinSet::new();
@@ -432,6 +456,9 @@ pub(crate) async fn flow(
                     }
                     display.channel = snapshot.channel;
                     display.set_state(snapshot.state);
+                }
+                Some(Update::NodeStatus(status)) => {
+                    display.set_node_status(status);
                 }
                 Some(Update::Command(CommandEvent::Completed { listener_id: origin, command_id, text, result })) => {
                     let other = origin != listener_id;
@@ -828,4 +855,22 @@ fn spawn_interrupt(
         .await;
         (id, result)
     });
+}
+
+async fn follow_node_status(
+    executor: &Executor,
+    server: PathBuf,
+    interval: Duration,
+    updates: &mpsc::Sender<Update>,
+) {
+    loop {
+        if let Ok(status) =
+            shim_support::status_query(executor, server.clone(), Some(HostDomain::Node), false)
+                .await
+            && updates.send(Update::NodeStatus(status)).await.is_err()
+        {
+            return;
+        }
+        tokio::time::sleep(interval).await;
+    }
 }

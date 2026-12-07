@@ -2,10 +2,19 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 
 mod connection;
+
+/// Connected Host executor and resolved workspace target (with optional direct cluster parent
+/// metadata when addressed through `@route[/subroute...]`).
+pub(crate) struct ResolvedWorkspace {
+    pub(crate) executor: kacco_exec::service::Executor,
+    pub(crate) path: PathBuf,
+    pub(crate) remote: Option<crate::server::RemoteInfo>,
+    pub(crate) cluster_child: Option<kacco::operations::cluster::ClusterChildRef>,
+}
 
 #[derive(Args, Debug, Default)]
 pub(crate) struct SshArgs {
@@ -14,7 +23,7 @@ pub(crate) struct SshArgs {
         long,
         global = true,
         value_name = "COMMAND",
-        help = format!("SSH connection command, e.g. \"ssh -i key -p 2222 user@host\"; supported by {} new/init/add-loader/info/launch/attach/logs/exec/stop/kill/wait/status/stash/mods, {} <subcommand>, and {} cache/mods/debug lock. Source queries run on the selected Host.", crate::program::roots().server, crate::program::roots().node, crate::program::roots().tools),
+        help = format!("SSH connection command, e.g. \"ssh -i key -p 2222 user@host\"; supported by {} new/init/add-loader/info/launch/attach/logs/exec/stop/kill/wait/status/reload/stash/mods, {} <subcommand>, and {} cache/mods/debug lock. Source queries run on the selected Host.", crate::program::roots().server, crate::program::roots().node, crate::program::roots().tools),
         help_heading = "Global options"
     )]
     ssh: Option<String>,
@@ -109,5 +118,43 @@ impl SshArgs {
         let executor = Executor::open_with_config(target, &crate::config::get().link).await?;
         crate::logging::subscribe_executor(&executor).await?;
         Ok((executor, path, remote))
+    }
+
+    /// Connects to the Host owning `path`, resolving `@route[/subroute...]` cluster child selectors
+    /// against the current workspace root (`.` on the local or Remote/SSH host).
+    pub(crate) async fn connect_workspace(&self, path: PathBuf) -> Result<ResolvedWorkspace> {
+        if let Some(selector) = kacco::operations::cluster::parse_child_selector(&path)? {
+            let (executor, root, mut remote) =
+                self.create_executor(Some(PathBuf::from("."))).await?;
+            let root = root.unwrap_or_else(|| PathBuf::from("."));
+            let resolved = executor
+                .call::<kacco::operations::cluster::ResolveChild>(
+                    kacco::operations::cluster::ResolveChildInput {
+                        root,
+                        raw: selector.raw,
+                        segments: selector.segments,
+                    },
+                )
+                .await?;
+            if let Some(info) = &mut remote {
+                info.path = resolved.target.display().to_string();
+            }
+            let cluster_child = resolved.child_ref();
+            return Ok(ResolvedWorkspace {
+                executor,
+                path: resolved.target,
+                remote,
+                cluster_child: Some(cluster_child),
+            });
+        }
+
+        let (executor, resolved, remote) = self.create_executor(Some(path)).await?;
+        let path = resolved.context("workspace command requires a target directory path")?;
+        Ok(ResolvedWorkspace {
+            executor,
+            path,
+            remote,
+            cluster_child: None,
+        })
     }
 }

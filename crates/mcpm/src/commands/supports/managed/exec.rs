@@ -46,7 +46,7 @@ async fn run_async(
     commands: Vec<(String, String)>,
     ssh: SshArgs,
 ) -> Result<CommandOutcome> {
-    let (executor, server, _) = shim_support::connect(ssh, request.server, "exec").await?;
+    let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
     let snapshot = shim_support::inspect(&executor, server, request.expected_domain).await?;
     let domain = snapshot.domain();
     if domain == HostDomain::Node && request.require_rcon {

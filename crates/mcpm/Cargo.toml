@@ -65,5 +65,8 @@ signal-hook = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 ctrlc = { workspace = true }
 
+[dev-dependencies]
+zip = { workspace = true }
+
 [build-dependencies]
 anyhow = { workspace = true }
