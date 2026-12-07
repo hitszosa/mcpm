@@ -1,6 +1,6 @@
 //! Creates the single validated local Java execution plan from server-root configuration.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 
@@ -8,10 +8,12 @@ use super::{Event, Stage};
 use crate::{
     download::Downloader,
     local::{
-        java::{command, executable},
-        managed::process::{needs_argument_file, verify_argument_file_support},
-        mc::server::{
+        java::executable,
+        managed::{
             authlib_injector::{self, JarPolicy},
+            process::{needs_argument_file, verify_argument_file_support},
+        },
+        mc::server::{
             config::{self, ArgumentPort, Platform},
             restart::RestartPolicy,
         },
@@ -130,26 +132,14 @@ pub async fn prepare_launch_with_defaults(
     )?;
     let warnings = config::detect_jvm_overrides(&launch, &conf);
     let jvm = super::description::base_jvm(&mut launch, &conf)?;
-    let managed = conf
-        .authlib_injector
-        .as_ref()
-        .is_some_and(|auth| auth.manual_jar().is_none());
-    ensure!(
-        auth_policy.is_none() || managed,
-        "--auth-jar-policy requires an enabled authlib-injector configuration with a managed JAR"
-    );
-    if let Some(auth) = &conf.authlib_injector {
-        let path = match auth.manual_jar() {
-            Some(path) => {
-                progress(Event::Authentication(authlib_injector::Event::Checking))?;
-                let path = authlib_injector::manual(&root, path)?;
-                progress(Event::Authentication(authlib_injector::Event::Ready))?;
-                path
-            }
-            None => authlib_injector::managed_path(&root),
-        };
-        validate_agents(&jvm, &directory, &path)?;
-    }
+    let managed = authlib_injector::preflight(
+        &root,
+        &directory,
+        &jvm,
+        conf.authlib_injector.as_ref(),
+        auth_policy,
+        &|event| progress(Event::Authentication(event)),
+    )?;
     let argument_port = config::argument_port(
         &launch.application.extra_arguments,
         conf.server.port,
@@ -191,46 +181,4 @@ pub async fn prepare_launch_with_defaults(
         argument_port,
         warnings,
     })
-}
-
-fn validate_agents(arguments: &[String], directory: &Path, configured: &Path) -> Result<()> {
-    let configured = agent_location(configured);
-    for (name, _) in command::jvm_options(arguments) {
-        if let Some(path) = name.strip_prefix("-javaagent:") {
-            let path = directory.join(path);
-            let location = agent_location(&path);
-            let same = location == configured;
-            #[cfg(windows)]
-            let same = same
-                || location
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .eq_ignore_ascii_case(configured.as_os_str().as_encoded_bytes());
-            ensure!(
-                !same && !authlib_injector::is_agent(&path),
-                "authlib-injector agent is configured both as a structured table and a raw JVM argument: {path:?}"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Resolves existing prefixes while retaining a missing installation tail for duplicate checks.
-fn agent_location(path: &Path) -> PathBuf {
-    let mut result = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                result.pop();
-            }
-            _ => {
-                result.push(component.as_os_str());
-                if let Ok(resolved) = std::fs::canonicalize(&result) {
-                    result = resolved;
-                }
-            }
-        }
-    }
-    result
 }

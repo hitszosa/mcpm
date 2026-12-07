@@ -1,4 +1,4 @@
-//! Server-owned agent paths, short-lived coordination leases and verified pair publication.
+//! Workspace-owned agent paths, short-lived coordination leases and verified pair publication.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -15,7 +15,7 @@ use super::{
 use crate::{download::ChecksumMismatch, local::codec::Codec};
 
 /// Fixed workspace locations; no global cache or working-directory inference.
-pub(super) struct Storage {
+pub(crate) struct Storage {
     directory: PathBuf,
 }
 

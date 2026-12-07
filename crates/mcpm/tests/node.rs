@@ -269,6 +269,48 @@ try = ["lobby", "survival"]
         "{stderr}"
     );
 
+    // node init -c auth=... writes an active [authlib-injector] table into node.toml.
+    let auth_init_dir = tempfile::tempdir().unwrap();
+    let mut auth_init = mcpm(home.path());
+    auth_init
+        .args([
+            "node",
+            "init",
+            "--no-git",
+            "-v",
+            "4.3.1",
+            "-e",
+            "jar@velocity.jar",
+            "-c",
+            "auth=https://auth.example/api/yggdrasil/",
+            "--raw",
+        ])
+        .arg(auth_init_dir.path());
+    run_ok(auth_init);
+    let auth_node_toml = fs::read_to_string(auth_init_dir.path().join("node.toml")).unwrap();
+    assert!(
+        auth_node_toml.contains("\n[authlib-injector]")
+            && auth_node_toml.contains("apiUrl = \"https://auth.example/api/yggdrasil/\""),
+        "{auth_node_toml}"
+    );
+
+    // Help for both `mcpm launch` and `mcpm node launch` exposes Auth options without Server-only badge.
+    for help_args in [&["launch", "--help"][..], &["node", "launch", "--help"][..]] {
+        let mut cmd = mcpm(home.path());
+        cmd.args(help_args);
+        let out = run_ok(cmd);
+        let help_text = String::from_utf8(out.stdout).unwrap();
+        assert!(help_text.contains("Auth options:"), "{help_text}");
+        assert!(
+            !help_text.contains("Auth options [Minecraft Server Only]"),
+            "{help_text}"
+        );
+        assert!(help_text.contains("-A, --auth"), "{help_text}");
+        assert!(help_text.contains("--auth-jar-policy"), "{help_text}");
+        assert!(help_text.contains("--mirrors"), "{help_text}");
+        assert!(help_text.contains("--mirror-timeout"), "{help_text}");
+    }
+
     // Unrecognized manual init without `-e` skips writing `node.toml`.
     let minimal_node = tempfile::tempdir().unwrap();
     let mut minimal_init = mcpm(home.path());
@@ -333,7 +375,6 @@ exit 0
         vec!["launch", "-D", "-w", "rcon", "--raw"],
         vec!["launch", "-D", "-c", "rcon", "--raw"],
         vec!["launch", "-D", "--world", "world", "--raw"],
-        vec!["launch", "-D", "--auth-jar-policy", "local", "--raw"],
     ] {
         let mut cmd = mcpm(home.path());
         cmd.args(&rejected_args).arg(root.path());
@@ -344,7 +385,23 @@ exit 0
         );
     }
 
-    // Launch via top-level `mcpm launch` (auto-routed to Node!) with -m, -p, -E and -D -w done.
+    // --auth-jar-policy on a Node without authlib-injector enabled fails cleanly before Java starts.
+    let mut bad_policy = mcpm(home.path());
+    bad_policy
+        .args(["node", "launch", "-D", "--auth-jar-policy", "local", "--raw"])
+        .arg(root.path());
+    let policy_err = run_err(bad_policy);
+    assert!(
+        String::from_utf8_lossy(&policy_err.stderr)
+            .contains("--auth-jar-policy requires an enabled authlib-injector configuration"),
+        "{}",
+        String::from_utf8_lossy(&policy_err.stderr)
+    );
+    assert!(!root.path().join("argv.log").exists());
+
+    // Launch via top-level `mcpm launch` (auto-routed to Node!) with -m, -p, -E, -A, manual JAR,
+    // --mirrors, and -D -w done.
+    fs::write(root.path().join("manual-auth.jar"), b"stub-agent").unwrap();
     let mut launch = mcpm(home.path());
     launch
         .args([
@@ -358,6 +415,12 @@ exit 0
             "25577",
             "-E",
             "-Dproxy.test=1",
+            "-A",
+            "https://auth.example/api/yggdrasil/",
+            "-O",
+            "authlib-injector.jar=manual-auth.jar",
+            "--mirrors",
+            "official",
             "--raw",
         ])
         .arg(root.path());
@@ -368,7 +431,14 @@ exit 0
         .to_owned();
     assert!(!run_id.is_empty(), "detached launch must print run_id");
 
-    // Verify translated JVM/proxy arguments arrived at mock Java.
+    // Verify translated JVM/auth/proxy arguments arrived at mock Java.
+    let expected_agent = format!(
+        "-javaagent:{}=https://auth.example/api/yggdrasil/",
+        fs::canonicalize(root.path())
+            .unwrap()
+            .join("manual-auth.jar")
+            .display()
+    );
     let argv = fs::read_to_string(root.path().join("argv.log")).unwrap();
     let argv_lines: Vec<&str> = argv.lines().collect();
     assert_eq!(
@@ -377,6 +447,7 @@ exit 0
             "-Xms256M",
             "-Xmx512M",
             "-Dproxy.test=1",
+            expected_agent.as_str(),
             "-jar",
             "velocity.jar",
             "--port",

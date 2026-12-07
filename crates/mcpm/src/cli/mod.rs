@@ -394,7 +394,7 @@ mod tests {
             assert!(parse(program, &argv(&["init", "./proxy", "-v", "4.3.1", "-e", "jar@velocity.jar", "-c", "port=25577"])).is_ok());
             assert!(parse(program, &argv(&["init", "./proxy", "--unrecognized"])).is_ok());
             assert!(parse(program, &argv(&["info", "./proxy", "--full-command"])).is_ok());
-            assert!(parse(program, &argv(&["launch", "./proxy", "--no-cluster", "-j", "java", "-m", "512M:1G", "-G", "g1", "-p", "25577", "-E", "-Dfoo=1", "-D", "-w", "done", "--wait-timeout", "30s"])).is_ok());
+            assert!(parse(program, &argv(&["launch", "./proxy", "--no-cluster", "-j", "java", "-m", "512M:1G", "-G", "g1", "-p", "25577", "-E", "-Dfoo=1", "-A", "https://auth.example/", "--auth-jar-policy", "local", "--mirrors", "official", "--mirror-timeout", "5", "-D", "-w", "done", "--wait-timeout", "30s"])).is_ok());
             assert!(parse(program, &argv(&["status", "./proxy", "-d", "--interval", "500ms", "--no-graph", "--no-ui", "-H"])).is_ok());
             assert!(parse(program, &argv(&["reload", "./proxy", "--no-start"])).is_ok());
             assert!(parse(program, &argv(&["stop", "./proxy", "-w", "all", "-t", "30s"])).is_ok());
@@ -412,9 +412,6 @@ mod tests {
                 vec!["init", "./proxy", "--rcon"],
                 vec!["info", "./proxy", "-u"],
                 vec!["launch", "./proxy", "-c", "rcon"],
-                vec!["launch", "./proxy", "--auth-jar-policy", "local"],
-                vec!["launch", "./proxy", "--mirrors", "official"],
-                vec!["launch", "./proxy", "--mirror-timeout", "5s"],
                 vec!["launch", "./proxy", "--world", "world"],
                 vec!["launch", "./proxy", "-D", "-w", "rcon"],
                 vec!["launch", "./proxy", "--attach"],

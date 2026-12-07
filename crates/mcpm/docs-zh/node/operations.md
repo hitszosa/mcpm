@@ -5,7 +5,7 @@
 本页所有命令均支持两种等价调用方式：
 
 - **显式节点命令（`mcpm node <命令>`）**：严格要求目标为 Velocity 节点工作区，仅暴露适用于节点的选项。
-- **顶层自动路由（`mcpm <命令>`）**：自动识别目标 Host 目录是 Minecraft 服务端还是 Velocity 节点；若对 Velocity 节点传入 Minecraft 专属选项（如 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout`、`-r`/`--require-rcon` 或 `-u rcon`），会明确报错拒绝；同样，对 Minecraft 服务端使用 Velocity 专属命令/选项（`reload`、`--no-cluster`、`--no-graph`、`status -d`/`--dynamic`、`stop -w all`）也会明确报错拒绝。
+- **顶层自动路由（`mcpm <命令>`）**：自动识别目标 Host 目录是 Minecraft 服务端还是 Velocity 节点；若对 Velocity 节点传入 Minecraft 专属选项（如 `--world`、`-c`/`--communication`、`-w rcon`、`-r`/`--require-rcon` 或 `-u rcon`），会明确报错拒绝；同样，对 Minecraft 服务端使用 Velocity 专属命令/选项（`reload`、`--no-cluster`、`--no-graph`、`status -d`/`--dynamic`、`stop -w all`）也会明确报错拒绝。
 
 运维命令使用位置参数 `[PATH]` 指定目标工作区（仅 `exec` 使用 `-s` / `--server <PATH>`；均默认 `.`），在集群节点目录内支持 `@route[/subroute...]` 静态拓扑子节点选择器（不要求沿途父级 Velocity 节点处于运行态），并继承全局选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs`（见[总览](../README.md#通用选项)）。
 
@@ -34,6 +34,10 @@ mcpm node launch [OPTIONS] [PATH]
 | `-p`, `--port <PORT>` | 临时覆盖 `proxy.port`（`1`–`65535`）；向 Velocity 传入 `--port <PORT>`，不修改 `velocity.toml`。 |
 | `-E`, `--extra <ARGUMENT>` | 在 `-O` 列表操作之后原样追加一个 JVM 参数。 |
 | `-O`, `--override <KEY=VALUE>` | 临时覆盖 `node.toml` 中任意字段（`=` 设置标量或向列表追加；`+=`/`+` 追加；`:=` 替换或清空列表）。 |
+| `-A`, `--auth <API_URL>` | 本次启动临时覆盖 `authlib-injector.apiUrl`。 |
+| `--auth-jar-policy <POLICY>` | 托管认证 JAR 策略（`auto`、`local` 或 `refresh`）；仅在启用 `[authlib-injector]` 且使用托管 JAR 时可用。 |
+| `--mirrors <MIRROR1,MIRROR2,...>` | 下载托管 `authlib-injector` 时按顺序尝试的镜像/下载源（逗号分隔），覆盖本次启动中 Host 的 `backend/download.toml` 顺序。 |
+| `--mirror-timeout <CONNECT[:READ]>` | 托管 `authlib-injector` 下载的连接与读取超时（正整数秒；仅填 `CONNECT` 时 `READ` 为其 3 倍）。 |
 | `--no-cluster` | 跳过 `[cluster]` 子服编排，仅启动当前 Velocity 节点（对 Minecraft 服务端报错拒绝）。 |
 | `-D`, `--detach` | 后台启动，打印运行 ID 后立即返回。 |
 | `-w`, `--wait [done]` | 配合 `-D`，等待 Velocity 输出 `Done (<time>s)!` 后再打印运行 ID 并返回。 |
@@ -52,7 +56,8 @@ mcpm --ssh 'ssh user@host' node launch /srv/velocity -D -w done
 
 ### 行为说明
 
-- **临时覆盖不落盘**：`-j`、`-m`、`-G`、`-p`、`-E` 与 `-O` 仅作用于本次启动，不改写 `node.toml` 或 `velocity.toml`。
+- **临时覆盖不落盘**：`-j`、`-m`、`-G`、`-p`、`-E`、`-A` 与 `-O` 仅作用于本次启动，不改写 `node.toml` 或 `velocity.toml`。
+- **外置认证（`authlib-injector`）**：在 `node.toml` 或通过 `-A` 启用 `[authlib-injector]` 时，mcpm 按配置检查手动 `jar` 或按 `--auth-jar-policy`（`auto` 自动校验修复、`local` 禁止下载、`refresh` 强制更新最新构建）与 `--mirrors`/`--mirror-timeout` 管理 `.mcpm/authlib-injector/authlib-injector.jar`，并在下载与启动前拦截重复的 `-javaagent:` 或 `-Dauthlibinjector.*` 参数。
 - **命令通道**：Velocity 代理始终通过 Java `stdin` 发送命令（不启用 RCON）。
 - **集群递归编排**：当 `node.toml` 配置了 `[cluster]` 且未传入 `--no-cluster` 时，`launch` 先校验本节点状态与端口，再单层递归校验并拉起直接 `[cluster.servers]` 子服（支持多层嵌套 Velocity 与共享 DAG 子服并自动拦截环路），随后同步 `velocity.toml` 与 `.mcpm/run/cluster-state.json` 并启动当前 Velocity。每个被拉起的子服仍作为完全独立的托管进程运行，并在运行状态中记录 `cluster` 来源。单个子服启动失败时不回滚已启动的兄弟子服，而是在 stderr 输出非致命集群告警；修复后执行 `reload` 即可幂等补齐。
 - **按 `@route` 启动子服**：在集群目录内运行 `mcpm launch @<route>`（或针对嵌套 Velocity 子节点运行 `mcpm node launch @<subnode>`）会遵循父节点 `[cluster]` 端口策略并同步父节点 `velocity.toml`（即使父节点当前已停止也可执行，仅在父节点处于 `Stopping`/`Killing`/`Restarting` 瞬态时拦截）；未传 `-D` 时自动进入以集群根节点 `Root` 为锚点的全局 `attach` 会话并聚焦该子服。

@@ -1,6 +1,6 @@
 # `node.toml` configuration reference
 
-`node.toml` is the single mcpm-managed configuration file for a local Velocity node workspace. It defines the Java runtime, launch entry, process working directory and environment, Netty/JVM flags, per-launch Velocity CLI overrides, conditional auto-restart rules, and optional `[cluster]` orchestration.
+`node.toml` is the single mcpm-managed configuration file for a local Velocity node workspace. It defines the Java runtime, launch entry, process working directory and environment, Netty/JVM flags, optional `[authlib-injector]` authentication, per-launch Velocity CLI overrides, conditional auto-restart rules, and optional `[cluster]` orchestration.
 
 [简体中文](../../docs-zh/node/config.md)
 
@@ -37,6 +37,24 @@ extraArguments = [                    # Appended in order after structured JVM f
     # "-XX:+ParallelRefProcEnabled",
     # "-XX:MaxInlineLevel=15",
 ]
+
+# [authlib-injector]                    # Optional table. Enabling it requires apiUrl.
+# apiUrl = "https://example.com/api/yggdrasil/" # Authentication API URL.
+# jar = ""                              # Omit or leave empty for kacco-managed <meta-dir>/authlib-injector/authlib-injector.jar.
+                                      # A nonempty path uses your JAR without hash verification or automatic replacement.
+                                      # Relative JAR paths resolve from the node root, regardless of Java working directory.
+# noLogFile = true                      # Console logging only; false or omission emits no property.
+# mojangNamespace = "default"           # default, enabled, disabled; default delegates to the agent.
+# mojangProxy = "socks://127.0.0.1:1080" # Proxy for the Mojang namespace feature only.
+# legacySkinPolyfill = "default"        # default, enabled, disabled.
+# debug = []                            # Options: verbose, authlib, dumpClass, printUntransformed; joined with commas.
+# ignoredPackages = []                  # Additional Java package prefixes; joined with commas.
+# disableHttpd = true                   # Disables built-in HTTP; affects Mojang namespace and legacy skin API support.
+# httpdPort = 0                         # Integer, 0..65535; 0 selects a random port.
+# noShowServerName = true               # Hides authentication server name on the Minecraft main screen.
+# mojangAntiFeatures = "default"        # default, enabled, disabled.
+# profileKey = "default"                # default, enabled, disabled; requires authentication server support.
+# usernameCheck = "default"             # default, enabled, disabled; enabled can reject non-English usernames.
 
 [proxy]                               # Optional per-launch CLI overrides (never modifies velocity.toml).
 # port = 25577                        # Integer 1..=65535; emits --port <PORT> to override `bind` port for this run.
@@ -115,6 +133,33 @@ Flat JVM table tuned for Netty proxy workloads. Structured flags are emitted in 
 | `jvm.alwaysPreTouch` | boolean | `-XX:+AlwaysPreTouch` / `-XX:-AlwaysPreTouch` | Pre-touches heap pages at startup when `true`. |
 | `jvm.extraArguments` | array of strings | Appended verbatim | Each element is one argv item. |
 
+### `[authlib-injector]`
+
+Optional table for third-party Yggdrasil authentication via `authlib-injector`. Its generated `-javaagent` and `-Dauthlibinjector.*` flags are appended after `jvm.extraArguments`.
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `authlib-injector.apiUrl` | string (required when table is present) | Authentication API URL. |
+| `authlib-injector.jar` | string | Omit or leave empty for a kacco-managed JAR at `.mcpm/authlib-injector/authlib-injector.jar` (verified by SHA-256 and downloaded/repaired on launch). A nonempty path uses your own JAR relative to the node root (regardless of `process.workingDirectory`) without digest verification or replacement. |
+| `authlib-injector.noLogFile` | boolean | `true` emits `-Dauthlibinjector.noLogFile`; `false` or omission emits nothing. |
+| `authlib-injector.mojangNamespace` | string | `default`, `enabled`, or `disabled`. |
+| `authlib-injector.mojangProxy` | string | Proxy URL for the Mojang namespace feature only. |
+| `authlib-injector.legacySkinPolyfill` | string | `default`, `enabled`, or `disabled`. |
+| `authlib-injector.debug` | array of strings | Comma-joined options (for example `["verbose", "authlib"]`). |
+| `authlib-injector.ignoredPackages` | array of strings | Comma-joined Java package prefixes. |
+| `authlib-injector.disableHttpd` | boolean | `true` emits `-Dauthlibinjector.disableHttpd`. |
+| `authlib-injector.httpdPort` | integer (`0`–`65535`) | Built-in HTTP port (`0` selects a random port). |
+| `authlib-injector.noShowServerName` | boolean | `true` emits `-Dauthlibinjector.noShowServerName`. |
+| `authlib-injector.mojangAntiFeatures` | string | `default`, `enabled`, or `disabled`. |
+| `authlib-injector.profileKey` | string | `default`, `enabled`, or `disabled`. |
+| `authlib-injector.usernameCheck` | string | `default`, `enabled`, or `disabled`. |
+
+Validation rules:
+
+- Enabling `[authlib-injector]` requires a non-empty `apiUrl`.
+- Configuring the same `-Dauthlibinjector.<key>` property or a duplicate `authlib-injector` `-javaagent:` in `jvm.extraArguments` is rejected before launching or downloading.
+- mcpm does not check `apiUrl` connectivity and does not modify `velocity.toml` (such as `online-mode`).
+
 ### `[proxy]`
 
 Per-launch Velocity CLI options. Settings here apply to the Java command line only and never edit `velocity.toml`:
@@ -157,7 +202,7 @@ Validation rules:
 
 ## CLI shortcuts & overrides
 
-Every structured field under `[java]`, `[jvm]`, and `[proxy]` can be overridden temporarily on [`launch`](operations.md#mcpm-node-launch) with `-O KEY=VALUE` or written into a template on [`node init`](setup.md#mcpm-node-init) with `-c KEY=VALUE`. Common fields also provide shortcut options:
+Every structured field under `[java]`, `[jvm]`, `[authlib-injector]`, and `[proxy]` can be overridden temporarily on [`launch`](operations.md#mcpm-node-launch) with `-O KEY=VALUE` or written into a template on [`node init`](setup.md#mcpm-node-init) with `-c KEY=VALUE`. Common fields also provide shortcut options:
 
 | CLI option | `node.toml` field(s) | Behavior |
 | --- | --- | --- |
@@ -165,8 +210,9 @@ Every structured field under `[java]`, `[jvm]`, and `[proxy]` can be overridden 
 | `-m`, `--memory <[INITIAL:]MAXIMUM>` | `jvm.initialHeap` / `jvm.maximumHeap` | Sets `jvm.maximumHeap`; with `INITIAL:MAXIMUM`, sets both. |
 | `-G`, `--gc <COLLECTOR>` | `jvm.collector` | Sets the garbage collector (`serial`, `parallel`, `g1`, `zgc`, `shenandoah`, `epsilon`). |
 | `-E`, `--extra <ARGUMENT>` | `jvm.extraArguments` | Appends one literal JVM argument after any `-O` list operations. |
+| `-A`, `--auth <API_URL>` | `authlib-injector.apiUrl` | Sets the `authlib-injector` authentication API URL. |
 | `-p`, `--port <PORT>` | `proxy.port` | Sets the Velocity `--port` override (`1`–`65535`). |
-| `-O`, `--override <KEY=VALUE>` | Any field in `[java]`, `[jvm]`, `[proxy]` | `=` sets a scalar or appends to a list; `+=` / `+` appends to a list; `:=` replaces or clears a list. |
+| `-O`, `--override <KEY=VALUE>` | Any field in `[java]`, `[jvm]`, `[authlib-injector]`, `[proxy]` | `=` sets a scalar or appends to a list; `+=` / `+` appends to a list; `:=` replaces or clears a list. |
 
 A scalar field may be set only once per invocation across shortcuts and `-O`.
 

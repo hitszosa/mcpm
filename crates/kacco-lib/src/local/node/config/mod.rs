@@ -33,13 +33,13 @@ pub use publication::{
 };
 mod launch;
 pub use launch::{
-    CommandDescription, PreparedNodeLaunch, describe, describe_with_java,
+    CommandDescription, PreparedNodeLaunch, describe, describe_with_java, preflight_auth,
     prepare_launch_with_defaults, prepare_launch_with_progress,
 };
 
 pub use crate::local::managed::process::{
-    ArgumentPort, ConfigurationRevision, ConfiguredPort, JavaConfig, LaunchPlan, PortSet, Stage,
-    velocity_argument_port,
+    ArgumentPort, ConfigurationRevision, ConfiguredPort, JavaConfig, LaunchPlan, PortSet,
+    PrepareEvent, Stage, velocity_argument_port,
 };
 
 /// Local Velocity node configuration file presence for informational views.
@@ -216,6 +216,10 @@ impl NodeConfig {
             ensure!(port >= 1, "proxy.port must be between 1 and 65535");
         }
         validate_arguments(&self.proxy.extra_arguments)?;
+        if let Some(auth) = &self.authlib_injector {
+            auth.validate()?;
+            auth.validate_properties(&self.jvm.extra_arguments)?;
+        }
         self.restart_on.validate()?;
         for (index, rule) in self.restart_on.rules.iter().enumerate() {
             let matchers = match &rule.mode {

@@ -39,9 +39,10 @@ use kacco::{
             upgrade::{PrepareUpgrade, PrepareUpgradeInput},
         },
         shim::{
-            Command as ShimCommand, CommandInput, CommandPayload, CommandVisibility,
-            Communication, FullStatus, FullStatusInput, FullStatusOutput, Launch, LaunchInput,
-            LaunchOverrides, LaunchTarget, ServerLaunchOptions, ShimRef, ShortcutOverride,
+            AuthLaunchOptions, Command as ShimCommand, CommandInput, CommandPayload,
+            CommandVisibility, Communication, FullStatus, FullStatusInput, FullStatusOutput,
+            Launch, LaunchInput, LaunchOverrides, LaunchTarget, ServerLaunchOptions, ShimRef,
+            ShortcutOverride,
         },
         workspace::{RegisterRemote, RegisterRemoteInput},
     },
@@ -623,24 +624,12 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             server: node_dir.path().into(),
             target: LaunchTarget::Auto {
                 server_options: ServerLaunchOptions {
-                    auth_jar_policy: Some(JarPolicy::Local),
-                    ..Default::default()
-                },
-            },
-            overrides: LaunchOverrides::default(),
-            launch_request_id: "req-auth".into(),
-            no_cluster: false,
-            cluster_child: None,
-        },
-        LaunchInput {
-            server: node_dir.path().into(),
-            target: LaunchTarget::Auto {
-                server_options: ServerLaunchOptions {
                     communication: Some(Communication::Rcon),
                     ..Default::default()
                 },
             },
             overrides: LaunchOverrides::default(),
+            auth: AuthLaunchOptions::default(),
             launch_request_id: "req-rcon".into(),
             no_cluster: false,
             cluster_child: None,
@@ -654,6 +643,7 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
                 },
             },
             overrides: LaunchOverrides::default(),
+            auth: AuthLaunchOptions::default(),
             launch_request_id: "req-comm-auto".into(),
             no_cluster: false,
             cluster_child: None,
@@ -667,6 +657,7 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
                 },
             },
             overrides: LaunchOverrides::default(),
+            auth: AuthLaunchOptions::default(),
             launch_request_id: "req-comm-stdin".into(),
             no_cluster: false,
             cluster_child: None,
@@ -680,39 +671,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
                 },
             },
             overrides: LaunchOverrides::default(),
+            auth: AuthLaunchOptions::default(),
             launch_request_id: "req-wait-rcon".into(),
-            no_cluster: false,
-            cluster_child: None,
-        },
-        LaunchInput {
-            server: node_dir.path().into(),
-            target: LaunchTarget::Auto {
-                server_options: ServerLaunchOptions {
-                    mirror_overrides: MirrorOverrides {
-                        mirrors: Some(vec!["official".into()]),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            },
-            overrides: LaunchOverrides::default(),
-            launch_request_id: "req-mirrors".into(),
-            no_cluster: false,
-            cluster_child: None,
-        },
-        LaunchInput {
-            server: node_dir.path().into(),
-            target: LaunchTarget::Auto {
-                server_options: ServerLaunchOptions {
-                    mirror_overrides: MirrorOverrides {
-                        connect_timeout_ms: Some(5_000),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            },
-            overrides: LaunchOverrides::default(),
-            launch_request_id: "req-mirror-timeout".into(),
             no_cluster: false,
             cluster_child: None,
         },
@@ -726,6 +686,7 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
                 }],
                 ..LaunchOverrides::default()
             },
+            auth: AuthLaunchOptions::default(),
             launch_request_id: "req-world".into(),
             no_cluster: false,
             cluster_child: None,
@@ -736,6 +697,7 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
                 options: ServerLaunchOptions::default(),
             },
             overrides: LaunchOverrides::default(),
+            auth: AuthLaunchOptions::default(),
             launch_request_id: "req-domain".into(),
             no_cluster: false,
             cluster_child: None,
@@ -746,6 +708,58 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
         let err = stream.next().await.unwrap().err().expect("launch must fail");
         assert!(!format!("{err:#}").is_empty());
     }
+    assert!(!node_dir.path().join(".kacco/run").exists());
+
+    // Auth options (-A/--auth, --auth-jar-policy, --mirrors) are supported on Velocity Nodes and
+    // reach authlib-injector preparation rather than failing as Server-only options.
+    let self_exe = std::env::current_exe().unwrap();
+    let mut auth_stream = operation::call::<Launch>(
+        &session,
+        &LaunchInput {
+            server: node_dir.path().into(),
+            target: LaunchTarget::Auto {
+                server_options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides {
+                shortcuts: vec![
+                    ShortcutOverride {
+                        key: "java".into(),
+                        value: self_exe.to_str().unwrap().into(),
+                    },
+                    ShortcutOverride {
+                        key: "auth".into(),
+                        value: "https://auth.example/api/yggdrasil/".into(),
+                    },
+                ],
+                ..LaunchOverrides::default()
+            },
+            auth: AuthLaunchOptions {
+                auth_jar_policy: Some(JarPolicy::Local),
+                mirror_overrides: MirrorOverrides {
+                    mirrors: Some(vec!["official".into()]),
+                    connect_timeout_ms: Some(5_000),
+                    ..Default::default()
+                },
+            },
+            launch_request_id: "req-node-auth-local".into(),
+            no_cluster: false,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mut auth_err = None;
+    while let Some(event) = auth_stream.next().await {
+        if let Err(err) = event {
+            auth_err = Some(err);
+            break;
+        }
+    }
+    let auth_err = format!("{:#}", auth_err.expect("local policy with missing JAR must fail"));
+    assert!(
+        auth_err.contains("local JAR policy forbids downloading"),
+        "expected authlib-injector local policy error, got: {auth_err}"
+    );
     assert!(!node_dir.path().join(".kacco/run").exists());
 
     // Shim Command rejects require_rcon on Node immediately.

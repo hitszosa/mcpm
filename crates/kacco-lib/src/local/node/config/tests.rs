@@ -21,17 +21,25 @@ fn node_template_self_validates_and_renders_defaults_and_configured_entries() {
     assert_eq!(full.jvm.collector, Some(Collector::G1));
     assert_eq!(full.jvm.always_pre_touch, Some(true));
     assert_eq!(full.proxy.port, Some(25577));
+    assert_eq!(
+        full.authlib_injector
+            .as_ref()
+            .map(|auth| auth.api_url.as_str()),
+        Some("https://example.com/api/yggdrasil/")
+    );
     assert_eq!(full.restart_on.rules.len(), 1);
     assert!(full.cluster.is_none());
 
     // Default rendered template activates only version, [entry], and empty extraArguments arrays,
-    // emitting zero implicit JVM/proxy flags and disabling auto-restart by default.
+    // emitting zero implicit JVM/proxy flags and disabling authlib-injector and auto-restart.
     let rendered_default = default_template(VELOCITY_JAR).unwrap();
     assert!(rendered_default.contains("# PaperMC recommended Velocity G1GC flags"));
+    assert!(rendered_default.contains("# [authlib-injector]"));
     assert!(rendered_default.contains("# [[restart_on]]"));
     assert!(rendered_default.contains("# [cluster]"));
     assert!(!rendered_default.contains("# # "));
     let parsed_default = decode_node(&rendered_default).unwrap();
+    assert!(parsed_default.authlib_injector.is_none());
     assert!(parsed_default.cluster.is_none());
     assert_eq!(
         parsed_default.entry,
@@ -126,6 +134,7 @@ fn node_overrides_shortcuts_wire_codec_and_port_evidence() {
     assert!(names.contains(&("jvm.collector", Some("gc"), Some('G'))));
     assert!(names.contains(&("jvm.extraArguments", Some("extra"), Some('E'))));
     assert!(names.contains(&("proxy.port", Some("port"), Some('p'))));
+    assert!(names.contains(&("authlib-injector.apiUrl", Some("auth"), Some('A'))));
 
     let mut overrides = NodeOverrides::default();
     overrides.set_shortcut("java.executable", "java21").unwrap();
@@ -327,7 +336,9 @@ fn two_file_publication_recovery_revision_describe_and_prepare_launch() {
         .block_on(prepare_launch_with_defaults(
             root.path(),
             &launch_overrides,
+            None,
             &JavaConfig::default(),
+            || panic!("launch without authlib-injector must not download"),
             &|_| Ok(()),
         ))
         .unwrap();
@@ -607,4 +618,219 @@ fn node_read_configured_port_resolves_cli_and_velocity_toml_deterministically() 
         read_configured_port(root.path()).unwrap(),
         ConfiguredPort::Unknown
     );
+}
+
+#[test]
+fn node_authlib_injector_template_validation_describe_and_prepare() {
+    use crate::local::managed::authlib_injector::tests as auth_tests;
+
+    // Template rendering activates [authlib-injector] header and round-trips cleanly.
+    let mut auth_overrides = NodeOverrides::default();
+    auth_overrides
+        .parse_with_aliases("auth=https://auth.example/api/yggdrasil/")
+        .unwrap();
+    auth_overrides
+        .parse("authlib-injector.jar=custom-agent.jar")
+        .unwrap();
+    auth_overrides
+        .parse("authlib-injector.noLogFile=true")
+        .unwrap();
+    auth_overrides
+        .parse("authlib-injector.mojangNamespace=enabled")
+        .unwrap();
+    auth_overrides
+        .parse("authlib-injector.httpdPort=8080")
+        .unwrap();
+    auth_overrides
+        .parse("authlib-injector.debug+=['verbose', 'authlib']")
+        .unwrap();
+    let (rendered, cfg) = render_template(&NodeTemplateInput {
+        entry: &JavaEntry::Jar {
+            path: VELOCITY_JAR.into(),
+        },
+        process: &Process::default(),
+        overrides: &auth_overrides,
+        initial_jvm_args: &[],
+        initial_proxy_args: &[],
+    })
+    .unwrap();
+    assert!(rendered.contains("\n[authlib-injector]"));
+    assert!(!rendered.contains("# [authlib-injector]"));
+    let auth = cfg.authlib_injector.as_ref().unwrap();
+    assert_eq!(auth.api_url, "https://auth.example/api/yggdrasil/");
+    assert_eq!(auth.jar.as_deref(), Some("custom-agent.jar"));
+    assert_eq!(auth.no_log_file, Some(true));
+    assert_eq!(auth.mojang_namespace, Some(FeatureOption::Enabled));
+    assert_eq!(auth.httpd_port, Some(8080));
+    assert_eq!(auth.debug, vec!["verbose", "authlib"]);
+
+    // Validation rejects empty apiUrl and duplicate -Dauthlibinjector.* properties.
+    assert!(
+        decode_node(
+            "[entry]\ntype = 'jar'\npath = 'velocity.jar'\n[authlib-injector]\n"
+        )
+        .is_err()
+    );
+    assert!(
+        decode_node(
+            "[entry]\ntype = 'jar'\npath = 'velocity.jar'\n[jvm]\nextraArguments = ['-Dauthlibinjector.noLogFile']\n[authlib-injector]\napiUrl = 'https://auth.example/'\nnoLogFile = true\n"
+        )
+        .is_err()
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let identity = NodeMetadata::new(NodeIdentity::Velocity {
+        version: "4.3.1".into(),
+        build: Some("45".into()),
+    });
+    fs::create_dir(root.path().join("work")).unwrap();
+    fs::write(root.path().join("custom-agent.jar"), b"manual-agent").unwrap();
+    let self_exe = std::env::current_exe().unwrap();
+    let self_exe_str = self_exe.to_str().unwrap();
+
+    // Publish node with manual JAR and verify describe + prepare_launch order & policy check.
+    let manual_toml = format!(
+        "version = 1\n[java]\nexecutable = {self_exe_str:?}\n[entry]\ntype = 'jar'\npath = 'velocity.jar'\n[process]\nworkingDirectory = 'work'\n[jvm]\nextraArguments = ['-DFOO=1']\n[authlib-injector]\napiUrl = 'https://auth.example/'\njar = 'custom-agent.jar'\nnoLogFile = true\n[proxy]\nport = 25577\n"
+    );
+    {
+        let lock = WorkspaceLock::acquire_write(root.path()).unwrap();
+        commit(
+            root.path(),
+            &lock,
+            NodePublication {
+                identity: &identity,
+                config: NodeConfigAction::Write(&manual_toml),
+                replace_existing: false,
+                recover_pending: false,
+            },
+        )
+        .unwrap();
+    }
+    let canonical_root = fs::canonicalize(root.path()).unwrap();
+    let manual_jar_path = canonical_root.join("custom-agent.jar");
+    let described = describe(root.path()).unwrap().unwrap();
+    let expected_argv = vec![
+        "-DFOO=1".to_owned(),
+        format!("-javaagent:{}=https://auth.example/", manual_jar_path.display()),
+        "-Dauthlibinjector.noLogFile".to_owned(),
+        "-jar".to_owned(),
+        "velocity.jar".to_owned(),
+        "--port".to_owned(),
+        "25577".to_owned(),
+    ];
+    assert_eq!(described.arguments, expected_argv);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        // --auth-jar-policy fails on manual JAR.
+        assert!(
+            prepare_launch_with_defaults(
+                root.path(),
+                &NodeOverrides::default(),
+                Some(JarPolicy::Local),
+                &JavaConfig::default(),
+                || panic!("manual JAR must not download"),
+                &|_| Ok(()),
+            )
+            .await
+            .is_err()
+        );
+
+        // Manual JAR prepares without downloader and matches describe argv exactly.
+        let prepared = prepare_launch_with_defaults(
+            root.path(),
+            &NodeOverrides::default(),
+            None,
+            &JavaConfig::default(),
+            || panic!("manual JAR must not download"),
+            &|_| Ok(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.plan.arguments(), expected_argv);
+
+        // Managed JAR mode: test --auth-jar-policy when auth disabled, duplicate -javaagent
+        // conflict before download, managed download, and JarPolicy::Local reuse.
+        let base_toml = format!(
+            "version = 1\n[java]\nexecutable = {self_exe_str:?}\n[entry]\ntype = 'jar'\npath = 'velocity.jar'\n[process]\nworkingDirectory = 'work'\n"
+        );
+        fs::write(root.path().join("node.toml"), &base_toml).unwrap();
+
+        // --auth-jar-policy fails when authlib-injector is disabled.
+        assert!(
+            prepare_launch_with_defaults(
+                root.path(),
+                &NodeOverrides::default(),
+                Some(JarPolicy::Auto),
+                &JavaConfig::default(),
+                || panic!("disabled auth must not download"),
+                &|_| Ok(()),
+            )
+            .await
+            .is_err()
+        );
+
+        // Duplicate -javaagent pointing to managed path fails before download.
+        let mut duplicate = NodeOverrides::default();
+        duplicate
+            .set("authlib-injector.apiUrl", "https://auth.example/")
+            .unwrap();
+        duplicate
+            .set(
+                "jvm.extraArguments",
+                vec!["-javaagent:../.kacco/./authlib-injector/authlib-injector.jar=https://other.example/"],
+            )
+            .unwrap();
+        assert!(
+            prepare_launch_with_defaults(
+                root.path(),
+                &duplicate,
+                None,
+                &JavaConfig::default(),
+                || panic!("duplicate agent must fail before download"),
+                &|_| Ok(()),
+            )
+            .await
+            .is_err()
+        );
+        assert!(!root.path().join(".kacco/authlib-injector").exists());
+
+        // Managed download via FixtureServer succeeds, then JarPolicy::Local reuses it offline.
+        let fixture = auth_tests::FixtureServer::new();
+        let mut managed_overrides = NodeOverrides::default();
+        managed_overrides
+            .set("authlib-injector.apiUrl", "https://auth.example/")
+            .unwrap();
+        let prepared = prepare_launch_with_defaults(
+            root.path(),
+            &managed_overrides,
+            Some(JarPolicy::Auto),
+            &JavaConfig::default(),
+            || fixture.downloader(),
+            &|_| Ok(()),
+        )
+        .await
+        .unwrap();
+        let managed_jar = canonical_root.join(".kacco/authlib-injector/authlib-injector.jar");
+        assert!(managed_jar.is_file());
+        assert!(prepared.plan.arguments().contains(&format!(
+            "-javaagent:{}=https://auth.example/",
+            managed_jar.display()
+        )));
+
+        let local_prepared = prepare_launch_with_defaults(
+            root.path(),
+            &managed_overrides,
+            Some(JarPolicy::Local),
+            &JavaConfig::default(),
+            || panic!("verified local managed JAR must not download"),
+            &|_| Ok(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(local_prepared.plan.arguments(), prepared.plan.arguments());
+    });
 }

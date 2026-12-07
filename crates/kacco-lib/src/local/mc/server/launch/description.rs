@@ -76,10 +76,7 @@ pub(super) fn finish_command(
     mut jvm: Vec<String>,
 ) -> Result<JavaCommand> {
     if let Some(auth) = &conf.authlib_injector {
-        let path = auth
-            .manual_jar()
-            .map(|path| root.join(path))
-            .unwrap_or_else(|| authlib_injector::managed_path(root));
+        let path = authlib_injector::resolve_jar_path(root, auth);
         jvm.extend(auth.arguments(&path)?);
     }
     let mut application = launch.application.extra_arguments;

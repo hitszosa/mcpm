@@ -1,6 +1,6 @@
 # `node.toml` 配置参考
 
-`node.toml` 是本机 Velocity 节点工作区唯一的 mcpm 托管配置文件，统一声明 Java 运行时、启动入口、进程工作目录与环境变量、Netty/JVM 参数、单次启动代理命令行覆盖、条件自动重启规则以及可选的 `[cluster]` 集群编排。
+`node.toml` 是本机 Velocity 节点工作区唯一的 mcpm 托管配置文件，统一声明 Java 运行时、启动入口、进程工作目录与环境变量、Netty/JVM 参数、可选 `[authlib-injector]` 外置认证、单次启动代理命令行覆盖、条件自动重启规则以及可选的 `[cluster]` 集群编排。
 
 [English](../../docs/node/config.md)
 
@@ -37,6 +37,24 @@ extraArguments = [                    # Appended in order after structured JVM f
     # "-XX:+ParallelRefProcEnabled",
     # "-XX:MaxInlineLevel=15",
 ]
+
+# [authlib-injector]                    # Optional table. Enabling it requires apiUrl.
+# apiUrl = "https://example.com/api/yggdrasil/" # Authentication API URL.
+# jar = ""                              # Omit or leave empty for kacco-managed <meta-dir>/authlib-injector/authlib-injector.jar.
+                                      # A nonempty path uses your JAR without hash verification or automatic replacement.
+                                      # Relative JAR paths resolve from the node root, regardless of Java working directory.
+# noLogFile = true                      # Console logging only; false or omission emits no property.
+# mojangNamespace = "default"           # default, enabled, disabled; default delegates to the agent.
+# mojangProxy = "socks://127.0.0.1:1080" # Proxy for the Mojang namespace feature only.
+# legacySkinPolyfill = "default"        # default, enabled, disabled.
+# debug = []                            # Options: verbose, authlib, dumpClass, printUntransformed; joined with commas.
+# ignoredPackages = []                  # Additional Java package prefixes; joined with commas.
+# disableHttpd = true                   # Disables built-in HTTP; affects Mojang namespace and legacy skin API support.
+# httpdPort = 0                         # Integer, 0..65535; 0 selects a random port.
+# noShowServerName = true               # Hides authentication server name on the Minecraft main screen.
+# mojangAntiFeatures = "default"        # default, enabled, disabled.
+# profileKey = "default"                # default, enabled, disabled; requires authentication server support.
+# usernameCheck = "default"             # default, enabled, disabled; enabled can reject non-English usernames.
 
 [proxy]                               # Optional per-launch CLI overrides (never modifies velocity.toml).
 # port = 25577                        # Integer 1..=65535; emits --port <PORT> to override `bind` port for this run.
@@ -115,6 +133,33 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 | `jvm.alwaysPreTouch` | 布尔值 | `-XX:+AlwaysPreTouch` / `-XX:-AlwaysPreTouch` | 为 `true` 时在启动阶段预触碰堆内存页。 |
 | `jvm.extraArguments` | 字符串数组 | 原样追加 | 数组中的每个元素对应一个独立 argv 参数。 |
 
+### `[authlib-injector]`
+
+可选的第三方 Yggdrasil 外置认证表。生成的 `-javaagent` 与 `-Dauthlibinjector.*` 参数追加在 `jvm.extraArguments` 之后。
+
+| 键 | 类型 | 说明 |
+| --- | --- | --- |
+| `authlib-injector.apiUrl` | 字符串（启用该表时必填） | 认证服务器 API 地址。 |
+| `authlib-injector.jar` | 字符串 | 省略或留空时由 mcpm 托管至 `.mcpm/authlib-injector/authlib-injector.jar`（启动时执行 SHA-256 校验与按需下载/修复）；非空路径使用自定义 JAR，相对路径固定以节点根目录解析（不受 `process.workingDirectory` 影响），不做摘要校验或自动替换。 |
+| `authlib-injector.noLogFile` | 布尔值 | 为 `true` 时输出 `-Dauthlibinjector.noLogFile`；为 `false` 或省略时不输出。 |
+| `authlib-injector.mojangNamespace` | 字符串 | `default`、`enabled` 或 `disabled`。 |
+| `authlib-injector.mojangProxy` | 字符串 | 仅用于 Mojang 命名空间特性的代理地址。 |
+| `authlib-injector.legacySkinPolyfill` | 字符串 | `default`、`enabled` 或 `disabled`。 |
+| `authlib-injector.debug` | 字符串数组 | 逗号拼接选项（如 `["verbose", "authlib"]`）。 |
+| `authlib-injector.ignoredPackages` | 字符串数组 | 逗号拼接额外忽略的 Java 包前缀。 |
+| `authlib-injector.disableHttpd` | 布尔值 | 为 `true` 时输出 `-Dauthlibinjector.disableHttpd`。 |
+| `authlib-injector.httpdPort` | 整数（`0`–`65535`） | 内置 HTTP 端口（`0` 表示随机端口）。 |
+| `authlib-injector.noShowServerName` | 布尔值 | 为 `true` 时输出 `-Dauthlibinjector.noShowServerName`。 |
+| `authlib-injector.mojangAntiFeatures` | 字符串 | `default`、`enabled` 或 `disabled`。 |
+| `authlib-injector.profileKey` | 字符串 | `default`、`enabled` 或 `disabled`。 |
+| `authlib-injector.usernameCheck` | 字符串 | `default`、`enabled` 或 `disabled`。 |
+
+校验与行为规则：
+
+- 启用 `[authlib-injector]` 时必须提供非空 `apiUrl`。
+- 若 `jvm.extraArguments` 中重复配置同一 `-Dauthlibinjector.<key>` 属性或重复指向 `authlib-injector` 的 `-javaagent:`，会在启动与下载前直接报错拒绝。
+- mcpm 不检查 `apiUrl` 网络连通性，也不会修改 `velocity.toml`（如 `online-mode`）。
+
 ### `[proxy]`
 
 单次启动生效的 Velocity 命令行选项，仅作用于 Java 启动命令行，不会修改 `velocity.toml`：
@@ -157,7 +202,7 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 
 ## CLI 快捷参数与覆盖
 
-`[java]`、`[jvm]`、`[proxy]` 下的所有结构化字段均可在 [`launch`](operations.md#mcpm-node-launch) 时通过 `-O KEY=VALUE` 临时覆盖，或在 [`node init`](setup.md#mcpm-node-init) 时通过 `-c KEY=VALUE` 写入初始模板。常用项提供快捷选项：
+`[java]`、`[jvm]`、`[authlib-injector]`、`[proxy]` 下的所有结构化字段均可在 [`launch`](operations.md#mcpm-node-launch) 时通过 `-O KEY=VALUE` 临时覆盖，或在 [`node init`](setup.md#mcpm-node-init) 时通过 `-c KEY=VALUE` 写入初始模板。常用项提供快捷选项：
 
 | CLI 选项 | 对应 `node.toml` 字段 | 行为 |
 | --- | --- | --- |
@@ -165,8 +210,9 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 | `-m`, `--memory <[INITIAL:]MAXIMUM>` | `jvm.initialHeap` / `jvm.maximumHeap` | 设置 `jvm.maximumHeap`；使用 `INITIAL:MAXIMUM` 时同时设置初始堆与最大堆。 |
 | `-G`, `--gc <COLLECTOR>` | `jvm.collector` | 指定垃圾回收器（`serial`、`parallel`、`g1`、`zgc`、`shenandoah`、`epsilon`）。 |
 | `-E`, `--extra <ARGUMENT>` | `jvm.extraArguments` | 在 `-O` 列表操作之后原样追加一个 JVM 参数。 |
+| `-A`, `--auth <API_URL>` | `authlib-injector.apiUrl` | 指定 `authlib-injector` 认证 API 地址。 |
 | `-p`, `--port <PORT>` | `proxy.port` | 指定 Velocity `--port` 端口覆盖（`1`–`65535`）。 |
-| `-O`, `--override <KEY=VALUE>` | `[java]`、`[jvm]`、`[proxy]` 下任意字段 | `=` 设置标量或向列表追加；`+=` / `+` 追加列表项；`:=` 替换或清空列表。 |
+| `-O`, `--override <KEY=VALUE>` | `[java]`、`[jvm]`、`[authlib-injector]`、`[proxy]` 下任意字段 | `=` 设置标量或向列表追加；`+=` / `+` 追加列表项；`:=` 替换或清空列表。 |
 
 同一标量字段在单次调用中（含快捷选项与 `-O`）只能设置一次。
 

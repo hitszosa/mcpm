@@ -11,12 +11,12 @@ use kacco_exec::{
 use kacco_lib::{
     download,
     local::{
-        managed::process::{ArgumentPort, JavaExecutableNotFound, Stage},
-        mc::server::{
+        managed::{
             authlib_injector,
-            config::ConfigurationOverrides as ServerOverrides,
-            launch as server_launch,
-            properties,
+            process::{ArgumentPort, JavaExecutableNotFound, PrepareEvent, Stage},
+        },
+        mc::server::{
+            config::ConfigurationOverrides as ServerOverrides, launch as server_launch, properties,
         },
         node::config::ClusterPortPolicy,
     },
@@ -59,6 +59,7 @@ impl Operation for Launch {
                     domain,
                     input.target,
                     input.overrides,
+                    input.auth,
                     input.launch_request_id,
                     input.no_cluster,
                     &backend_config,
@@ -81,6 +82,7 @@ impl Operation for Launch {
                         ServerWorkspaceLaunch {
                             server,
                             options,
+                            auth: input.auth,
                             overrides,
                             launch_request_id: input.launch_request_id,
                             no_cluster: input.no_cluster,
@@ -98,6 +100,7 @@ impl Operation for Launch {
                     cluster::launch::launch_top_level_node(
                         server,
                         input.overrides,
+                        input.auth,
                         input.launch_request_id,
                         input.no_cluster,
                         &backend_config,
@@ -109,6 +112,7 @@ impl Operation for Launch {
                     cluster::launch::launch_top_level_node(
                         server,
                         input.overrides,
+                        input.auth,
                         input.launch_request_id,
                         input.no_cluster,
                         &backend_config,
@@ -130,6 +134,7 @@ impl Operation for Launch {
 pub(crate) struct ServerWorkspaceLaunch {
     pub server: PathBuf,
     pub options: ServerLaunchOptions,
+    pub auth: AuthLaunchOptions,
     pub overrides: ServerOverrides,
     pub launch_request_id: String,
     pub no_cluster: bool,
@@ -156,58 +161,13 @@ pub(crate) async fn launch_server_workspace(
         .communication
         .unwrap_or(backend_config.server.defaults.communication);
     let prepared = {
-        let (updates, mut progress) =
-            tokio::sync::watch::channel::<Option<(String, Option<(u64, Option<u64>)>)>>(None);
-        let observe = |event: server_launch::Event<'_>| {
-            sender.checkpoint()?;
-            let (message, bytes) = match event {
-                server_launch::Event::Stage(stage) => (stage_message(stage), None),
-                server_launch::Event::Authentication(event) => match event {
-                    authlib_injector::Event::Checking => ("Checking authlib-injector".into(), None),
-                    authlib_injector::Event::Resolving => {
-                        ("Resolving authlib-injector release".into(), None)
-                    }
-                    authlib_injector::Event::Installing => {
-                        ("Installing authlib-injector".into(), None)
-                    }
-                    authlib_injector::Event::Ready => ("authlib-injector ready".into(), None),
-                    authlib_injector::Event::Download(event) => match event {
-                        download::Event::AttemptStarted { kind, source } => match kind {
-                            download::RequestKind::Metadata => (
-                                format!("Resolving authlib-injector release · {source}"),
-                                None,
-                            ),
-                            download::RequestKind::File => (
-                                format!("Downloading authlib-injector · {source}"),
-                                Some((0, None)),
-                            ),
-                        },
-                        download::Event::Bytes { received, total } => (
-                            updates
-                                .borrow()
-                                .as_ref()
-                                .map(|(message, _)| message.clone())
-                                .unwrap_or_else(|| "Downloading authlib-injector".into()),
-                            Some((received, total)),
-                        ),
-                        download::Event::Verifying => {
-                            ("Verifying authlib-injector download".into(), None)
-                        }
-                        download::Event::AttemptFailed { source, .. } => {
-                            (format!("Download attempt failed · {source}"), None)
-                        }
-                        download::Event::Completed { .. } => ("Download complete".into(), None),
-                    },
-                },
-            };
-            updates.send_replace(Some((message, bytes)));
-            Ok(())
-        };
-        let download_config = backend_config.download_config(&req.options.mirror_overrides)?;
+        let (updates, mut progress) = tokio::sync::watch::channel::<Option<ProgressUpdate>>(None);
+        let observe = |event: PrepareEvent<'_>| publish_prepare_event(event, &updates, sender);
+        let download_config = backend_config.download_config(&req.auth.mirror_overrides)?;
         let prepare = server_launch::prepare_launch_with_defaults(
             &req.server,
             &req.overrides,
-            req.options.auth_jar_policy,
+            req.auth.auth_jar_policy,
             &backend_config.server.java,
             || crate::config::BackendConfig::build_downloader_from_config(&download_config),
             &observe,
@@ -380,11 +340,6 @@ impl Operation for SubscribeCommands {
 forwarding_operation!(Kill, "shim.kill", ControlInput, KillResult, Kill);
 
 pub(crate) fn reject_server_only_options_on_node(options: &ServerLaunchOptions) -> Result<()> {
-    if options.auth_jar_policy.is_some() {
-        bail!(
-            "--auth-jar-policy is only supported for Minecraft Server workspaces, not Velocity Node workspaces"
-        );
-    }
     if options.communication.is_some() {
         bail!(
             "-c/--communication is only supported for Minecraft Server workspaces, not Velocity Node workspaces; Velocity always uses stdin"
@@ -395,11 +350,65 @@ pub(crate) fn reject_server_only_options_on_node(options: &ServerLaunchOptions) 
             "--wait rcon is not supported for Velocity Node workspaces; Velocity does not support RCON"
         );
     }
-    if !options.mirror_overrides.is_empty() {
-        bail!(
-            "--mirrors and --mirror-timeout are only supported for Minecraft Server launch, not Velocity Node workspaces"
-        );
+    Ok(())
+}
+
+/// Formatted launch preparation progress update carrying a display message and optional byte counts.
+pub(crate) type ProgressUpdate = (String, Option<(u64, Option<u64>)>);
+
+/// Formats a domain-neutral launch [`PrepareEvent`] into a progress message and optional byte count.
+pub(crate) fn format_prepare_event(
+    event: PrepareEvent<'_>,
+    previous_message: Option<&str>,
+) -> ProgressUpdate {
+    match event {
+        PrepareEvent::Stage(stage) => (stage_message(stage), None),
+        PrepareEvent::Authentication(event) => match event {
+            authlib_injector::Event::Checking => ("Checking authlib-injector".into(), None),
+            authlib_injector::Event::Resolving => {
+                ("Resolving authlib-injector release".into(), None)
+            }
+            authlib_injector::Event::Installing => ("Installing authlib-injector".into(), None),
+            authlib_injector::Event::Ready => ("authlib-injector ready".into(), None),
+            authlib_injector::Event::Download(event) => match event {
+                download::Event::AttemptStarted { kind, source } => match kind {
+                    download::RequestKind::Metadata => (
+                        format!("Resolving authlib-injector release · {source}"),
+                        None,
+                    ),
+                    download::RequestKind::File => (
+                        format!("Downloading authlib-injector · {source}"),
+                        Some((0, None)),
+                    ),
+                },
+                download::Event::Bytes { received, total } => (
+                    previous_message
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "Downloading authlib-injector".into()),
+                    Some((received, total)),
+                ),
+                download::Event::Verifying => ("Verifying authlib-injector download".into(), None),
+                download::Event::AttemptFailed { source, .. } => {
+                    (format!("Download attempt failed · {source}"), None)
+                }
+                download::Event::Completed { .. } => ("Download complete".into(), None),
+            },
+        },
     }
+}
+
+/// Checks stream cancellation and publishes a formatted [`PrepareEvent`] onto a progress watch channel.
+pub(crate) fn publish_prepare_event(
+    event: PrepareEvent<'_>,
+    updates: &tokio::sync::watch::Sender<Option<ProgressUpdate>>,
+    sender: &StreamSender<LaunchEvent>,
+) -> Result<()> {
+    sender.checkpoint()?;
+    let previous = updates
+        .borrow()
+        .as_ref()
+        .map(|(message, _)| message.clone());
+    updates.send_replace(Some(format_prepare_event(event, previous.as_deref())));
     Ok(())
 }
 

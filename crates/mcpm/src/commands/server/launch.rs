@@ -6,7 +6,7 @@ use anyhow::Result;
 use clap::{Arg, ArgMatches, Args, FromArgMatches, ValueEnum};
 use kacco::operations::shim::{self, ShortcutOverride};
 use kacco_lib::local::{
-    mc::server::{authlib_injector::JarPolicy, config::ConfigurationOverrides},
+    mc::server::config::ConfigurationOverrides,
     node::config::NodeOverrides,
 };
 use kacco_rich::rich;
@@ -17,7 +17,7 @@ use crate::{
         CommandOutcome,
         supports::managed::{
             self, AttachmentArgs, OverrideArgs, TargetArgs,
-            launch::{self as managed_launch, AUTH_OPTIONS_HEADING, LaunchRequest},
+            launch::{self as managed_launch, AuthArgs, LaunchRequest},
             shim_support::{self, WaitTarget},
         },
     },
@@ -35,7 +35,7 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - Automatically launches either a [Minecraft Server](primary) or a [Velocity Node](primary) according to the target host's workspace manifest.
-            - Options and groups marked [{SERVER_ONLY_TAG}](warning) are rejected on Velocity Node workspaces; options marked [{NODE_ONLY_TAG}](warning) are rejected on Minecraft Server workspaces.
+            - Options marked [{SERVER_ONLY_TAG}](warning) are rejected on Velocity Node workspaces; options marked [{NODE_ONLY_TAG}](warning) are rejected on Minecraft Server workspaces.
             - Use `{node} launch --help` to see only Velocity-compatible launch options.
             "
         ),
@@ -136,13 +136,7 @@ impl FromArgMatches for LaunchArgs {
 }
 
 pub(super) fn configure_shortcuts(command: clap::Command, inherited: &[Arg]) -> clap::Command {
-    let command = command
-        .mut_arg("mirrors", |arg| {
-            arg.help_heading(AUTH_OPTIONS_HEADING).help(
-                "Ordered mirrors/sources for authlib-injector downloads, comma-separated; replaces Host backend/download.toml when set",
-            )
-        })
-        .mut_arg("timeout", |arg| arg.help_heading(AUTH_OPTIONS_HEADING));
+    let command = managed_launch::configure_mirror_args(command);
     managed::launch::register_routed_shortcuts(
         command,
         inherited,
@@ -156,17 +150,20 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     let overrides = options.overrides.into_launch_overrides(shortcuts)?;
     let mirror_overrides = options.mirror.mirror_overrides()?;
     let wait = options.execution.wait.map(Into::into);
-    let server_options = shim::ServerLaunchOptions {
+    let auth = shim::AuthLaunchOptions {
         auth_jar_policy: options.auth.auth_jar_policy.map(Into::into),
+        mirror_overrides,
+    };
+    let server_options = shim::ServerLaunchOptions {
         communication: options.execution.communication.map(Into::into),
         require_rcon_support: options.execution.detach && wait == Some(WaitTarget::Rcon),
-        mirror_overrides,
     };
     managed_launch::run(
         LaunchRequest {
             server: options.target.server,
             target: shim::LaunchTarget::Auto { server_options },
             overrides,
+            auth,
             no_cluster: options.execution.no_cluster,
             detach: options.execution.detach,
             wait,
@@ -193,21 +190,6 @@ struct LaunchOptions {
     mirror: MirrorArgs,
     #[command(flatten)]
     attachment: AttachmentArgs,
-}
-
-/// Managed authentication JAR lifecycle options (Minecraft Server only).
-#[derive(Debug, Args)]
-#[command(next_help_heading = AUTH_OPTIONS_HEADING)]
-struct AuthArgs {
-    #[arg(
-        long,
-        value_enum,
-        value_name = "POLICY",
-        help = help::inline(&rich!(
-            "Managed authentication JAR policy: `auto` repairs if needed, `local` forbids downloads, `refresh` reinstalls latest"
-        ))
-    )]
-    auth_jar_policy: Option<AuthJarPolicy>,
 }
 
 /// Launch transport, detach, and wait controls.
@@ -269,24 +251,6 @@ impl From<LaunchWaitTarget> for WaitTarget {
         match value {
             LaunchWaitTarget::Done => Self::Done,
             LaunchWaitTarget::Rcon => Self::Rcon,
-        }
-    }
-}
-
-/// CLI spellings adapt to the backend policy; parsing never implements file lifecycle rules.
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum AuthJarPolicy {
-    Auto,
-    Local,
-    Refresh,
-}
-
-impl From<AuthJarPolicy> for JarPolicy {
-    fn from(value: AuthJarPolicy) -> Self {
-        match value {
-            AuthJarPolicy::Auto => Self::Auto,
-            AuthJarPolicy::Local => Self::Local,
-            AuthJarPolicy::Refresh => Self::Refresh,
         }
     }
 }

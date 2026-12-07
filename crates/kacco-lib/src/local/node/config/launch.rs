@@ -4,15 +4,22 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{NodeOverrides, Platform, WorkspaceLock, configuration_files, decode_node, read_snapshot_locked};
-use crate::local::{
-    java::{command::JavaCommand, executable},
-    managed::{
-        process::{
-            ArgumentPort, JavaConfig, LaunchPlan, Stage, needs_argument_file,
-            velocity_argument_port, verify_argument_file_support,
+use super::{
+    NodeConfig, NodeOverrides, Platform, WorkspaceLock, configuration_files, decode_node,
+    read_snapshot_locked,
+};
+use crate::{
+    download::Downloader,
+    local::{
+        java::{command::JavaCommand, executable},
+        managed::{
+            authlib_injector::{self, JarPolicy},
+            process::{
+                ArgumentPort, JavaConfig, LaunchPlan, PrepareEvent, Stage, needs_argument_file,
+                velocity_argument_port, verify_argument_file_support,
+            },
+            restart::RestartPolicy,
         },
-        restart::RestartPolicy,
     },
 };
 
@@ -24,7 +31,7 @@ pub struct PreparedNodeLaunch {
     pub argument_port: ArgumentPort,
 }
 
-/// Configured Velocity argv, without resolving Java or probing runtime capabilities.
+/// Configured Velocity argv, without resolving Java, probing capabilities, or preparing downloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandDescription {
     pub executable: String,
@@ -37,9 +44,19 @@ pub struct CommandDescription {
 pub async fn prepare_launch_with_progress(
     root: &Path,
     overrides: &NodeOverrides,
-    progress: &(impl Fn(Stage) -> Result<()> + ?Sized),
+    auth_policy: Option<JarPolicy>,
+    downloader: impl FnOnce() -> Result<Downloader>,
+    progress: &(impl Fn(PrepareEvent<'_>) -> Result<()> + ?Sized),
 ) -> Result<PreparedNodeLaunch> {
-    prepare_launch_with_defaults(root, overrides, &JavaConfig::default(), progress).await
+    prepare_launch_with_defaults(
+        root,
+        overrides,
+        auth_policy,
+        &JavaConfig::default(),
+        downloader,
+        progress,
+    )
+    .await
 }
 
 /// Prepares a single-run [`PreparedNodeLaunch`] (`LaunchPlan`, validated `RestartPolicy`, and
@@ -47,11 +64,13 @@ pub async fn prepare_launch_with_progress(
 pub async fn prepare_launch_with_defaults(
     root: &Path,
     overrides: &NodeOverrides,
+    auth_policy: Option<JarPolicy>,
     java_defaults: &JavaConfig,
-    progress: &(impl Fn(Stage) -> Result<()> + ?Sized),
+    downloader: impl FnOnce() -> Result<Downloader>,
+    progress: &(impl Fn(PrepareEvent<'_>) -> Result<()> + ?Sized),
 ) -> Result<PreparedNodeLaunch> {
     java_defaults.validate()?;
-    progress(Stage::Configuration)?;
+    progress(PrepareEvent::Stage(Stage::Configuration))?;
     let root = std::fs::canonicalize(root).context("failed to resolve local node root")?;
     let snapshot = {
         let lock = WorkspaceLock::acquire_read(&root)?;
@@ -60,7 +79,7 @@ pub async fn prepare_launch_with_defaults(
     let mut config = snapshot.config;
     let restart = std::mem::take(&mut config.restart_on);
     let revision = snapshot.revision;
-    progress(Stage::LocalChecks)?;
+    progress(PrepareEvent::Stage(Stage::LocalChecks))?;
     let directory = std::fs::canonicalize(
         root.join(config.process.working_directory.as_deref().unwrap_or(".")),
     )
@@ -75,18 +94,21 @@ pub async fn prepare_launch_with_defaults(
         java_defaults.effective_executable(config.java.executable.as_deref()),
         &environment,
     )?;
-    let argument_port = velocity_argument_port(config.proxy.port, &config.proxy.extra_arguments);
     let jvm = config.jvm_arguments();
-    let application = config.proxy_arguments();
-    let command = JavaCommand {
-        jvm,
-        entry: config.entry,
-        application,
-    };
+    let managed = authlib_injector::preflight(
+        &root,
+        &directory,
+        &jvm,
+        config.authlib_injector.as_ref(),
+        auth_policy,
+        &|event| progress(PrepareEvent::Authentication(event)),
+    )?;
+    let argument_port = velocity_argument_port(config.proxy.port, &config.proxy.extra_arguments);
+    let command = compose_command(&root, config, jvm)?;
     let arguments = command.arguments();
     let argument_file = needs_argument_file(&arguments);
     if argument_file {
-        progress(Stage::JavaCapabilities)?;
+        progress(PrepareEvent::Stage(Stage::JavaCapabilities))?;
         verify_argument_file_support(
             &executable,
             &directory,
@@ -94,7 +116,17 @@ pub async fn prepare_launch_with_defaults(
             java_defaults.capability_probe_timeout,
         )?;
     }
-    progress(Stage::Ready)?;
+    // Local validation and capability probes precede any installation or network request.
+    if managed {
+        authlib_injector::prepare_with_progress(
+            &root,
+            auth_policy.unwrap_or_default(),
+            downloader,
+            &|event| progress(PrepareEvent::Authentication(event)),
+        )
+        .await?;
+    }
+    progress(PrepareEvent::Stage(Stage::Ready))?;
     Ok(PreparedNodeLaunch {
         plan: LaunchPlan::new(
             executable,
@@ -109,7 +141,7 @@ pub async fn prepare_launch_with_defaults(
     })
 }
 
-/// Describes the configured Velocity startup command without resolving Java.
+/// Describes the configured Velocity startup command without resolving Java or preparing downloads.
 /// Missing `node.toml` yields `Ok(None)`; invalid `node.toml` returns an error.
 pub fn describe(root: &Path) -> Result<Option<CommandDescription>> {
     describe_with_java(root, &JavaConfig::default())
@@ -135,16 +167,45 @@ pub fn describe_with_java(
         .to_owned();
     let directory = root.join(config.process.working_directory.as_deref().unwrap_or("."));
     let jvm = config.jvm_arguments();
-    let application = config.proxy_arguments();
-    let command = JavaCommand {
-        jvm,
-        entry: config.entry,
-        application,
-    };
+    let command = compose_command(&root, config, jvm)?;
     Ok(Some(CommandDescription {
         executable,
         directory,
         arguments: command.arguments(),
         windows: Platform::current() == Platform::Windows,
     }))
+}
+
+/// Zero-side-effect local preflight for a decoded [`NodeConfig`]'s authlib-injector settings:
+/// validates `--auth-jar-policy`, manual JAR existence, duplicate `-javaagent:` conflicts,
+/// and resolved agent path legality without network access or progress callbacks.
+pub fn preflight_auth(
+    root: &Path,
+    directory: &Path,
+    config: &NodeConfig,
+    auth_policy: Option<JarPolicy>,
+) -> Result<bool> {
+    let jvm = config.jvm_arguments();
+    authlib_injector::preflight(
+        root,
+        directory,
+        &jvm,
+        config.authlib_injector.as_ref(),
+        auth_policy,
+        &|_| Ok(()),
+    )
+}
+
+/// Composes validated node JVM, authlib-injector, entry, and proxy arguments in one shared order.
+fn compose_command(root: &Path, config: NodeConfig, mut jvm: Vec<String>) -> Result<JavaCommand> {
+    if let Some(auth) = &config.authlib_injector {
+        let path = authlib_injector::resolve_jar_path(root, auth);
+        jvm.extend(auth.arguments(&path)?);
+    }
+    let application = config.proxy_arguments();
+    Ok(JavaCommand {
+        jvm,
+        entry: config.entry,
+        application,
+    })
 }

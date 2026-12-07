@@ -1,17 +1,24 @@
-//! Server-local authlib-injector JAR ownership and agent identity, independent of TOML parsing.
+//! Workspace-local authlib-injector JAR ownership, agent identity, duplicate-agent validation,
+//! and configuration schema shared by Minecraft servers and Velocity nodes.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-use crate::download::{Downloader, authlib_injector};
-use crate::local::java::jar;
+use super::overrides;
+use crate::{
+    download::{Downloader, authlib_injector},
+    local::java::{command, jar},
+};
 
+mod config;
+pub use config::{AuthlibInjector, FeatureOption};
+pub(crate) use config::{PropertyValue, parse_properties};
 mod metadata;
 mod storage;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Per-launch policy for the managed JAR, unrelated to the authentication API URL.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -33,8 +40,49 @@ pub enum Event<'a> {
     Ready,
 }
 
+/// Resolves the configured authlib-injector JAR path: a manual path relative to `root`,
+/// or the workspace-local managed JAR location.
+pub(crate) fn resolve_jar_path(root: &Path, auth: &AuthlibInjector) -> PathBuf {
+    auth.manual_jar()
+        .map(|path| root.join(path))
+        .unwrap_or_else(|| managed_path(root))
+}
+
+/// Validates local authlib-injector policy, manual JAR existence, duplicate `-javaagent:`
+/// conflicts, and resolved agent path legality without network access or filesystem mutations.
+///
+/// Returns `true` when workspace-local managed JAR preparation is required.
+pub(crate) fn preflight(
+    root: &Path,
+    directory: &Path,
+    jvm: &[String],
+    auth: Option<&AuthlibInjector>,
+    auth_policy: Option<JarPolicy>,
+    progress: &(impl Fn(Event<'_>) -> Result<()> + ?Sized),
+) -> Result<bool> {
+    let managed = auth.is_some_and(|auth| auth.manual_jar().is_none());
+    ensure!(
+        auth_policy.is_none() || managed,
+        "--auth-jar-policy requires an enabled authlib-injector configuration with a managed JAR"
+    );
+    if let Some(auth) = auth {
+        let path = match auth.manual_jar() {
+            Some(path) => {
+                progress(Event::Checking)?;
+                let path = manual(root, path)?;
+                progress(Event::Ready)?;
+                path
+            }
+            None => managed_path(root),
+        };
+        validate_agents(jvm, directory, &path)?;
+        auth.arguments(&path)?;
+    }
+    Ok(managed)
+}
+
 /// The sole managed JAR location, also used for argument preflight before any download.
-pub(crate) fn managed_path(root: &Path) -> PathBuf {
+fn managed_path(root: &Path) -> PathBuf {
     storage::Storage::new(root).jar()
 }
 
@@ -99,7 +147,7 @@ pub async fn prepare_with_progress(
 }
 
 /// Resolves a user-owned file without inspecting managed metadata or computing its digest.
-pub(crate) fn manual(root: &Path, value: &str) -> Result<PathBuf> {
+fn manual(root: &Path, value: &str) -> Result<PathBuf> {
     let path = root.join(value);
     let file = std::fs::File::open(&path)
         .with_context(|| format!("failed to open manual authlib-injector JAR {path:?}"))?;
@@ -122,6 +170,53 @@ pub(crate) fn is_agent(path: &Path) -> bool {
             .get("premain-class")
             .is_some_and(|value| value == "moe.yushi.authlibinjector.Premain")
     })
+}
+
+/// Rejects raw `-javaagent:` JVM options that duplicate the structured `[authlib-injector]` table.
+fn validate_agents(
+    arguments: &[String],
+    directory: &Path,
+    configured: &Path,
+) -> Result<()> {
+    let configured = agent_location(configured);
+    for (name, _) in command::jvm_options(arguments) {
+        if let Some(path) = name.strip_prefix("-javaagent:") {
+            let path = directory.join(path);
+            let location = agent_location(&path);
+            let same = location == configured;
+            #[cfg(windows)]
+            let same = same
+                || location
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .eq_ignore_ascii_case(configured.as_os_str().as_encoded_bytes());
+            ensure!(
+                !same && !is_agent(&path),
+                "authlib-injector agent is configured both as a structured table and a raw JVM argument: {path:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Resolves existing prefixes while retaining a missing installation tail for duplicate checks.
+fn agent_location(path: &Path) -> PathBuf {
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                result.pop();
+            }
+            _ => {
+                result.push(component.as_os_str());
+                if let Ok(resolved) = std::fs::canonicalize(&result) {
+                    result = resolved;
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Repairable installed-state failures, distinct from filesystem and format incompatibility errors.
