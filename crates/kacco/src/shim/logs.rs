@@ -300,7 +300,7 @@ fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> Result<bool> {
 }
 
 fn log_path(directory: &Path, run_id: &str) -> Result<PathBuf> {
-    uuid::Uuid::parse_str(run_id).context("invalid retained log run id")?;
+    ensure!(super::is_valid_run_id(run_id), "invalid retained log run id");
     Ok(directory.join(format!("logs-{run_id}.bin")))
 }
 
@@ -313,15 +313,18 @@ pub(super) fn remove_obsolete(directory: &Path, retained: Option<&str>) -> Resul
         let Some(name) = name.to_str().and_then(|name| name.strip_prefix("logs-")) else {
             continue;
         };
-        let Some((id, suffix)) = name.split_at_checked(36) else {
-            continue;
-        };
-        if uuid::Uuid::parse_str(id).is_err() {
-            continue;
-        }
-        let is_legacy = matches!(suffix, "-stdout.bin" | "-stderr.bin");
-        let is_current = suffix == ".bin" && Some(id) != retained;
-        if is_legacy || is_current {
+        if let Some(id) = name
+            .strip_suffix("-stdout.bin")
+            .or_else(|| name.strip_suffix("-stderr.bin"))
+        {
+            if uuid::Uuid::parse_str(id).is_ok() {
+                std::fs::remove_file(entry.path())
+                    .context("failed to remove obsolete retained log")?;
+            }
+        } else if let Some(id) = name.strip_suffix(".bin")
+            && super::is_valid_run_id(id)
+            && Some(id) != retained
+        {
             std::fs::remove_file(entry.path()).context("failed to remove obsolete retained log")?;
         }
     }

@@ -28,6 +28,7 @@ impl History {
         max_bytes: usize,
         max_responses: usize,
     ) -> Result<Self> {
+        ensure!(super::is_valid_run_id(run_id), "invalid command history run id");
         let directory = directory.join(format!("commands-{run_id}"));
         std::fs::create_dir(&directory).context("failed to create command history")?;
         Ok(Self {

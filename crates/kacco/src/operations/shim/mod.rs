@@ -1,7 +1,7 @@
 //! Domain-neutral Host operations for streaming launch and independent shim control across
 //! Minecraft Server and Velocity Node workspaces.
 
-use std::path::PathBuf;
+use std::{num::NonZeroU16, path::PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use kacco_exec::{
@@ -11,13 +11,20 @@ use kacco_exec::{
 use kacco_lib::{
     download,
     local::{
-        managed::process::{JavaExecutableNotFound, Stage},
-        mc::server::{authlib_injector, launch as server_launch},
-        node::config as node_config,
+        managed::process::{ArgumentPort, JavaExecutableNotFound, Stage},
+        mc::server::{
+            authlib_injector,
+            config::ConfigurationOverrides as ServerOverrides,
+            launch as server_launch,
+            properties,
+        },
+        node::config::ClusterPortPolicy,
     },
 };
 
 use crate::{
+    cluster,
+    config::BackendConfig,
     shim::{self, LaunchMode, PreparedLaunch, Request},
     workspace::HostDomain,
 };
@@ -43,7 +50,23 @@ impl Operation for Launch {
                 "invalid launch request id"
             );
 
-            let prepared = match (domain, input.target) {
+            if let Some(cluster_child) = input.cluster_child {
+                cluster::launch::launch_cluster_child(
+                    cluster_child,
+                    server,
+                    domain,
+                    input.target,
+                    input.overrides,
+                    input.launch_request_id,
+                    input.no_cluster,
+                    &backend_config,
+                    &sender,
+                )
+                .await?;
+                return Ok(());
+            }
+
+            match (domain, input.target) {
                 (
                     HostDomain::Server,
                     LaunchTarget::Auto {
@@ -51,155 +74,218 @@ impl Operation for Launch {
                     }
                     | LaunchTarget::Server { options },
                 ) => {
-                    let communication = options
-                        .communication
-                        .unwrap_or(backend_config.server.defaults.communication);
                     let overrides = input.overrides.bind_server()?;
-                    let prepared = {
-                        let (updates, mut progress) = tokio::sync::watch::channel::<
-                            Option<(String, Option<(u64, Option<u64>)>)>,
-                        >(None);
-                        let observe = |event: server_launch::Event<'_>| {
-                            sender.checkpoint()?;
-                            let (message, bytes) = match event {
-                                server_launch::Event::Stage(stage) => (stage_message(stage), None),
-                                server_launch::Event::Authentication(event) => match event {
-                                    authlib_injector::Event::Checking => {
-                                        ("Checking authlib-injector".into(), None)
-                                    }
-                                    authlib_injector::Event::Resolving => {
-                                        ("Resolving authlib-injector release".into(), None)
-                                    }
-                                    authlib_injector::Event::Installing => {
-                                        ("Installing authlib-injector".into(), None)
-                                    }
-                                    authlib_injector::Event::Ready => {
-                                        ("authlib-injector ready".into(), None)
-                                    }
-                                    authlib_injector::Event::Download(event) => match event {
-                                        download::Event::AttemptStarted { kind, source } => {
-                                            match kind {
-                                                download::RequestKind::Metadata => (
-                                                    format!(
-                                                        "Resolving authlib-injector release · {source}"
-                                                    ),
-                                                    None,
-                                                ),
-                                                download::RequestKind::File => (
-                                                    format!(
-                                                        "Downloading authlib-injector · {source}"
-                                                    ),
-                                                    Some((0, None)),
-                                                ),
-                                            }
-                                        }
-                                        download::Event::Bytes { received, total } => (
-                                            updates
-                                                .borrow()
-                                                .as_ref()
-                                                .map(|(message, _)| message.clone())
-                                                .unwrap_or_else(|| {
-                                                    "Downloading authlib-injector".into()
-                                                }),
-                                            Some((received, total)),
-                                        ),
-                                        download::Event::Verifying => {
-                                            ("Verifying authlib-injector download".into(), None)
-                                        }
-                                        download::Event::AttemptFailed { source, .. } => {
-                                            (format!("Download attempt failed · {source}"), None)
-                                        }
-                                        download::Event::Completed { .. } => {
-                                            ("Download complete".into(), None)
-                                        }
-                                    },
-                                },
-                            };
-                            updates.send_replace(Some((message, bytes)));
-                            Ok(())
-                        };
-                        let download_config =
-                            backend_config.download_config(&options.mirror_overrides)?;
-                        let prepare = server_launch::prepare_launch_with_defaults(
-                            &server,
-                            &overrides,
-                            options.auth_jar_policy,
-                            &backend_config.server.java,
-                            || {
-                                crate::config::BackendConfig::build_downloader_from_config(
-                                    &download_config,
-                                )
-                            },
-                            &observe,
-                        );
-                        tokio::pin!(prepare);
-                        loop {
-                            tokio::select! {
-                                result = &mut prepare => break result.map_err(attach_executable_tip)?,
-                                changed = progress.changed() => {
-                                    changed?;
-                                    let event = progress.borrow_and_update().clone();
-                                    if let Some((message, bytes)) = event {
-                                        sender.send(LaunchEvent::Progress { message, bytes }).await?;
-                                    }
-                                }
-                            }
-                        }
-                    };
-                    sender.checkpoint()?;
-                    // Check RCON configuration before creating `.mcpm/run`, truncating `shim.log`, or spawning a shim.
-                    if communication == Communication::Rcon {
-                        let settings = server_launch::rcon::Settings::from_plan(&prepared.plan)?;
-                        ensure!(
-                            settings.is_some(),
-                            "rcon mode requires enabled RCON and credentials in Minecraft properties"
-                        );
-                    }
-                    for warning in prepared.warnings {
-                        sender.send(LaunchEvent::Warning(warning)).await?;
-                    }
-                    PreparedLaunch {
-                        server,
-                        mode: LaunchMode::Server { communication },
-                        plan: prepared.plan,
-                        restart: prepared.restart,
-                        argument_port: prepared.argument_port,
-                        launch_request_id: input.launch_request_id,
-                    }
+                    let launched = launch_server_workspace(
+                        ServerWorkspaceLaunch {
+                            server,
+                            options,
+                            overrides,
+                            launch_request_id: input.launch_request_id,
+                            no_cluster: input.no_cluster,
+                            origin: LaunchOrigin::Direct,
+                            cluster_port_check: None,
+                        },
+                        &backend_config,
+                        &sender,
+                    )
+                    .await?;
+                    sender.send(LaunchEvent::Launched(launched)).await?;
                 }
                 (HostDomain::Node, LaunchTarget::Auto { server_options }) => {
                     reject_server_only_options_on_node(&server_options)?;
-                    prepare_node_launch(
+                    cluster::launch::launch_top_level_node(
                         server,
-                        &input.overrides,
-                        &backend_config,
+                        input.overrides,
                         input.launch_request_id,
+                        input.no_cluster,
+                        &backend_config,
                         &sender,
                     )
-                    .await?
+                    .await?;
                 }
                 (HostDomain::Node, LaunchTarget::Node) => {
-                    prepare_node_launch(
+                    cluster::launch::launch_top_level_node(
                         server,
-                        &input.overrides,
-                        &backend_config,
+                        input.overrides,
                         input.launch_request_id,
+                        input.no_cluster,
+                        &backend_config,
                         &sender,
                     )
-                    .await?
+                    .await?;
                 }
                 (HostDomain::Server, LaunchTarget::Node)
                 | (HostDomain::Node, LaunchTarget::Server { .. }) => {
                     unreachable!("resolve_host_domain enforces expected_domain")
                 }
-            };
-
-            sender.send(LaunchEvent::Starting).await?;
-            let launched = shim::spawn_prepared(prepared, &backend_config).await?;
-            sender.send(LaunchEvent::Launched(launched)).await?;
+            }
             Ok(())
         }))
     }
+}
+
+/// Parameters for launching one Minecraft Server workspace with streaming progress events.
+pub(crate) struct ServerWorkspaceLaunch {
+    pub server: PathBuf,
+    pub options: ServerLaunchOptions,
+    pub overrides: ServerOverrides,
+    pub launch_request_id: String,
+    pub no_cluster: bool,
+    pub origin: LaunchOrigin,
+    /// When launched as a cluster child, asserts the resolved `argument_port` agrees with the
+    /// parent's port policy and allocated/inherited port.
+    pub cluster_port_check: Option<(ClusterPortPolicy, NonZeroU16)>,
+}
+
+/// Prepares, validates, and spawns a Minecraft Server workspace, emitting progress, warnings,
+/// and `Starting` events on `sender` and returning the spawned [`Launched`] handle.
+pub(crate) async fn launch_server_workspace(
+    req: ServerWorkspaceLaunch,
+    backend_config: &BackendConfig,
+    sender: &StreamSender<LaunchEvent>,
+) -> Result<Launched> {
+    if req.no_cluster {
+        bail!(
+            "--no-cluster is only supported for Velocity Node workspaces, not Minecraft Server workspaces"
+        );
+    }
+    let communication = req
+        .options
+        .communication
+        .unwrap_or(backend_config.server.defaults.communication);
+    let prepared = {
+        let (updates, mut progress) =
+            tokio::sync::watch::channel::<Option<(String, Option<(u64, Option<u64>)>)>>(None);
+        let observe = |event: server_launch::Event<'_>| {
+            sender.checkpoint()?;
+            let (message, bytes) = match event {
+                server_launch::Event::Stage(stage) => (stage_message(stage), None),
+                server_launch::Event::Authentication(event) => match event {
+                    authlib_injector::Event::Checking => ("Checking authlib-injector".into(), None),
+                    authlib_injector::Event::Resolving => {
+                        ("Resolving authlib-injector release".into(), None)
+                    }
+                    authlib_injector::Event::Installing => {
+                        ("Installing authlib-injector".into(), None)
+                    }
+                    authlib_injector::Event::Ready => ("authlib-injector ready".into(), None),
+                    authlib_injector::Event::Download(event) => match event {
+                        download::Event::AttemptStarted { kind, source } => match kind {
+                            download::RequestKind::Metadata => (
+                                format!("Resolving authlib-injector release · {source}"),
+                                None,
+                            ),
+                            download::RequestKind::File => (
+                                format!("Downloading authlib-injector · {source}"),
+                                Some((0, None)),
+                            ),
+                        },
+                        download::Event::Bytes { received, total } => (
+                            updates
+                                .borrow()
+                                .as_ref()
+                                .map(|(message, _)| message.clone())
+                                .unwrap_or_else(|| "Downloading authlib-injector".into()),
+                            Some((received, total)),
+                        ),
+                        download::Event::Verifying => {
+                            ("Verifying authlib-injector download".into(), None)
+                        }
+                        download::Event::AttemptFailed { source, .. } => {
+                            (format!("Download attempt failed · {source}"), None)
+                        }
+                        download::Event::Completed { .. } => ("Download complete".into(), None),
+                    },
+                },
+            };
+            updates.send_replace(Some((message, bytes)));
+            Ok(())
+        };
+        let download_config = backend_config.download_config(&req.options.mirror_overrides)?;
+        let prepare = server_launch::prepare_launch_with_defaults(
+            &req.server,
+            &req.overrides,
+            req.options.auth_jar_policy,
+            &backend_config.server.java,
+            || crate::config::BackendConfig::build_downloader_from_config(&download_config),
+            &observe,
+        );
+        tokio::pin!(prepare);
+        loop {
+            tokio::select! {
+                result = &mut prepare => break result.map_err(attach_executable_tip)?,
+                changed = progress.changed() => {
+                    changed?;
+                    let event = progress.borrow_and_update().clone();
+                    if let Some((message, bytes)) = event {
+                        sender.send(LaunchEvent::Progress { message, bytes }).await?;
+                    }
+                }
+            }
+        }
+    };
+    sender.checkpoint()?;
+    if let Some((policy, target_port)) = req.cluster_port_check {
+        match policy {
+            ClusterPortPolicy::Auto | ClusterPortPolicy::Fixed(_) => {
+                ensure!(
+                    prepared.argument_port == ArgumentPort::Specified(target_port),
+                    "child server {} application extraArguments conflict with assigned cluster port {target_port}",
+                    req.server.display()
+                );
+            }
+            ClusterPortPolicy::Inherit => match prepared.argument_port {
+                ArgumentPort::NotSpecified => {
+                    let properties_path = prepared.plan.directory().join("server.properties");
+                    let props = properties::Properties::read_selected(
+                        &properties_path,
+                        &["server-port"],
+                    )?;
+                    let matches = match props.as_ref().map(|p| p.server_port()).transpose()? {
+                        Some(properties::PortField::Valid(port)) => port == target_port,
+                        _ => false,
+                    };
+                    ensure!(
+                        matches,
+                        "child server {} launch overrides cleared its configured port, conflicting with inherited cluster port {target_port}",
+                        req.server.display()
+                    );
+                }
+                ArgumentPort::Specified(port) if port == target_port => {}
+                ArgumentPort::Specified(port) => bail!(
+                    "child server {} application extraArguments override port to {port}, conflicting with inherited cluster port {target_port}",
+                    req.server.display()
+                ),
+                ArgumentPort::Unknown => bail!(
+                    "child server {} application extraArguments produce an ambiguous port, conflicting with inherited cluster port {target_port}",
+                    req.server.display()
+                ),
+            },
+        }
+    }
+    // Check RCON configuration before creating `.mcpm/run`, truncating `shim.log`, or spawning a shim.
+    if communication == Communication::Rcon {
+        let settings = server_launch::rcon::Settings::from_plan(&prepared.plan)?;
+        ensure!(
+            settings.is_some(),
+            "rcon mode requires enabled RCON and credentials in Minecraft properties"
+        );
+    }
+    for warning in prepared.warnings {
+        sender.send(LaunchEvent::Warning(warning)).await?;
+    }
+    let prepared = PreparedLaunch {
+        server: req.server,
+        mode: LaunchMode::Server { communication },
+        plan: prepared.plan,
+        restart: prepared.restart,
+        argument_port: prepared.argument_port,
+        launch_request_id: req.launch_request_id,
+        run_id: None,
+        origin: req.origin,
+    };
+    sender.send(LaunchEvent::Starting).await?;
+    shim::spawn_prepared(prepared, backend_config).await
 }
 
 macro_rules! forwarding_operation {
@@ -291,7 +377,7 @@ impl Operation for SubscribeCommands {
 
 forwarding_operation!(Kill, "shim.kill", ControlInput, KillResult, Kill);
 
-fn reject_server_only_options_on_node(options: &ServerLaunchOptions) -> Result<()> {
+pub(crate) fn reject_server_only_options_on_node(options: &ServerLaunchOptions) -> Result<()> {
     if options.auth_jar_policy.is_some() {
         bail!(
             "--auth-jar-policy is only supported for Minecraft Server workspaces, not Velocity Node workspaces"
@@ -315,58 +401,7 @@ fn reject_server_only_options_on_node(options: &ServerLaunchOptions) -> Result<(
     Ok(())
 }
 
-async fn prepare_node_launch(
-    server: PathBuf,
-    overrides: &LaunchOverrides,
-    backend_config: &crate::config::BackendConfig,
-    launch_request_id: String,
-    sender: &StreamSender<LaunchEvent>,
-) -> Result<PreparedLaunch> {
-    let overrides = overrides.bind_node()?;
-    let prepared = {
-        let (updates, mut progress) = tokio::sync::watch::channel::<Option<String>>(None);
-        let observe = |stage: Stage| {
-            sender.checkpoint()?;
-            updates.send_replace(Some(stage_message(stage)));
-            Ok(())
-        };
-        let prepare = node_config::prepare_launch_with_defaults(
-            &server,
-            &overrides,
-            &backend_config.server.java,
-            &observe,
-        );
-        tokio::pin!(prepare);
-        loop {
-            tokio::select! {
-                result = &mut prepare => break result.map_err(attach_executable_tip)?,
-                changed = progress.changed() => {
-                    changed?;
-                    let event = progress.borrow_and_update().clone();
-                    if let Some(message) = event {
-                        sender
-                            .send(LaunchEvent::Progress {
-                                message,
-                                bytes: None,
-                            })
-                            .await?;
-                    }
-                }
-            }
-        }
-    };
-    sender.checkpoint()?;
-    Ok(PreparedLaunch {
-        server,
-        mode: LaunchMode::Node,
-        plan: prepared.plan,
-        restart: prepared.restart,
-        argument_port: prepared.argument_port,
-        launch_request_id,
-    })
-}
-
-fn stage_message(stage: Stage) -> String {
+pub(crate) fn stage_message(stage: Stage) -> String {
     match stage {
         Stage::Configuration => "Reading launch configuration",
         Stage::LocalChecks => "Checking Java and launch arguments",

@@ -22,12 +22,21 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{operations::shim::*, workspace::HostDomain};
 
+pub(crate) mod cluster_state;
 mod events;
 mod history;
 mod logs;
 mod runtime;
 
 const RUNNING_LOCK: &str = "running.lock";
+
+pub(super) fn is_valid_run_id(run_id: &str) -> bool {
+    !run_id.is_empty()
+        && run_id.len() <= 128
+        && run_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
@@ -141,6 +150,10 @@ pub(crate) struct PreparedLaunch {
     #[serde(default)]
     pub(crate) argument_port: ArgumentPort,
     pub(crate) launch_request_id: String,
+    #[serde(default)]
+    pub(crate) run_id: Option<String>,
+    #[serde(default)]
+    pub(crate) origin: LaunchOrigin,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +190,7 @@ struct RunSnapshot {
     state: State,
     channel: RuntimeChannel,
     logs: CursorRange,
+    origin: LaunchOrigin,
 }
 
 #[derive(Deserialize)]
@@ -267,6 +281,8 @@ struct RunSnapshotWire {
     actual_channel: Option<Channel>,
     #[serde(default)]
     logs: Option<CursorRange>,
+    #[serde(default)]
+    origin: LaunchOrigin,
 }
 
 impl RunSnapshotWire {
@@ -365,6 +381,7 @@ impl RunSnapshotWire {
                 oldest: 0,
                 latest: 0,
             }),
+            origin: self.origin,
         })
     }
 }
@@ -394,6 +411,7 @@ impl From<Snapshot> for RunSnapshot {
             state: value.state,
             channel: value.channel,
             logs: value.logs,
+            origin: value.origin,
         }
     }
 }
@@ -408,6 +426,7 @@ impl From<RunSnapshot> for Snapshot {
             state: value.state,
             channel: value.channel,
             logs: value.logs,
+            origin: value.origin,
         }
     }
 }
@@ -645,7 +664,14 @@ pub(crate) async fn spawn_prepared(
         current_revision == *prepared.plan.revision(),
         "configuration changed during launch preparation; retry launching"
     );
-    let run_id = uuid::Uuid::new_v4().to_string();
+    let run_id = match &prepared.run_id {
+        Some(id) => {
+            ensure!(is_valid_run_id(id), "invalid run id");
+            id.clone()
+        }
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    cluster_state::remove_stale(&directory, &run_id)?;
     let mut hash = blake3::Hasher::new();
     hash.update(b"mcpm.server.shim\0");
     hash.update(prepared.server.as_os_str().as_encoded_bytes());
@@ -1358,6 +1384,7 @@ mod tests {
             (receipt.snapshot.logs.oldest, receipt.snapshot.logs.latest),
             (0, 0)
         );
+        assert_eq!(receipt.snapshot.origin, LaunchOrigin::Direct);
         assert_eq!(Snapshot::from(receipt.snapshot).domain(), HostDomain::Server);
 
         // Legacy v2 receipt without `profile` defaults to Server and converts legacy state.
@@ -1415,9 +1442,30 @@ mod tests {
                 },
             }
         );
+        assert_eq!(receipt.snapshot.origin, LaunchOrigin::Direct);
         assert_eq!(Snapshot::from(receipt.snapshot).domain(), HostDomain::Node);
 
-        // v3 Server receipt round-trips without redundant profile fields.
+        // Legacy v3 receipt written before `origin` existed defaults to Direct.
+        let legacy_v3_no_origin = r#"{
+            "version": 3,
+            "snapshot": {
+                "reference": { "run_id": "00000000-0000-0000-0000-000000000006" },
+                "state": { "kind": "exited", "reason": { "kind": "exited" } },
+                "channel": { "domain": "node" },
+                "logs": { "oldest": 0, "latest": 12 }
+            }
+        }"#;
+        std::fs::write(&finished, legacy_v3_no_origin).unwrap();
+        let decoded = read_receipt(dir.path()).unwrap().unwrap();
+        assert_eq!(decoded.version, 3);
+        assert_eq!(decoded.snapshot.origin, LaunchOrigin::Direct);
+
+        // v3 Server receipt round-trips without redundant profile fields and preserves Cluster origin.
+        let cluster_origin = LaunchOrigin::Cluster {
+            parent: PathBuf::from("/srv/network/proxy"),
+            parent_run_id: Some("parent-run-42".into()),
+            route: "survival".into(),
+        };
         let v3_server = Receipt {
             version: RECEIPT_VERSION,
             snapshot: RunSnapshot {
@@ -1435,6 +1483,7 @@ mod tests {
                     oldest: 0,
                     latest: 24,
                 },
+                origin: cluster_origin.clone(),
             },
         };
         publish(&finished, &v3_server).unwrap();
@@ -1450,7 +1499,10 @@ mod tests {
                 actual: Channel::Rcon,
             }
         );
-        assert_eq!(Snapshot::from(decoded.snapshot).domain(), HostDomain::Server);
+        assert_eq!(decoded.snapshot.origin, cluster_origin);
+        let full = Snapshot::from(decoded.snapshot);
+        assert_eq!(full.domain(), HostDomain::Server);
+        assert_eq!(full.origin, cluster_origin);
 
         // v3 Node receipt round-trips cleanly.
         let v3_node = Receipt {
@@ -1467,12 +1519,14 @@ mod tests {
                     oldest: 0,
                     latest: 42,
                 },
+                origin: LaunchOrigin::Direct,
             },
         };
         publish(&finished, &v3_node).unwrap();
         let decoded = read_receipt(dir.path()).unwrap().unwrap();
         assert_eq!(decoded.version, 3);
         assert_eq!(decoded.snapshot.channel, RuntimeChannel::Node);
+        assert_eq!(decoded.snapshot.origin, LaunchOrigin::Direct);
         assert_eq!(Snapshot::from(decoded.snapshot).domain(), HostDomain::Node);
 
         // Unsupported future version (> 3) is rejected before decoding snapshot.

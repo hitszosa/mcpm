@@ -4,6 +4,7 @@ use anyhow::Result;
 use kacco_exec::operation::Registry;
 
 pub mod cache;
+pub mod cluster;
 pub mod crashreport;
 pub mod debug;
 pub mod git;
@@ -12,6 +13,7 @@ pub mod mods;
 pub mod node;
 pub mod server;
 pub mod shim;
+pub mod status;
 pub mod workspace;
 
 pub(crate) mod stream;
@@ -20,7 +22,9 @@ pub fn registry() -> Result<Registry> {
     let mut registry = Registry::new();
     registry.register::<workspace::Inspect>()?;
     registry.register::<workspace::RegisterRemote>()?;
+    registry.register::<cluster::ResolveChild>()?;
     registry.register::<info::Info>()?;
+    registry.register::<status::Query>()?;
     registry.register::<shim::Launch>()?;
     registry.register::<shim::Inspect>()?;
     registry.register::<shim::FullStatus>()?;
@@ -50,6 +54,7 @@ pub fn registry() -> Result<Registry> {
     registry.register::<node::new::New>()?;
     registry.register::<node::init::Init>()?;
     registry.register::<node::init::PrepareRemote>()?;
+    registry.register::<node::reload::Reload>()?;
     registry.register::<cache::Init>()?;
     registry.register::<cache::List>()?;
     registry.register::<cache::Info>()?;

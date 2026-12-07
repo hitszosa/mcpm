@@ -3,3 +3,4 @@
 pub mod info;
 pub mod init;
 pub mod new;
+pub mod reload;

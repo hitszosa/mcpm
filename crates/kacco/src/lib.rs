@@ -5,6 +5,7 @@
 //! Execution-location selection and SSH transport remain outside this crate.
 
 pub mod artifacts;
+pub(crate) mod cluster;
 pub mod config;
 pub mod operations;
 pub mod shim;

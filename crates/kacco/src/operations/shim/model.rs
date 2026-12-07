@@ -26,6 +26,7 @@ pub use kacco_lib::local::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use crate::cluster::{ClusterChildRef, ClusterIssue};
 use crate::workspace::HostDomain;
 
 /// Managed Java runtime profile controlling log dialect, port resolution, RCON support,
@@ -342,6 +343,15 @@ pub struct LaunchInput {
     #[serde(default)]
     pub overrides: LaunchOverrides,
     pub launch_request_id: String,
+    /// When true on a Velocity Node with `[cluster]`, skips cluster orchestration and starts
+    /// only the Velocity node itself. Rejected on Minecraft Server workspaces.
+    #[serde(default)]
+    pub no_cluster: bool,
+    /// When launched via `@route[/subroute...]`, identifies the running direct parent Velocity
+    /// node and route so port allocation, `LaunchOrigin::Cluster`, and parent route reload stay
+    /// synchronized with `[cluster]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_child: Option<ClusterChildRef>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -352,6 +362,8 @@ pub enum LaunchEvent {
     },
     /// Non-blocking configuration warning observed during launch preparation.
     Warning(JvmOverrideWarning),
+    /// Non-fatal child-level cluster orchestration issue (sibling children continue).
+    ClusterIssue(ClusterIssue),
     /// Preparation finished and validated; Host is entering the shim spawn window.
     Starting,
     Launched(Launched),
@@ -413,12 +425,28 @@ impl RuntimeChannel {
     }
 }
 
+/// Origin describing how a managed Java run was started.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LaunchOrigin {
+    #[default]
+    Direct,
+    Cluster {
+        parent: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_run_id: Option<String>,
+        route: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub reference: ShimRef,
     pub state: State,
     pub channel: RuntimeChannel,
     pub logs: CursorRange,
+    #[serde(default)]
+    pub origin: LaunchOrigin,
 }
 
 impl Snapshot {
