@@ -27,7 +27,7 @@ use crate::{
 
 /// Builds launch routing, modes, process lifecycle, built-in commands, hints, and input rules.
 fn after_help() -> clap::builder::StyledStr {
-    let modifier = crate::display::server::attach::modifier_name();
+    let modifier = crate::display::attach::modifier_name();
     let node = &crate::program::roots().node;
     let mut help = Help::new();
     help.section(

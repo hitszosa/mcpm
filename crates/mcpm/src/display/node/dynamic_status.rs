@@ -64,13 +64,77 @@ pub(crate) enum DynamicExitAction {
     Attach(ShimRef),
 }
 
-/// Builds `(title, body_lines)` for the bordered dynamic status panel embedded in Velocity
-/// `attach` TUI (positioned between logs and the input box).
-pub(crate) fn framed_panel_content(
+/// Highlighted `Root:` cluster topology tree rendered inside the bordered `attach` status panel.
+pub(crate) struct FramedClusterTree {
+    /// Pinned `Root:` header line (highlighted when monitoring `Root`; includes Root's compact
+    /// status badge when monitoring a child server).
+    pub(crate) root_header: Line<'static>,
+    /// Cluster topology lines beneath `Root:` (active child row styled with `Primary` + `selection()`).
+    pub(crate) rows: Vec<Line<'static>>,
+    /// Zero-based index into `rows` for the currently monitored child, or `None` when monitoring `Root`.
+    pub(crate) active_row: Option<usize>,
+}
+
+/// Structured bordered status panel content built for `attach` Inline TUI.
+pub(crate) struct FramedStatusPanel {
+    pub(crate) title: Line<'static>,
+    pub(crate) detail_lines: Vec<Line<'static>>,
+    pub(crate) tree: Option<FramedClusterTree>,
+}
+
+/// Builds semantic TUI lines for any [`StatusQueryOutput`] (Server, Node, or Cluster),
+/// shared by `@status` cards in `attach`.
+pub(crate) fn status_card_lines(
     status_output: &StatusQueryOutput,
     remote: Option<&RemoteInfo>,
+) -> Vec<Line<'static>> {
+    match status_output {
+        StatusQueryOutput::Single(single) => match single.domain() {
+            kacco::workspace::HostDomain::Server => {
+                to_tui_lines(crate::display::server::status::styled_lines(single, remote))
+            }
+            kacco::workspace::HostDomain::Node => to_tui_lines(status::styled_lines(single, remote)),
+        },
+        StatusQueryOutput::Cluster(cluster) => {
+            let mut lines = to_tui_lines(status::styled_lines(&cluster.root, remote));
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled("Root:", tui_style(Role::Important))));
+            lines.extend(to_tui_lines(graph::styled_tree_lines(&cluster.graph)));
+            lines
+        }
+    }
+}
+
+/// Formats any [`StatusQueryOutput`] into its canonical Raw TSV text (without trailing newline).
+pub(crate) fn status_raw_text(status_output: &StatusQueryOutput) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    match status_output {
+        StatusQueryOutput::Single(single) => match single.domain() {
+            kacco::workspace::HostDomain::Server => {
+                crate::display::server::status::write_raw(&mut bytes, single, false)?;
+            }
+            kacco::workspace::HostDomain::Node => {
+                status::write_raw(&mut bytes, single, false)?;
+            }
+        },
+        StatusQueryOutput::Cluster(cluster) => {
+            graph::write_raw(&mut bytes, cluster, false)?;
+        }
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Builds structured `(title, detail_lines, optional Root: tree)` for the bordered dynamic status
+/// panel embedded in Node `attach` TUI (positioned between logs and the command input box).
+pub(crate) fn framed_panel_content(
+    status_output: &StatusQueryOutput,
+    _focused_status: Option<&FullStatusOutput>,
+    _active_route: Option<&[String]>,
+    remote: Option<&RemoteInfo>,
     updated_at: &str,
-) -> (Line<'static>, Vec<Line<'static>>) {
+) -> FramedStatusPanel {
     let root = root_status(status_output);
     let mut root_lines = to_tui_lines(status::styled_lines(root, remote));
     let mut title = if root_lines.is_empty() {
@@ -83,16 +147,19 @@ pub(crate) fn framed_panel_content(
         tui_style(Role::Muted),
     ));
 
-    let mut body = root_lines;
-    if let StatusQueryOutput::Cluster(cluster) = status_output {
-        body.push(Line::default());
-        body.push(Line::from(Span::styled(
-            "Cluster:",
-            tui_style(Role::Important),
-        )));
-        body.extend(to_tui_lines(graph::styled_tree_lines(&cluster.graph)));
+    let tree = match status_output {
+        StatusQueryOutput::Cluster(cluster) => Some(FramedClusterTree {
+            root_header: Line::from(Span::styled("Root:", tui_style(Role::Important))),
+            rows: to_tui_lines(graph::styled_tree_lines(&cluster.graph)),
+            active_row: None,
+        }),
+        StatusQueryOutput::Single(_) => None,
+    };
+    FramedStatusPanel {
+        title,
+        detail_lines: root_lines,
+        tree,
     }
-    (title, body)
 }
 
 /// Runs the auto-sized, borderless inline Ratatui monitor (`Viewport::Inline`), capped at half

@@ -52,7 +52,7 @@ pub(super) fn write_console(
 
 /// Builds semantic styled lines for a Velocity node status block, shared by static Console
 /// output and dynamic inline TUI rendering.
-pub(super) fn styled_lines(
+pub(crate) fn styled_lines(
     status: &FullStatusOutput,
     remote: Option<&RemoteInfo>,
 ) -> Vec<StyledLine> {
@@ -257,7 +257,7 @@ fn push_process_lines(lines: &mut Vec<StyledLine>, process: &LiveProcessStatus) 
     }
 }
 
-pub(super) fn write_raw(
+pub(crate) fn write_raw(
     output: &mut impl Write,
     status: &FullStatusOutput,
     headers: bool,

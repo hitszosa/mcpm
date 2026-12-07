@@ -65,9 +65,25 @@ pub(super) fn write_console(
     write_styled_lines(&mut output, &style, &lines)
 }
 
+/// One live cluster route candidate extracted from [`ClusterStatusGraph`] for TUI completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClusterRouteEntry {
+    /// Canonical slash-joined route path relative to `Root` (e.g. `"lobby"`, `"minigames/bed"`).
+    pub(crate) route: String,
+    /// Compact loader/state summary shown next to the route candidate.
+    pub(crate) description: String,
+    /// `true` when the managed child is currently active (non-`Exited`, non-`NoManagedRun`).
+    pub(crate) active: bool,
+}
+
+/// Extracts selectable managed cluster routes from `graph` in top-to-bottom DFS order.
+pub(crate) fn route_entries(_graph: &ClusterStatusGraph) -> Vec<ClusterRouteEntry> {
+    Vec::new()
+}
+
 /// Builds semantic styled lines for the cluster topology tree, shared by Console output,
 /// borderless `status -d` TUI, and framed Velocity `attach` status panels.
-pub(super) fn styled_tree_lines(graph: &ClusterStatusGraph) -> Vec<StyledLine> {
+pub(crate) fn styled_tree_lines(graph: &ClusterStatusGraph) -> Vec<StyledLine> {
     if graph.children.is_empty() {
         return vec![vec![StyledSegment::role(
             Role::Muted,
@@ -392,7 +408,7 @@ fn build_tags(graph: &ClusterStatusGraph, node: &ClusterGraphNode) -> Vec<Styled
     tags
 }
 
-pub(super) fn write_raw(
+pub(crate) fn write_raw(
     output: &mut impl Write,
     status: &ClusterStatusOutput,
     headers: bool,

@@ -664,7 +664,7 @@ fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::server::attach::debug;
+    use crate::display::attach::debug;
     use kacco::operations::shim::{NodeStage, RconStatus, ServerStage};
 
     const SERVER_DONE: RuntimeState = RuntimeState::Server {

@@ -29,7 +29,7 @@ use std::{
     time::Instant,
 };
 
-use super::{format_exit, log, text};
+use crate::display::server::{format_exit, log, text};
 use text::sanitize_field;
 
 mod debug;
@@ -854,12 +854,23 @@ impl Display {
         let panel = suggestions::render::panel(&frame);
         let node_status = if self.channel.domain() == HostDomain::Node {
             self.node_status.as_ref().map(|(status_out, updated_at)| {
-                let (title, lines) = crate::display::node::dynamic_status::framed_panel_content(
+                let panel = crate::display::node::dynamic_status::framed_panel_content(
                     status_out,
+                    None,
+                    None,
                     self.remote.as_ref(),
                     updated_at,
                 );
-                inline::NodeStatusView { title, lines }
+                let mut lines = panel.detail_lines;
+                if let Some(tree) = panel.tree {
+                    lines.push(Line::default());
+                    lines.push(tree.root_header);
+                    lines.extend(tree.rows);
+                }
+                inline::NodeStatusView {
+                    title: panel.title,
+                    lines,
+                }
             })
         } else {
             None

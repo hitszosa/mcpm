@@ -21,7 +21,7 @@ pub(crate) mod stop;
 pub(crate) mod wait;
 
 /// Platform modifier key name (`Option` on macOS, `Alt` elsewhere) used by inline attach resize help.
-pub(crate) use crate::display::server::attach::modifier_name;
+pub(crate) use crate::display::attach::modifier_name;
 
 /// The registered workspace directory that a managed command targets (`[PATH]`).
 #[derive(Debug, Args)]

@@ -24,7 +24,7 @@ use super::{
 use crate::{
     commands::{CommandOutcome as Exit, execution::Runtime},
     display::{
-        server::attach::{Display, SendDecision, help_page_count},
+        attach::{Display, SendDecision, help_page_count},
         workspace::format_exit,
     },
     server::RemoteInfo,

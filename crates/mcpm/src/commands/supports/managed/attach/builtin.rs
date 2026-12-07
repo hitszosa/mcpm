@@ -1,6 +1,6 @@
 //! Attach `@` built-in command registry, hint metadata, and command-head dispatcher.
 
-use crate::display::server::attach::{BuiltinHint, BuiltinSyntax, ValidityPolicy};
+use crate::display::attach::{BuiltinHint, BuiltinSyntax, ValidityPolicy};
 use kacco::workspace::HostDomain;
 
 /// Parsed frontend `@` built-in command ready for execution.

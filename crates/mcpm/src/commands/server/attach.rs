@@ -18,7 +18,7 @@ use crate::{
 
 /// Builds attachment behavior, built-in commands, hints, input rules, and mode notes.
 fn after_help() -> clap::builder::StyledStr {
-    let modifier = crate::display::server::attach::modifier_name();
+    let modifier = crate::display::attach::modifier_name();
     let mut help = Help::new();
     help.section(
         "Modes",

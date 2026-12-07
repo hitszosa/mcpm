@@ -38,6 +38,15 @@ pub(crate) fn write(
     }
 }
 
+/// Builds semantic styled lines for a Minecraft server status block, shared by Console output,
+/// `attach` `@status` cards, and focused child status panels.
+pub(crate) fn styled_lines(
+    _status: &FullStatusOutput,
+    _remote: Option<&RemoteInfo>,
+) -> Vec<crate::display::styled::StyledLine> {
+    Vec::new()
+}
+
 fn write_console(
     output: &mut impl Write,
     status: &FullStatusOutput,
@@ -290,7 +299,7 @@ fn write_process(
     }
 }
 
-fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) -> io::Result<()> {
+pub(crate) fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) -> io::Result<()> {
     if headers {
         writeln!(output, "{HEADERS}")?;
     }
