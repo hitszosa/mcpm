@@ -7,9 +7,8 @@ use std::{
 
 use kacco::operations::shim::{
     Channel, Communication, CrashReportType, DetectedCrashReport, ExitReason, FullStatusOutput,
-    FullStatusSnapshot, LaunchOrigin, LiveEndpoints, LiveProcessStatus, NetworkStatus,
-    PlannedPort, RconStatus, RuntimeChannel, RuntimeState, ServerObservedEndpoints,
-    ServerPortSource, ServerStage, State,
+    FullStatusSnapshot, LiveEndpoints, LiveProcessStatus, NetworkStatus, PlannedPort, RconStatus,
+    RuntimeChannel, RuntimeState, ServerObservedEndpoints, ServerPortSource, ServerStage, State,
 };
 use kacco_lib::local::mc::server::properties::RconEndpointConfig;
 use kacco_rich::Role;
@@ -19,7 +18,10 @@ use crate::{
         console::ConsoleWriter,
         style::{OutputStyle, text, tsv},
         styled::{StyledLine, StyledSegment, write_styled_lines},
-        workspace::{exit_label, raw_origin, server_port_source, sockets, uptime},
+        workspace::{
+            exit_label, push_origin_segments, raw_origin, server_port_source, sockets, state_role,
+            uptime,
+        },
     },
     server::RemoteInfo,
     terminal,
@@ -134,19 +136,7 @@ pub(crate) fn styled_lines(
     ]);
 
     let mut origin_line = vec![StyledSegment::role(Role::Muted, "Origin:    ")];
-    match &full.snapshot.origin {
-        LaunchOrigin::Direct => origin_line.push(StyledSegment::role(Role::Muted, "direct")),
-        LaunchOrigin::Cluster { parent, route, .. } => {
-            origin_line.push(StyledSegment::role(Role::Normal, "cluster"));
-            push_sep(&mut origin_line);
-            origin_line.push(StyledSegment::role(Role::Normal, text(route)));
-            origin_line.push(StyledSegment::plain(" "));
-            origin_line.push(StyledSegment::role(
-                Role::Muted,
-                format!("({})", text(&parent.to_string_lossy())),
-            ));
-        }
-    }
+    push_origin_segments(&mut origin_line, &full.snapshot.origin);
     lines.push(origin_line);
 
     if let Some(crash_reports) = state_crash_reports(&full.snapshot.state) {
@@ -200,18 +190,6 @@ fn write_console(
         &OutputStyle::new(),
         &styled_lines(status, remote),
     )
-}
-
-const fn state_role(state: &State) -> Role {
-    match state {
-        State::Running { .. } => Role::Success,
-        State::Stopping { .. } | State::Restarting { .. } => Role::Warning,
-        State::Killing => Role::Danger,
-        State::Exited {
-            reason: ExitReason::Exited,
-        } => Role::Muted,
-        State::Exited { .. } => Role::Danger,
-    }
 }
 
 fn push_sep(line: &mut StyledLine) {

@@ -2,6 +2,10 @@
 
 use std::io::{self, Write};
 
+use kacco::{
+    operations::{shim::FullStatusOutput, status::StatusQueryOutput},
+    workspace::HostDomain,
+};
 use kacco_rich::Role;
 use owo_colors::{DynColors, Effect, Style as OwoStyle, XtermColors};
 use ratatui::{
@@ -13,7 +17,15 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::{display::server::text::sanitize_field, theme::widgets::style};
+use crate::{
+    display::{
+        node,
+        server::{status as server_status, text::sanitize_field},
+        styled::{StyledLine, to_tui_lines},
+    },
+    server::RemoteInfo,
+    theme::widgets::style,
+};
 
 const ALL_ROLES: [Role; 9] = [
     Role::Primary,
@@ -27,6 +39,54 @@ const ALL_ROLES: [Role; 9] = [
     Role::Code,
 ];
 
+/// Builds semantic styled lines for a single Server or Node [`FullStatusOutput`].
+pub(super) fn full_status_styled_lines(
+    status: &FullStatusOutput,
+    remote: Option<&RemoteInfo>,
+) -> Vec<StyledLine> {
+    match status.domain() {
+        HostDomain::Server => server_status::styled_lines(status, remote),
+        HostDomain::Node => node::status::styled_lines(status, remote),
+    }
+}
+
+/// Builds semantic TUI lines for any [`StatusQueryOutput`] (Server, Node, or Cluster),
+/// shared by `@status` cards in `attach`.
+pub(super) fn status_card_lines(
+    status_output: &StatusQueryOutput,
+    remote: Option<&RemoteInfo>,
+) -> Vec<Line<'static>> {
+    match status_output {
+        StatusQueryOutput::Single(single) => {
+            to_tui_lines(full_status_styled_lines(single, remote))
+        }
+        StatusQueryOutput::Cluster(cluster) => {
+            let mut lines = to_tui_lines(node::status::styled_lines(&cluster.root, remote));
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled("Root:", style(Role::Important))));
+            lines.extend(to_tui_lines(node::graph::styled_tree_lines(&cluster.graph)));
+            lines
+        }
+    }
+}
+
+/// Formats any [`StatusQueryOutput`] into its canonical Raw TSV text (without trailing newline).
+pub(super) fn status_raw_text(status_output: &StatusQueryOutput) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    match status_output {
+        StatusQueryOutput::Single(single) => match single.domain() {
+            HostDomain::Server => server_status::write_raw(&mut bytes, single, false)?,
+            HostDomain::Node => node::status::write_raw(&mut bytes, single, false)?,
+        },
+        StatusQueryOutput::Cluster(cluster) => {
+            node::graph::write_raw(&mut bytes, cluster, false)?;
+        }
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
+}
+
 /// Builds a framed RCON / stdin / Control response page widget and its required height.
 pub(super) fn response<'a>(
     label: &str,
@@ -36,7 +96,7 @@ pub(super) fn response<'a>(
     width: u16,
     first: bool,
     last: bool,
-) -> (Paragraph<'a>, u16, Role) {
+) -> (Paragraph<'a>, u16) {
     let mut borders = Borders::LEFT | Borders::RIGHT;
     if first {
         borders |= Borders::TOP;
@@ -75,7 +135,7 @@ pub(super) fn response<'a>(
         .line_count(width)
         .max(usize::from(first) + usize::from(last) + 1)
         .min(u16::MAX as usize) as u16;
-    (paragraph, height, role)
+    (paragraph, height)
 }
 
 /// Builds a framed `Status` card widget (`Status` or `Status: <label>`) with `Role::Primary` borders.
@@ -200,7 +260,7 @@ pub(super) fn console_response(
     first: bool,
     last: bool,
 ) -> io::Result<()> {
-    let (widget, height, _) = response(label, name, origin, text, width.max(3), first, last);
+    let (widget, height) = response(label, name, origin, text, width.max(3), first, last);
     let mut buffer = Buffer::empty(Rect::new(0, 0, width.max(3), height));
     widget.render(buffer.area, &mut buffer);
     write_buffer(output, &buffer, color)
@@ -271,6 +331,7 @@ pub(super) fn console_switch_divider(
 /// Serializes a rendered Ratatui [`Buffer`] to Console output using `owo_colors` / `crate::theme`,
 /// preserving all semantic [`Role`] styles as well as custom loader foreground colors.
 fn write_buffer(output: &mut impl Write, buffer: &Buffer, color: bool) -> io::Result<()> {
+    let palette = color.then(build_role_palette);
     for row in buffer.content.chunks(buffer.area.width.max(1) as usize) {
         let mut skip = 0;
         for cell in row {
@@ -278,7 +339,9 @@ fn write_buffer(output: &mut impl Write, buffer: &Buffer, color: bool) -> io::Re
                 skip -= 1;
                 continue;
             }
-            if color && let Some(owo) = cell_owo_style(cell) {
+            if let Some(palette) = palette.as_ref()
+                && let Some(owo) = cell_owo_style(cell, palette)
+            {
                 write!(output, "{}", owo.style(cell.symbol()))?;
             } else {
                 output.write_all(cell.symbol().as_bytes())?;
@@ -290,7 +353,20 @@ fn write_buffer(output: &mut impl Write, buffer: &Buffer, color: bool) -> io::Re
     Ok(())
 }
 
-fn cell_owo_style(cell: &Cell) -> Option<OwoStyle> {
+type RolePalette = [(Role, Option<RatatuiColor>, bool); ALL_ROLES.len()];
+
+fn build_role_palette() -> RolePalette {
+    ALL_ROLES.map(|role| {
+        let role_style = style(role);
+        (
+            role,
+            role_style.fg,
+            role_style.add_modifier.contains(Modifier::DIM),
+        )
+    })
+}
+
+fn cell_owo_style(cell: &Cell, palette: &RolePalette) -> Option<OwoStyle> {
     let bold = cell.modifier.contains(Modifier::BOLD);
     let dim = cell.modifier.contains(Modifier::DIM);
     let underlined = cell.modifier.contains(Modifier::UNDERLINED);
@@ -301,7 +377,7 @@ fn cell_owo_style(cell: &Cell) -> Option<OwoStyle> {
             return None;
         }
         OwoStyle::new()
-    } else if let Some(role) = match_semantic_role(cell.fg, dim) {
+    } else if let Some(role) = match_semantic_role(palette, cell.fg, dim) {
         crate::theme::console(role)
             .remove_effect(Effect::Bold)
             .remove_effect(Effect::Dimmed)
@@ -324,19 +400,14 @@ fn cell_owo_style(cell: &Cell) -> Option<OwoStyle> {
     Some(result)
 }
 
-fn match_semantic_role(fg: RatatuiColor, dim: bool) -> Option<Role> {
-    ALL_ROLES
+fn match_semantic_role(palette: &RolePalette, fg: RatatuiColor, dim: bool) -> Option<Role> {
+    palette
         .iter()
-        .copied()
-        .find(|role| {
-            let role_style = style(*role);
-            role_style.fg == Some(fg) && role_style.add_modifier.contains(Modifier::DIM) == dim
-        })
+        .find_map(|&(role, role_fg, role_dim)| (role_fg == Some(fg) && role_dim == dim).then_some(role))
         .or_else(|| {
-            ALL_ROLES
+            palette
                 .iter()
-                .copied()
-                .find(|role| style(*role).fg == Some(fg))
+                .find_map(|&(role, role_fg, _)| (role_fg == Some(fg)).then_some(role))
         })
 }
 

@@ -240,7 +240,7 @@ impl Screen {
         last: bool,
     ) -> io::Result<()> {
         let width = self.terminal.size()?.width.max(1);
-        let (widget, height, _) = cards::response(label, name, origin, text, width, first, last);
+        let (widget, height) = cards::response(label, name, origin, text, width, first, last);
         self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
     }
     pub fn status_card(&mut self, label: Option<&str>, lines: Vec<Line<'_>>) -> io::Result<()> {

@@ -285,7 +285,10 @@ fn push_node_segments(
     } else if node.flag == GraphNodeFlag::Error {
         line.push(StyledSegment::role(Role::Danger, "Error"));
     } else if let Some(state) = &node.state {
-        line.push(StyledSegment::role(super::status::state_role(state), state.label()));
+        line.push(StyledSegment::role(
+            crate::display::workspace::state_role(state),
+            state.label(),
+        ));
         if matches!(state, State::Running { .. } | State::Stopping { .. })
             && let Some(stage) = node.stage.as_deref()
         {

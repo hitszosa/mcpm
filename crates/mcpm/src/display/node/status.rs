@@ -6,9 +6,9 @@ use std::{
 };
 
 use kacco::operations::shim::{
-    ExitReason, FullStatusOutput, FullStatusSnapshot, LaunchOrigin, LiveEndpoints,
-    LiveProcessStatus, NetworkStatus, NodeObservedEndpoints, NodePortSource, NodeStage,
-    PlannedPort, RuntimeState, State,
+    ExitReason, FullStatusOutput, FullStatusSnapshot, LiveEndpoints, LiveProcessStatus,
+    NetworkStatus, NodeObservedEndpoints, NodePortSource, NodeStage, PlannedPort, RuntimeState,
+    State,
 };
 use kacco_rich::Role;
 
@@ -17,7 +17,10 @@ use crate::{
     display::{
         console::ConsoleWriter,
         style::{OutputStyle, text, tsv},
-        workspace::{exit_label, format_exit, node_port_source, raw_origin, sockets, uptime},
+        workspace::{
+            exit_label, format_exit, node_port_source, push_origin_segments, raw_origin, sockets,
+            state_role, uptime,
+        },
     },
     server::RemoteInfo,
     terminal,
@@ -48,18 +51,6 @@ pub(super) fn write_console(
     let mut output = ConsoleWriter::new(output);
     let lines = styled_lines(status, remote);
     write_styled_lines(&mut output, &style, &lines)
-}
-
-pub(super) const fn state_role(state: &State) -> Role {
-    match state {
-        State::Running { .. } => Role::Success,
-        State::Stopping { .. } | State::Restarting { .. } => Role::Warning,
-        State::Killing => Role::Danger,
-        State::Exited {
-            reason: ExitReason::Exited,
-        } => Role::Muted,
-        State::Exited { .. } => Role::Danger,
-    }
 }
 
 pub(super) const fn node_stage_display(stage: NodeStage) -> (&'static str, Role) {
@@ -169,21 +160,7 @@ pub(crate) fn styled_lines(
     ]);
 
     let mut origin_line = vec![StyledSegment::role(Role::Muted, "Origin:     ")];
-    match &full.snapshot.origin {
-        LaunchOrigin::Direct => origin_line.push(StyledSegment::role(Role::Muted, "direct")),
-        LaunchOrigin::Cluster { parent, route, .. } => {
-            origin_line.push(StyledSegment::role(Role::Normal, "cluster"));
-            origin_line.push(StyledSegment::plain(" "));
-            origin_line.push(StyledSegment::role(Role::Muted, "·"));
-            origin_line.push(StyledSegment::plain(" "));
-            origin_line.push(StyledSegment::role(Role::Normal, text(route)));
-            origin_line.push(StyledSegment::plain(" "));
-            origin_line.push(StyledSegment::role(
-                Role::Muted,
-                format!("({})", text(&parent.to_string_lossy())),
-            ));
-        }
-    }
+    push_origin_segments(&mut origin_line, &full.snapshot.origin);
     lines.push(origin_line);
 
     if let Some(live) = &full.live {

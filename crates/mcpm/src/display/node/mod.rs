@@ -5,6 +5,10 @@ pub(crate) mod graph;
 pub(crate) mod reload;
 pub(crate) mod status;
 
+pub(super) use crate::display::styled::{
+    StyledLine, StyledSegment, to_tui_line, to_tui_lines, write_styled_lines,
+};
+
 use std::io::{self, Write};
 
 use kacco::operations::node::{
@@ -523,7 +527,3 @@ const fn secret_status_raw(status: ForwardingSecretStatus) -> &'static str {
         ForwardingSecretStatus::OutsideWorkspace => "outside_workspace",
     }
 }
-
-pub(super) use crate::display::styled::{
-    StyledLine, StyledSegment, to_tui_line, to_tui_lines, write_styled_lines,
-};

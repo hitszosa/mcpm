@@ -635,15 +635,14 @@ impl Display {
     }
     pub fn status_output(&mut self, label: Option<&str>, status: &StatusQueryOutput) -> Result<()> {
         if self.raw {
-            let raw = crate::display::node::dynamic_status::status_raw_text(status)?;
+            let raw = cards::status_raw_text(status)?;
             let source = match label.filter(|value| !value.is_empty()) {
                 Some(value) => format!("status: {}", sanitize_field(value)),
                 None => "status".to_owned(),
             };
             return self.notice(&source, &raw);
         }
-        let lines =
-            crate::display::node::dynamic_status::status_card_lines(status, self.remote.as_ref());
+        let lines = cards::status_card_lines(status, self.remote.as_ref());
         if let Some(screen) = &mut self.screen {
             screen.status_card(label, lines)?;
         } else {
@@ -670,15 +669,25 @@ impl Display {
     pub fn error(&mut self, source: &str, error: &anyhow::Error) -> Result<()> {
         let (report, error_remote) = crate::diagnostics::capture(error);
         let remote = error_remote || self.remote.is_some();
+        let mut lines = crate::display::error::lines(&report, remote);
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
         if let Some(screen) = &mut self.screen {
-            for raw_line in crate::display::error::lines(&report, remote) {
-                screen.line(styled_error_line(source, &raw_line))?;
+            for raw_line in lines {
+                if raw_line.trim().is_empty() {
+                    screen.line(Line::default())?;
+                } else {
+                    screen.line(styled_error_line(source, &raw_line))?;
+                }
             }
             return Ok(());
         }
         if self.raw {
-            for raw_line in crate::display::error::lines(&report, remote) {
-                self.notice(source, &raw_line)?;
+            for raw_line in lines {
+                if !raw_line.trim().is_empty() {
+                    self.notice(source, &raw_line)?;
+                }
             }
             return Ok(());
         }
@@ -1075,10 +1084,21 @@ impl Display {
         let panel = suggestions::render::panel(&frame);
         let node_status = if self.cluster_session || self.channel.domain() == HostDomain::Node {
             self.cluster_status.as_ref().map(|snapshot| {
+                let focus = match self.active_route.as_deref() {
+                    Some(route) if !route.is_empty() => {
+                        let details = snapshot.focused.as_ref().map(|focused| {
+                            cards::full_status_styled_lines(focused, self.remote.as_ref())
+                        });
+                        crate::display::node::dynamic_status::FramedPanelFocus::Child {
+                            route,
+                            details,
+                        }
+                    }
+                    _ => crate::display::node::dynamic_status::FramedPanelFocus::Root,
+                };
                 crate::display::node::dynamic_status::framed_panel_content(
                     &snapshot.root,
-                    snapshot.focused.as_ref(),
-                    self.active_route.as_deref(),
+                    focus,
                     self.remote.as_ref(),
                     &snapshot.updated_at,
                 )
