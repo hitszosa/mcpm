@@ -3,6 +3,7 @@
 use kacco_macros::ConfigFields;
 use serde::{Deserialize, Serialize};
 
+use super::ClusterConfig;
 pub use crate::local::java::command::JavaEntry;
 pub use crate::local::managed::jvm::{Collector, Java, Platform, Process};
 use crate::local::managed::restart::RestartPolicy;
@@ -40,6 +41,9 @@ pub struct NodeConfig {
     )]
     #[config(skip)]
     pub restart_on: RestartPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[config(skip)]
+    pub cluster: Option<ClusterConfig>,
 }
 
 impl NodeConfig {
@@ -53,6 +57,7 @@ impl NodeConfig {
             jvm: NodeJvm::default(),
             proxy: NodeProxy::default(),
             restart_on: RestartPolicy::default(),
+            cluster: None,
         }
     }
 }

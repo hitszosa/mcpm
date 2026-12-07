@@ -461,16 +461,15 @@ pub(super) fn remove_obsolete_command_databases(directory: &Path) -> Result<()> 
         let Some(rest) = name.strip_prefix("commands-") else {
             continue;
         };
-        let Some((id, suffix)) = rest.split_at_checked(36) else {
-            continue;
-        };
-        if uuid::Uuid::parse_str(id).is_err() {
-            continue;
-        }
-        if suffix.is_empty() && entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())
-                .context("failed to remove completed command history")?;
-        } else if [".sqlite", ".sqlite-journal", ".sqlite-wal", ".sqlite-shm"].contains(&suffix) {
+        if entry.file_type()?.is_dir() {
+            if is_valid_run_id(rest) {
+                std::fs::remove_dir_all(entry.path())
+                    .context("failed to remove completed command history")?;
+            }
+        } else if let Some((id, suffix)) = rest.split_at_checked(36)
+            && uuid::Uuid::parse_str(id).is_ok()
+            && [".sqlite", ".sqlite-journal", ".sqlite-wal", ".sqlite-shm"].contains(&suffix)
+        {
             std::fs::remove_file(entry.path())
                 .with_context(|| format!("failed to remove completed command database {name}"))?;
         }

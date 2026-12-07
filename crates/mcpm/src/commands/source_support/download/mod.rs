@@ -318,13 +318,12 @@ pub(in crate::commands) fn run_server_download(
     let (common, output, query) = args.prepare()?;
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
-        let (executor, path, _) = ssh.create_executor(Some(server)).await?;
-        let path = path.context("server mods source download requires a server path")?;
+        let resolved = ssh.connect_workspace(server).await?;
         run_at(
             common,
             query,
-            output.into_target(Some(make_context(path))),
-            &executor,
+            output.into_target(Some(make_context(resolved.path))),
+            &resolved.executor,
             "Downloaded",
             "download",
         )
@@ -360,17 +359,16 @@ pub(in crate::commands) fn run_server_install(
     };
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
-        let (executor, path, _) = ssh.create_executor(Some(server)).await?;
-        let path = path.context("server mods install requires a server path")?;
+        let resolved = ssh.connect_workspace(server).await?;
         run_at(
             common,
             query,
             Target::ServerMods {
-                server: path,
+                server: resolved.path,
                 default_version: !all_versions,
                 filename,
             },
-            &executor,
+            &resolved.executor,
             "Installed",
             "install",
         )

@@ -10,8 +10,11 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
 | `node.init` | Host | `Initialize { path, metadata, force, no_git, git, full_command, config }` | `StreamingOutput<InitEvent>` |
 | `node.init.prepare_remote` | Host | `PrepareRemoteInput { path, no_git, git, full_command }` | `Initialized` |
 | `node.info` | Host | `InfoInput { path, full_command }` | `NodeInfo` |
+| `node.reload` | Host | `ReloadInput { server, expected_domain, no_start }` | `ReloadOutput` |
+| `cluster.resolve_child` | Host | `ResolveChildInput { root, raw, segments }` | `ResolvedClusterChild { target, parent, route }` |
+| `status.query` | Host（统一路由） | `StatusQueryInput { server, expected_domain, no_graph }` | `StatusQueryOutput::{Single, Cluster}` |
 
-面向 `Server` 与 `Node` 自动路由的统一检查操作见 [`info`](../workspace.md#统一-host-infooperationsinfoinfo)。
+面向 `Server` 与 `Node` 自动路由的统一检查操作见 [`info`](../workspace.md#统一-host-infooperationsinfoinfo)；托管启动（`shim.launch`，含 `no_cluster` 与 `LaunchEvent::ClusterIssue`）见[托管 Shim 与运行时](../shim.md)。
 
 ## `node.new`
 
@@ -64,7 +67,40 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
 | `identity` | `NodeIdentity` | `Velocity { version, build }` 或 `Unrecognized` |
 | `configuration` | `ConfigurationFiles` | `{ node_toml: bool }` |
 | `velocity_toml` | `VelocityTomlStatus` | `Missing`、`Invalid { reason }` 或 `Loaded(VelocityTomlSummary)` |
+| `cluster` | `Option<NodeClusterSummary>` | 从 `node.toml` 静态提取的 `[cluster]` 摘要（`port_range`、`auto_start`、`on_stop`、`host`、`try_order`、`servers`），不探测进程 |
 | `start` | `Option<StartCommand>` | 当 `full_command = true` 且 `node.toml` 存在时填充 |
+
+## Velocity 集群编排（`kacco::cluster`）
+
+当 Velocity 节点的 `node.toml` 配置了 `[cluster]` 且 `shim.launch` 传入 `no_cluster = false` 时，`kacco::cluster` 在目标 Host 单次调用内完成严格单层自治（1-hop）的递归编排后再启动父节点独立 `shim`：
+
+| 模块 | 职责 |
+| --- | --- |
+| `cluster::port` | 受管子服状态门禁（仅放行稳态 `Running(planned_port)` 与完全停止 `Stopped`，拒绝 `Restarting`/`Stopping`/`Killing` 及无 `planned_port` 的运行实例）、离线确定性端口读取（复用 Server/Node `read_configured_port`）以及基于 `TcpListeners::listening_ports` 的宿主机监听端口快照，供 `auto` 内存扣减挑选端口（零端口锁文件）。 |
+| `cluster::launch` | 维护内存递归上下文 `ClusterLaunchCtx { ancestors, used_ports }`，执行零副作用 `ensure_inactive_readonly` 入口门禁、拒绝 `Kind::Remote` 与同层同路径 `port`/`onStop` 冲突、按 4 级优先级键（`(0) 显式端口 Server` → `(1) 显式端口 Node` → `(2) auto Node` → `(3) auto Server`）随到随查处理直接子服、落盘 `sync_velocity_toml` 与 `.mcpm/run/cluster-state.json`、拦截环路（含对已运行子 `Node` 的只读回环检查）、单子服失败不回滚并通过 `LaunchEvent::ClusterIssue` 向上冒泡，同时承载单层 `reload_node` 与面向 `LaunchInput.cluster_child` 的单子服集群感知启动 `launch_cluster_child`。 |
+| `cluster::resolve` | 负责 `@route[/subroute...]` 语法解析（`parse_child_selector`）与 Host 侧只读逐跳寻址（`resolve_child`），强制校验沿途所有父级 Velocity 节点均处于 `State::Running`，并拦截不存在路由、非 Node 中间节点、External 路由与环路。 |
+| `cluster::graph` | 按需只读 DFS 拓扑图采集器，构建 `ClusterStatusGraph`（`root_path`、`root_loader`、`root_routes`、`children`、`shared_targets`），识别环路（`GraphNodeFlag::Cycle`）、折叠共享 DAG 节点（`GraphNodeFlag::Shared`）、对比 `planned_addr` 与 `velocity.toml` 路由地址判定漂移（`GraphNodeFlag::Drift`），并汇总离线/错误状态、Loader 标识、`spawned_by_parent` 与子服 `LaunchOrigin`。 |
+
+## `node.reload`
+
+单层 Velocity 节点热重载（`operations::node::reload::Reload`，`ID = "node.reload"`）：
+
+- 严格限定 `HostDomain::Node`（对 Minecraft 服务端工作区返回 `WorkspaceError::DomainMismatch`）。
+- **未配 `[cluster]`**：要求代理当前处于 `State::Running`，直接向其 `stdin` 投递 `velocity reload`。
+- **配置了 `[cluster]`**：
+  - 复用同一套单层规则检查与拉起直接 `[cluster.servers]` 子服（不自动级联 `reload` 已运行的子 Velocity；新拉起的子 Velocity 按常规递归 `launch_node` 启动）。
+  - 支持 `no_start = true`（跳过未运行子服，仅复用已运行子服）。
+  - 经 `sync_velocity_toml` 更新 `velocity.toml` 与 `.mcpm/cluster-routes.json`，并保护用户手写的非托管路由键。
+  - 若父节点当前处于活跃运行态，同步刷新 `.mcpm/run/cluster-state.json`（保留既有 `spawned_run_id` 归属并移出已删配置项）；未运行时跳过写运行账本。
+  - 若代理处于 `State::Running`，向 `stdin` 投递 `velocity reload` 并返回 `ReloadOutput { server, cluster_configured, proxy_running, reloaded_proxy, routes, issues }`。
+
+## `status.query`
+
+统一 Host 状态查询操作（`operations::status::Query`，`ID = "status.query"`），在保持 `shim.full_status` 严格单实例纯粹性的前提下，以单次 Host 往返完成单实例或集群拓扑状态查询：
+
+- 对 `HostDomain::Server` 传入 `no_graph = true` 时直接报错拒绝。
+- 面向 Minecraft 服务端、未配置 `[cluster]` 的 Velocity 节点或 `no_graph = true` 时返回 `StatusQueryOutput::Single(FullStatusOutput)`。
+- 面向配置了 `[cluster]` 的 Velocity 节点且 `no_graph = false` 时返回 `StatusQueryOutput::Cluster(ClusterStatusOutput { root, graph })`。
 
 ## `kacco_lib::local::node` 模块结构
 
@@ -72,8 +108,8 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
 | --- | --- |
 | `local::node`（`mod.rs`） | `NodeWorkspace`（`load`、`inspect`、`create`、`replace`、`save_locked`）、`VELOCITY_JAR = "velocity.jar"`、`inspect_metadata`、`require_current_metadata`。 |
 | `local::node::metadata` | `<meta_dir>/node.json` v1 唯一编解码器（`NodeMetadata`、`NodeIdentity::{Velocity { version, build }, Unrecognized}`）。拒绝未知字段、未知类型、空/首尾空白/含 NUL 字符串，以及 `unrecognized` 携带 `version`/`build`。 |
-| `local::node::config` | `node.toml` v1 唯一编解码器（`NodeConfig`、`NodeJvm`、`NodeProxy`）、`NodeOverrides`（`ConfigFields`）、基于 `toml_edit` AST 的 `node.template.toml` 渲染器、经 `local::managed::journal` 的 2 文件原子发布（`commit`）、`prepare_launch_with_defaults` 与 `describe_with_java`。 |
-| `local::node::velocity_toml` | 最小容错只读检查器（`read_summary`、`read_bind_port`），仅提取 `bind`/`bind_port`、`player-info-forwarding-mode`、`forwarding-secret-file` 存在状态（`ForwardingSecretStatus::{Present, Missing, OutsideWorkspace}`，含规范路径与符号链接越界检测，绝不读取密钥内容）以及 `[servers]` 子服名与 `try` 顺序。 |
+| `local::node::config` | `node.toml` v1 唯一编解码器（`NodeConfig`、`NodeJvm`、`NodeProxy` 及 `config/cluster.rs` 中领域中立的 `ClusterConfig`/`ClusterPortPolicy`/`OnStopPolicy`）、`NodeOverrides`（`ConfigFields`）、基于 `toml_edit` AST 的 `node.template.toml` 渲染器、2 文件原子发布（`commit`）、`prepare_launch_with_defaults`、`describe_with_java` 与冷态确定性端口提取 `read_configured_port`。 |
+| `local::node::velocity_toml` | 最小容错只读检查器（`read_summary`、`read_servers`、`read_configured_bind_port`、`read_bind_port`）及统一无损路由同步器（`velocity_toml/sync.rs`：首次缺失时从 JAR 提取 `default-velocity.toml` 并清默认示例 `[servers]`/`[forced-hosts]`、`<meta_dir>/cluster-routes.json` 唯一编解码、大小写不敏感保护非托管键、IPv6 `[host]:port` 格式化及 `WorkspaceLock` 写锁下的 `[servers].try` 收敛落盘）。 |
 
 ### `NodeConfig` 校验与发布不变量
 

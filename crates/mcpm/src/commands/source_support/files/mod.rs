@@ -217,9 +217,9 @@ pub(in crate::commands) fn run_server(
 ) -> Result<()> {
     let prepared = args.prepare()?;
     let runtime = crate::commands::execution::Runtime::new()?;
-    let (executor, path, _) = runtime.block_on(ssh.create_executor(Some(server_path)))?;
-    let context = make_context(path.expect("server source path"));
-    run_prepared(prepared, &executor, Some(context))
+    let resolved = runtime.block_on(ssh.connect_workspace(server_path))?;
+    let context = make_context(resolved.path);
+    run_prepared(prepared, &resolved.executor, Some(context))
 }
 
 fn run_prepared(

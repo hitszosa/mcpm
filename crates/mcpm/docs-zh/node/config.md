@@ -1,6 +1,6 @@
 # `node.toml` 配置参考
 
-`node.toml` 是本机 Velocity 节点工作区唯一的 mcpm 托管配置文件，统一声明 Java 运行时、启动入口、进程工作目录与环境变量、Netty/JVM 参数、单次启动代理命令行覆盖以及条件自动重启规则。
+`node.toml` 是本机 Velocity 节点工作区唯一的 mcpm 托管配置文件，统一声明 Java 运行时、启动入口、进程工作目录与环境变量、Netty/JVM 参数、单次启动代理命令行覆盖、条件自动重启规则以及可选的 `[cluster]` 集群编排。
 
 [English](../../docs/node/config.md)
 
@@ -55,6 +55,21 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 # multiplier = 2.0
 # reset_after = "5m"
 # max_consecutive = 5
+
+# Optional Velocity cluster management ([cluster] and [cluster.servers]).
+# Omit [cluster] to run this node as a standalone Velocity proxy.
+#
+# [cluster]
+# portRange = "30000-31000"             # Port pool for managed servers with port = "auto"
+# autoStart = true                      # Default true: launch stopped managed servers automatically
+# onStop = "owned"                      # Default "owned": "keep" | "owned" | "always"
+# host = "127.0.0.1"                    # Default host written to velocity.toml [servers]
+# try = ["lobby"]                       # Optional connection fallback order
+#
+# [cluster.servers]
+# lobby  = { path = "../lobby", port = "inherit" }
+# game   = { path = "../game", port = "auto" }
+# legacy = { address = "192.168.1.20:25565" }
 ```
 
 校验时会拒绝任何未知字段。
@@ -108,6 +123,37 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 | --- | --- | --- | --- |
 | `proxy.port` | 整数（`1`–`65535`） | `--port <PORT>` | 为本次启动覆盖 `velocity.toml` 中的 `bind` 端口。 |
 | `proxy.extraArguments` | 字符串数组 | 原样追加 | 附加 Velocity 启动参数（如 `["--haproxy-protocol"]`），追加在 `--port` 之后。 |
+
+### `[cluster]` 与 `[cluster.servers]`
+
+可选的同 Host 声明式集群拓扑配置。省略 `[cluster]` 时节点作为单实例 Velocity 运行。
+
+| 键 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `cluster.portRange` | 字符串 | 无 | 逗号分隔的单端口与闭区间（如 `"30000,30002,30010-30100"`），解析时去重合并为有序端口池供 `port = "auto"` 使用；任一子服使用 `port = "auto"` 且未配置子服级 `portRange` 时必填。 |
+| `cluster.autoStart` | 布尔值 | `true` | 已停止受管子服的默认行为：`true` 自动拉起；`false` 仅复用已在运行的子服。 |
+| `cluster.onStop` | 字符串 | `"owned"` | 父 Velocity 优雅停机时的默认子服关停策略：`"keep"`、`"owned"` 或 `"always"`。 |
+| `cluster.host` | 字符串 | `"127.0.0.1"` | 受管子服写入 `velocity.toml` `[servers]` 时的默认连接主机（IPv6 地址自动加方括号）。 |
+| `cluster.try` | 字符串数组 | 无 | 可选的 `[servers].try` 连接回退顺序，每项均须存在于 `[cluster.servers]`；省略时保留 `velocity.toml` 既有 `try`（并过滤掉不存在的路由键）。 |
+
+`[cluster.servers]` 以 Velocity 路由名为键，支持两类子服声明：
+
+- **受 mcpm 管理的本机工作区**（同一 Host 上的 Minecraft 服务端或嵌套 Velocity 节点；不支持 Remote workspace）：
+  - `path`（必填）：工作区路径，相对路径以当前节点根目录为基准解析。
+  - `port`（必填，无隐式默认值）：`"inherit"`（复用运行中端口，或按子服静态配置端口启动）、`"auto"`（复用运行中端口，或从有效 `portRange` 分配空闲端口）或显式整数 `1`–`65535`（要求运行于或拉起于该固定端口）。
+  - 可选子服级覆盖：`autoStart`、`onStop`、`host`、`portRange`。
+- **外部端点**（不受 mcpm 管理的网络地址，不参与拉起、端口分配与关服控制）：
+  - `address`（必填）：`host:port`（或 `[ipv6]:port`），直接写入 `velocity.toml` `[servers]`。
+
+校验与行为规则：
+
+- 路由键名不得为空、不得为保留名 `try`（大小写不敏感），且同层不得存在仅 ASCII 大小写不同的重复键。
+- 同一 `[cluster.servers]` 下多个键指向同一规范工作区路径时，其生效的 `port`、`onStop` 以及（当 `port = "auto"` 时）有效 `portRange` 策略必须一致。
+- `onStop` 策略仅在父节点**优雅停机**（`mcpm stop`、`@stop`、`Ctrl+C` 或取消待执行重启）时触发：
+  - `"keep"`：放生，不对子服做任何操作。
+  - `"owned"`：仅当该子服由当前父 Velocity 运行实例亲手拉起时，向其发送优雅停机指令。
+  - `"always"`：无论该受管子服由谁启动，只要仍在运行，均向其发送优雅停机指令。
+  - `mcpm kill`、父代理异常崩溃以及 `[[restart_on]]` 自动重启均**不会**关停集群子服。
 
 ## CLI 快捷参数与覆盖
 
@@ -163,7 +209,8 @@ Minecraft 崩溃报告专属匹配项（`"watchdog"` 与 `"other_crash"`）会�
 
 mcpm 负责 `node.toml` 与 `.mcpm/node.json`，原生代理配置由 Velocity 自行管理：
 
-- **不代生 `velocity.toml` 与 `forwarding.secret`**：`mcpm node new` 和 `mcpm node init` 不会创建或改写这两个文件；Velocity 会在首次启动时按当前版本的 `config-version` 原生生成。
-- **只读检查**：`node info` 容错读取 `<workingDirectory>/velocity.toml`，仅展示 `bind`、`player-info-forwarding-mode`、`[servers]` 子服名、`try` 顺序以及 `forwarding-secret-file`（默认 `forwarding.secret`）在工作区根目录内的存在状态（`present`、`missing` 或 `outside workspace`；Raw 下为 `outside_workspace`）。密钥文件内容绝不被读取或输出。
+- **单实例节点（未配置 `[cluster]`）**：`mcpm node new`、`mcpm node init` 与 `launch` 不会创建或改写 `velocity.toml` 或 `forwarding.secret`；Velocity 会在首次启动时按当前版本的 `config-version` 原生生成。
+- **集群节点（已配置 `[cluster]`）**：执行 `launch` 与 `reload` 时，若 `velocity.toml` 尚不存在且 `[entry]` 为 `type = "jar"`，mcpm 会从 JAR 内提取 `default-velocity.toml`（并清空其中的示例 `[servers]` 与 `[forced-hosts]` 表）作为底本；随后仅更新 `.mcpm/cluster-routes.json` 记录的托管路由键（若与用户手写的 `[servers]` 键发生大小写不敏感冲突则拒绝覆盖），并将 `[servers].try` 收敛为最终存在的路由键。`forwarding.secret` 仍由 Velocity 原生生成。
+- **只读检查**：`node info` 容错读取 `<workingDirectory>/velocity.toml`，仅展示 `bind`、`player-info-forwarding-mode`、`[servers]` 子服名、`try` 顺序以及 `forwarding-secret-file`（默认 `forwarding.secret`）在工作区根目录内的存在状态（`present`、`missing` 或 `outside workspace`；Raw 下为 `outside_workspace`）。密钥文件内容绝不被读取或输出。配置了 `[cluster]` 时，Console 模式下的 `info` 还会展示集群默认策略与直接子服静态摘要。
 - **`status` 端口回退**：当 `proxy.port` 与 `proxy.extraArguments` 均未指定端口时，`status` 读取 `<workingDirectory>/velocity.toml` 中的 `bind` 作为计划代理端口。
 - **启动覆盖不落盘**：`proxy.port` 与 `-p` 仅在 Java 启动命令行传入 `--port <PORT>`，不修改 `velocity.toml`。

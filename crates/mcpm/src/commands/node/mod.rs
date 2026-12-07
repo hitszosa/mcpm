@@ -11,6 +11,7 @@ mod kill;
 mod launch;
 mod logs;
 mod new;
+mod reload;
 mod status;
 mod stop;
 mod wait;
@@ -30,12 +31,14 @@ enum NodeCommand {
     Init(Box<init::InitArgs>),
     /// Show Velocity node metadata, node.toml, and velocity.toml summary (Console, Raw).
     Info(info::InfoArgs),
-    /// Launch the Velocity node as an independent background process; attach by default (TUI, Console, Raw).
+    /// Launch the Velocity node as an independent background process and attach by default (TUI, Console, Raw).
     Launch(launch::LaunchArgs),
     /// Attach to an existing Velocity node instance without starting it (TUI, Console, Raw).
     Attach(attach::AttachArgs),
-    /// Show current Velocity node status without changing it (Console, Raw).
+    /// Show current Velocity node status and cluster topology; supports dynamic watch (TUI, Console, Raw).
     Status(status::StatusArgs),
+    /// Reload Velocity configuration and reconcile direct cluster children (Console, Raw).
+    Reload(reload::ReloadArgs),
     /// Inspect or follow managed Velocity node logs without sending commands (Console, Raw).
     Logs(logs::LogsArgs),
     /// Execute Velocity console commands without entering attach (Console, Raw).
@@ -54,7 +57,7 @@ pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     (
         "Node Operations",
         &[
-            "launch", "attach", "status", "logs", "exec", "stop", "kill", "wait",
+            "launch", "attach", "status", "reload", "logs", "exec", "stop", "kill", "wait",
         ],
     ),
     ("Other", &["help"]),
@@ -86,6 +89,7 @@ pub(crate) fn run(
         NodeCommand::Launch(args) => launch::run(args, ssh),
         NodeCommand::Attach(args) => attach::run(args, ssh),
         NodeCommand::Status(args) => status::run(args, ssh),
+        NodeCommand::Reload(args) => reload::run(args, ssh),
         NodeCommand::Logs(args) => logs::run(args, ssh),
         NodeCommand::Exec(args) => exec::run(args, ssh),
         NodeCommand::Stop(args) => stop::run(args, ssh),

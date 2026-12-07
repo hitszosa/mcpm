@@ -2,27 +2,27 @@
 
 `mcpm launch` starts a Minecraft server. `mcpm attach` connects to a running server. Both use the same log, status, and command interface.
 
-> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `mcpm launch` and `mcpm attach` automatically route to [Velocity Node launch/attach](../node/operations.md#mcpm-node-launch) (rejecting Server-only flags such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, and `--mirror-timeout`).
+> **Velocity Node auto-routing**: When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm launch` and `mcpm attach` automatically route to [Velocity Node launch/attach](../node/operations.md#mcpm-node-launch) (rejecting Server-only flags such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, and `--mirror-timeout`). In Inline TUI mode, Velocity `launch`/`attach` displays a framed dynamic status panel between live logs and the input box. Conversely, `--no-cluster` is Velocity Node only and is rejected on Minecraft Server workspaces.
 
 ## Quick start
 
 ```sh
 mcpm init ./server --start-script run.sh
-mcpm launch --server ./server
+mcpm launch ./server
 ```
 
 To run the server in the background:
 
 ```sh
-mcpm launch --server ./server --detach
+mcpm launch ./server --detach
 ```
 
-The command prints a run ID and returns. Reconnect with `mcpm attach --server ./server`, or inspect the current state without attaching using [`mcpm status`](status.md).
+The command prints a run ID and returns. Reconnect with `mcpm attach ./server`, or inspect the current state without attaching using [`mcpm status`](status.md).
 
 ## `mcpm launch`
 
 ```text
-mcpm launch [OPTIONS]
+mcpm launch [OPTIONS] [PATH]
 ```
 
 Reads `launch.toml` and `conf.toml`, builds the Java command, and starts the server. Before launch, it checks Java, prepares authentication, and validates required files. On success, it enters the interactive interface by default.
@@ -35,7 +35,7 @@ If a server instance is already running, `launch` reports an error. Attach and s
 
 | Option | Description |
 | --- | --- |
-| `-s`, `--server <PATH>` | Registered server directory. Defaults to the current directory. |
+| `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to the current directory. |
 
 #### Launch overrides
 
@@ -72,6 +72,7 @@ See [Authentication](#authentication) for configuration details.
 | Option | Description |
 | --- | --- |
 | `-c`, `--communication <MODE>` | Command channel: `auto` (default), `rcon`, or `stdin`. |
+| `--no-cluster` | Skip `[cluster]` child orchestration and launch only the target Velocity node (Velocity Node only; rejected on Minecraft Server workspaces). |
 | `-D`, `--detach` | Print a run ID and return without entering the interactive interface. |
 | `-w`, `--wait [STATE]` | With `-D`, wait until the server reaches `done` (default) or `rcon` before printing the run ID and returning. |
 | `--wait-timeout <DURATION>` | Maximum time to wait for `--wait` (for example `30s`, `2m`, `500ms`). Requires `--wait`. |
@@ -83,10 +84,10 @@ Common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-lo
 ### Examples
 
 ```sh
-mcpm launch --server ./server
-mcpm launch --server ./server --detach
-mcpm launch --server ./server --communication rcon
-mcpm --ssh 'ssh user@host' launch --server /srv/minecraft
+mcpm launch ./server
+mcpm launch ./server --detach
+mcpm launch ./server --communication rcon
+mcpm --ssh 'ssh user@host' launch /srv/minecraft
 ```
 
 ### Temporary overrides
@@ -96,9 +97,9 @@ Overrides apply to this launch only and are not written back to `conf.toml`.
 The most common settings have shortcut options:
 
 ```sh
-mcpm launch --server ./server -j /opt/jdk/bin/java -m 1G:4G -p 25566
-mcpm launch --server ./server -G g1 --world another-world
-mcpm launch --server ./server -E '-Dfile.encoding=UTF-8'
+mcpm launch ./server -j /opt/jdk/bin/java -m 1G:4G -p 25566
+mcpm launch ./server -G g1 --world another-world
+mcpm launch ./server -E '-Dfile.encoding=UTF-8'
 ```
 
 Use `-O` to override any configuration field:
@@ -112,9 +113,9 @@ Use `-O` to override any configuration field:
 Examples:
 
 ```sh
-mcpm launch --server ./server -Ojvm.threadStack=2M
-mcpm launch --server ./server '-Ojvm.extraArguments:=["-Dfirst=1"]'
-mcpm launch --server ./server '-Ojvm.extraArguments=-Dsecond=2'
+mcpm launch ./server -Ojvm.threadStack=2M
+mcpm launch ./server '-Ojvm.extraArguments:=["-Dfirst=1"]'
+mcpm launch ./server '-Ojvm.extraArguments=-Dsecond=2'
 ```
 
 Configuration keys use the full path and casing from `conf.toml`. The target field determines the value type: `server.world=123` is a string, while `server.port=123` is a number. Pass a TOML array for multiple list items at once. Quote the whole argument when it contains spaces.
@@ -129,7 +130,7 @@ A scalar may be set only once, including across `-O` and shortcuts. List operati
 | `conf.toml` | Java, memory, GC, authentication, Minecraft launch arguments, and user-supplied arguments. |
 | `.mcpm/server.json` | Minecraft and Loader identity registration. |
 
-`launch` reads `launch.toml` and `conf.toml` from the `--server` directory. If either file is missing, `launch` reports an error.
+`launch` reads `launch.toml` and `conf.toml` from the target directory. If either file is missing, `launch` reports an error.
 
 `launch.toml` is normally generated by `mcpm init` from the start script. `conf.toml` holds persistent user settings and can be edited directly.
 
@@ -203,7 +204,7 @@ apiUrl = "https://example.com/api/yggdrasil/"
 ## `mcpm attach`
 
 ```text
-mcpm attach [OPTIONS]
+mcpm attach [OPTIONS] [PATH]
 ```
 
 Connects to a running server. After connecting, you can view logs and status and send commands.
@@ -214,7 +215,7 @@ By default, it replays the most recent screen of logs and then continues with li
 
 | Option | Description |
 | --- | --- |
-| `-s`, `--server <PATH>` | Registered server directory. Defaults to the current directory. |
+| `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to the current directory. |
 | `-n`, `--history-lines <LINES>` | Number of history lines to replay. Defaults to the terminal height, or 24 when unavailable. |
 | `--input-height <LINES>` | Initial TUI input height, at least 3 lines. Defaults to 4. |
 | `--no-ui` | Use Console/Raw output instead of the TUI input area. |
@@ -222,9 +223,9 @@ By default, it replays the most recent screen of logs and then continues with li
 ### Examples
 
 ```sh
-mcpm attach --server ./server
-mcpm attach --server ./server --history-lines 100 --input-height 5
-mcpm --ssh 'ssh user@host' attach --server /srv/minecraft
+mcpm attach ./server
+mcpm attach ./server --history-lines 100 --input-height 5
+mcpm --ssh 'ssh user@host' attach /srv/minecraft
 ```
 
 ## Output modes

@@ -2,32 +2,36 @@
 
 `mcpm status` 查询服务端当前的托管运行状态，包括生命周期、进程信息、端口监听、RCON 状态与在线监听器数量。该命令为只读操作，适用于后台运行后的日常检查、故障排查和脚本监控。
 
-> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm status` 自动路由至 [Velocity 节点状态](../node/operations.md#mcpm-node-status)（展示代理端口与 Java 监听，不含 RCON 与崩溃报告字段）。
+> **Velocity 节点自动路由**：当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm status` 自动路由至 [Velocity 节点状态](../node/operations.md#mcpm-node-status)（展示代理端口与 Java 监听，不含 RCON 与崩溃报告字段；配置 `[cluster]` 时默认输出集群实时拓扑图，并支持 `-d`/`--dynamic` 动态实时监控）。`--no-graph` 与 `-d`/`--dynamic` 仅限 Velocity 节点，在 Minecraft 服务端工作区上会报错拒绝。
 
 目标选择见 [README](README.md)。
 
 ## 命令形式
 
 ```text
-mcpm status [OPTIONS]
+mcpm status [OPTIONS] [PATH]
 ```
 
 ## 选项
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 服务端目录，或已登记的 Remote workspace，默认当前目录 `.`。 |
-| `-H`, `--headers` | 在 Raw 模式下输出表头；Console 下忽略。 |
+| `[PATH]` | 服务端目录、已登记的 Remote workspace 或 `@route[/subroute...]` 集群子节点，默认当前目录 `.`。 |
+| `-d`, `--dynamic` | 持续轮询并以半屏内联 TUI（或 Console/Raw 流）动态展示 Velocity 状态（仅限 Velocity 节点；在 Minecraft 服务端上报错拒绝）。 |
+| `--interval <DURATION>` | 动态状态轮询周期（默认 `1s`，最小 `100ms`；要求配合 `-d`/`--dynamic`）。 |
+| `--no-ui` | 在 `-d`/`--dynamic` 模式下禁用半屏内联 TUI，改为 Console 时间戳快照流。 |
+| `--no-graph` | 跳过 `[cluster]` 拓扑遍历，仅输出根 Velocity 节点状态（仅限 Velocity 节点；在 Minecraft 服务端上报错拒绝）。 |
+| `-H`, `--headers` | 在 Raw 模式下输出表头（`--dynamic` 模式仅在首帧输出）；Console/TUI 下忽略。 |
 
 通用选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
 
 ## 示例
 
 ```sh
-mcpm status --server ./server
-mcpm status --server ./server --raw --headers
-mcpm status --server ./workspace
-mcpm --ssh 'ssh user@host' status --server /srv/minecraft
+mcpm status ./server
+mcpm status ./server --raw --headers
+mcpm status ./workspace
+mcpm --ssh 'ssh user@host' status /srv/minecraft
 ```
 
 ## 状态与退出码
@@ -60,6 +64,7 @@ stdout 为终端且未指定 `--raw` 时使用 Console 输出，`NO_COLOR` 关�
 Running · Done
 Server:    /srv/mc/survival
 Run ID:    8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123
+Origin:    direct
 Process:   PID 48210 · up 2h 14m 35s
 Game port: 25565 (properties) · listening 0.0.0.0:25565, [::]:25565
 RCON:      localhost:25575 (default) · listening 127.0.0.1:25575 · connected
@@ -72,6 +77,7 @@ Listeners: 2
 - **首行**：主状态；`Running` 和 `Stopping` 附带 Minecraft 阶段（`Starting or unknown`、`Generating chunks (N%)`、`Done`、`Stopping`、`Exited`）；`Restarting` 附带倒计时与上次退出原因；`Exited` 附带退出原因。
 - **Server**：目标主机上的规范服务端路径；通过 Remote workspace 查询时在末尾标注远端目标。
 - **Run ID**：托管运行标识；无运行记录时省略。
+- **Origin**：该次运行的启动来源（`direct` 或 `cluster · <route> (<parent>)`）；无运行记录时省略，自动重启期间保持不变。
 - **Process**：当前 Java 进程的 PID 和运行时长；仅在 Java 进程存活时显示，自动重启后重新计时。
 - **Game port**：计划游戏端口与来源，以及该 Java 进程实际监听的匹配 TCP 地址；仅在 Java 进程存活时显示。
 - **RCON**：RCON 配置状态、监听地址和连接状态（`connected`、`unknown`、`unavailable`）；仅在 Java 进程存活时显示。
@@ -112,7 +118,7 @@ RCON 配置在每次启动或自动重启 Java 进程时，从 Java 工作目录
 
 ## Raw 输出
 
-指定 `--raw` 或 stdout 被重定向时，输出单行 14 列制表符分隔值（TSV）。指定 `--headers` 时在首行输出列名。
+指定 `--raw` 或 stdout 被重定向时，输出单行 15 列制表符分隔值（TSV）。指定 `--headers` 时在首行输出列名。
 
 值中的反斜杠、制表符和换行符会做转义；IPv6 地址使用方括号格式；多个监听地址按地址排序并用英文逗号分隔；未知或不适用字段留空。
 
@@ -132,6 +138,7 @@ RCON 配置在每次启动或自动重启 Java 进程时，从 Java 工作目录
 | 12 | `rcon_status` | `connected`、`unavailable`，或空 |
 | 13 | `listeners` | 活跃命令结果订阅数量 |
 | 14 | `detail` | 附加结构化详情，见下表 |
+| 15 | `origin` | 启动来源：`direct`、`cluster:<route>@<parent>[#<parent_run_id>]`，或在 `no_managed_run` 时为空 |
 
 `detail` 列格式：
 

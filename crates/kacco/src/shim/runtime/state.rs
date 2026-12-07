@@ -65,13 +65,25 @@ impl<P: Clone> StateMachine<P> {
                 },
                 restarting.channel,
             ),
-            Phase::Exited { reason, channel } => (
+            Phase::Exited {
+                reason, channel, ..
+            } => (
                 State::Exited {
                     reason: reason.clone(),
                 },
                 *channel,
             ),
         }
+    }
+
+    pub(super) fn graceful_shutdown_triggered(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Exited {
+                graceful_shutdown: true,
+                ..
+            }
+        )
     }
 
     pub(super) fn work(&self) -> Work {
@@ -90,7 +102,7 @@ impl<P: Clone> StateMachine<P> {
             },
             Phase::Restarting(restarting) => Work::Restarting {
                 deadline: restarting.deadline,
-                cancelled: restarting.cancellation == RestartCancellation::Cancelled,
+                cancelled: restarting.cancellation.is_cancelled(),
             },
             Phase::Exited { .. } => Work::Exited,
         }
@@ -188,7 +200,7 @@ impl<P: Clone> StateMachine<P> {
                 });
             }
         };
-        if allow_cancel && cancellation.cancel() {
+        if allow_cancel && cancellation.cancel_by_stop() {
             Transition::silent(CommandAction::Cancelled(channel))
         } else {
             Transition::silent(CommandAction::Unavailable {
@@ -242,7 +254,7 @@ impl<P: Clone> StateMachine<P> {
             Phase::Restarting(restarting) => (restarting.channel, &mut restarting.cancellation),
             _ => return Transition::silent(KillAction::AlreadyExited),
         };
-        if cancellation.cancel() {
+        if cancellation.cancel_by_kill() {
             Transition::silent(KillAction::Cancelled(channel))
         } else {
             Transition::silent(KillAction::AlreadyExited)
@@ -339,7 +351,18 @@ impl<P: Clone> StateMachine<P> {
                 true
             }
             _ => {
-                self.phase = Phase::Exited { reason, channel };
+                let cancelled_by_stop = draining
+                    .cancellation
+                    .is_some_and(RestartCancellation::is_cancelled_by_stop);
+                let stopped_gracefully = draining.reaped.stop_requested
+                    && !draining.reaped.killed_by_kacco
+                    && !matches!(draining.activity, VisibleActivity::Killing)
+                    && matches!(reason, ExitReason::Exited);
+                self.phase = Phase::Exited {
+                    reason,
+                    channel,
+                    graceful_shutdown: cancelled_by_stop || stopped_gracefully,
+                };
                 false
             }
         };
@@ -348,9 +371,7 @@ impl<P: Clone> StateMachine<P> {
 
     pub(super) fn next_generation_id(&self) -> Option<u64> {
         match &self.phase {
-            Phase::Restarting(restarting)
-                if restarting.cancellation == RestartCancellation::Pending =>
-            {
+            Phase::Restarting(restarting) if !restarting.cancellation.is_cancelled() => {
                 Some(restarting.previous_generation_id + 1)
             }
             _ => None,
@@ -365,7 +386,7 @@ impl<P: Clone> StateMachine<P> {
         let Phase::Restarting(restarting) = &self.phase else {
             unreachable!("only a scheduled restart can respawn");
         };
-        if restarting.cancellation == RestartCancellation::Cancelled {
+        if restarting.cancellation.is_cancelled() {
             self.end_restart();
             return Transition::new(false, true);
         }
@@ -379,8 +400,13 @@ impl<P: Clone> StateMachine<P> {
             unreachable!("only a scheduled restart can end");
         };
         let channel = restarting.channel;
+        let graceful_shutdown = restarting.cancellation.is_cancelled_by_stop();
         let reason = std::mem::replace(&mut restarting.previous_exit, ExitReason::Exited);
-        self.phase = Phase::Exited { reason, channel };
+        self.phase = Phase::Exited {
+            reason,
+            channel,
+            graceful_shutdown,
+        };
         Transition::new((), true)
     }
 
@@ -444,6 +470,7 @@ enum Phase<P> {
     Exited {
         reason: ExitReason,
         channel: Channel,
+        graceful_shutdown: bool,
     },
 }
 
@@ -504,12 +531,35 @@ struct RestartingState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RestartCancellation {
     Pending,
-    Cancelled,
+    CancelledByStop,
+    CancelledByKill,
 }
 
 impl RestartCancellation {
-    fn cancel(&mut self) -> bool {
-        std::mem::replace(self, Self::Cancelled) == Self::Pending
+    fn cancel_by_stop(&mut self) -> bool {
+        if *self == Self::Pending {
+            *self = Self::CancelledByStop;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel_by_kill(&mut self) -> bool {
+        if *self == Self::Pending {
+            *self = Self::CancelledByKill;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_cancelled(self) -> bool {
+        !matches!(self, Self::Pending)
+    }
+
+    fn is_cancelled_by_stop(self) -> bool {
+        matches!(self, Self::CancelledByStop)
     }
 }
 
@@ -1093,5 +1143,95 @@ mod tests {
                 Channel::Stdin,
             )
         );
+    }
+
+    #[test]
+    fn graceful_shutdown_flag_matches_only_stop_driven_or_stop_cancelled_exits() {
+        let now = Instant::now();
+
+        let no_restart = || RestartDecision::Stop { matched_rule: None };
+
+        // 1. Graceful stop -> exit code 0 => true.
+        let mut stopped = node_machine(node_generation(0, now, Some(25577)));
+        stopped.begin_stop(0);
+        stopped.reap(LaunchExit::Code(0), now, false);
+        stopped.finish_drain(ExitReason::Exited, no_restart(), now);
+        assert!(stopped.graceful_shutdown_triggered());
+
+        // 2. Graceful stop escalated to kill => false.
+        let mut escalated = node_machine(node_generation(0, now, Some(25577)));
+        escalated.begin_stop(0);
+        escalated.kill();
+        escalated.kill_delivered();
+        escalated.reap(LaunchExit::Signal(9), now, false);
+        let reason = ExitReason::from_launch_exit(LaunchExit::Signal(9), true, vec![]);
+        escalated.finish_drain(reason, no_restart(), now);
+        assert!(!escalated.graceful_shutdown_triggered());
+
+        // 3. External SIGKILL (KilledByUser) and unrequested crash => false.
+        for (exit, reason) in [
+            (LaunchExit::Signal(9), ExitReason::KilledByUser),
+            (
+                LaunchExit::Code(1),
+                ExitReason::Crashed {
+                    code: 1,
+                    crash_reports: vec![],
+                },
+            ),
+        ] {
+            let mut m = node_machine(node_generation(0, now, Some(25577)));
+            m.reap(exit, now, false);
+            m.finish_drain(reason, no_restart(), now);
+            assert!(!m.graceful_shutdown_triggered());
+        }
+
+        // 4. Pending Restarting cancelled by @stop => true; cancelled by @kill => false; failed respawn => false.
+        for (cancel_mode, expected) in [("stop", true), ("kill", false), ("none", false)] {
+            let mut m = node_machine(node_generation(0, now, Some(25577)));
+            m.reap(LaunchExit::Code(1), now, true);
+            let reason = ExitReason::Crashed {
+                code: 1,
+                crash_reports: vec![],
+            };
+            assert!(m.finish_drain(reason, restart(), now).action);
+            match cancel_mode {
+                "stop" => assert_eq!(
+                    m.command(true).action,
+                    CommandAction::Cancelled(Channel::Stdin)
+                ),
+                "kill" => assert_eq!(m.kill().action, KillAction::Cancelled(Channel::Stdin)),
+                _ => {}
+            }
+            m.end_restart();
+            assert_eq!(
+                m.graceful_shutdown_triggered(),
+                expected,
+                "restarting cancel_mode={cancel_mode}"
+            );
+        }
+
+        // 5. Draining cancelled by @stop => true; cancelled by @kill => false.
+        for (cancel_mode, expected) in [("stop", true), ("kill", false)] {
+            let mut m = node_machine(node_generation(0, now, Some(25577)));
+            m.reap(LaunchExit::Code(1), now, true);
+            match cancel_mode {
+                "stop" => assert_eq!(
+                    m.command(true).action,
+                    CommandAction::Cancelled(Channel::Stdin)
+                ),
+                "kill" => assert_eq!(m.kill().action, KillAction::Cancelled(Channel::Stdin)),
+                _ => unreachable!(),
+            }
+            let reason = ExitReason::Crashed {
+                code: 1,
+                crash_reports: vec![],
+            };
+            assert!(!m.finish_drain(reason, restart(), now).action);
+            assert_eq!(
+                m.graceful_shutdown_triggered(),
+                expected,
+                "draining cancel_mode={cancel_mode}"
+            );
+        }
     }
 }

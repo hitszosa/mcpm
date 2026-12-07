@@ -1,11 +1,14 @@
-//! Console and Raw presentation for Velocity node inspection, creation, initialization, and status.
+//! Console and Raw presentation for Velocity node inspection, creation, initialization, cluster topology, reload, and status.
 
+pub(crate) mod dynamic_status;
+pub(crate) mod graph;
+pub(crate) mod reload;
 pub(crate) mod status;
 
 use std::io::{self, Write};
 
 use kacco::operations::node::{
-    info::NodeInfo,
+    info::{NodeClusterServerTarget, NodeClusterSummary, NodeInfo},
     init::{Initialized, Publication},
     new::{Installed, PreparedSummary},
 };
@@ -14,6 +17,7 @@ use kacco_lib::local::node::{
     velocity_toml::{ForwardingSecretStatus, VelocityTomlStatus, VelocityTomlSummary},
 };
 use kacco_rich::rich;
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     display::{
@@ -115,6 +119,10 @@ pub(crate) fn write_snapshot(
     }
 
     write_velocity_toml_console(&mut output, &node.velocity_toml, &style)?;
+    if let Some(cluster) = &node.cluster {
+        writeln!(output)?;
+        write_cluster_summary_console(&mut output, cluster, &style)?;
+    }
 
     writeln!(output)?;
     write!(
@@ -393,6 +401,100 @@ fn write_velocity_summary_console(
     Ok(())
 }
 
+fn write_cluster_summary_console(
+    output: &mut ConsoleWriter<'_>,
+    cluster: &NodeClusterSummary,
+    style: &OutputStyle,
+) -> io::Result<()> {
+    let sep = style.muted("·");
+    let count = cluster.servers.len();
+    let noun = if count == 1 { "server" } else { "servers" };
+    writeln!(
+        output,
+        "{}{} {sep} {}",
+        style.muted("Cluster:    "),
+        style.normal(format_args!("{count} {noun}")),
+        style.muted(format_args!(
+            "autoStart={} · onStop={} · host={}",
+            cluster.auto_start,
+            cluster.on_stop,
+            text(&cluster.host)
+        )),
+    )?;
+    if let Some(range) = &cluster.port_range {
+        writeln!(
+            output,
+            "{}{}",
+            style.muted("Port range: "),
+            style.normal(range)
+        )?;
+    }
+    if let Some(try_order) = &cluster.try_order
+        && !try_order.is_empty()
+    {
+        let joined: Vec<String> = try_order.iter().map(|name| text(name)).collect();
+        writeln!(
+            output,
+            "{}{}",
+            style.muted("Try:        "),
+            style.muted(joined.join(" → "))
+        )?;
+    }
+    if !cluster.servers.is_empty() {
+        let route_width = cluster
+            .servers
+            .iter()
+            .map(|entry| text(&entry.route).width())
+            .max()
+            .unwrap_or(0);
+        for entry in &cluster.servers {
+            let route = text(&entry.route);
+            write!(output, "  {}", style.important(&route))?;
+            for _ in 0..(route_width.saturating_sub(route.width()) + 2) {
+                write!(output, " ")?;
+            }
+            match &entry.target {
+                NodeClusterServerTarget::Managed {
+                    path,
+                    port,
+                    auto_start,
+                    on_stop,
+                    host,
+                    port_range,
+                } => {
+                    let mut attrs = vec![format!("port={port}"), format!("onStop={on_stop}")];
+                    if !*auto_start {
+                        attrs.push("autoStart=false".to_owned());
+                    }
+                    if host != &cluster.host {
+                        attrs.push(format!("host={}", text(host)));
+                    }
+                    if let Some(range) = port_range
+                        && cluster.port_range.as_ref() != Some(range)
+                    {
+                        attrs.push(format!("portRange={range}"));
+                    }
+                    writeln!(
+                        output,
+                        "{} {}",
+                        style.normal(text(path)),
+                        style.muted(format_args!("({})", attrs.join(", ")))
+                    )?;
+                }
+                NodeClusterServerTarget::External { address } => {
+                    writeln!(
+                        output,
+                        "{} {}",
+                        style.muted("external"),
+                        style.normal(text(address))
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_publication(output: &mut impl Write, publication: &Publication) -> io::Result<()> {
     let style = OutputStyle::stderr();
     let mut output = ConsoleWriter::new(output);
@@ -421,3 +523,99 @@ const fn secret_status_raw(status: ForwardingSecretStatus) -> &'static str {
         ForwardingSecretStatus::OutsideWorkspace => "outside_workspace",
     }
 }
+
+// region: Shared Console/TUI styled lines
+
+/// Semantic styling tone for shared Velocity status/topology lines rendered to both
+/// Console (`OutputStyle`) and inline TUI (`ratatui::text::Line`).
+pub(super) enum NodeTone {
+    Plain,
+    Role(kacco_rich::Role),
+    Loader(String),
+}
+
+pub(super) struct StyledSegment {
+    pub(super) text: String,
+    pub(super) tone: NodeTone,
+}
+
+impl StyledSegment {
+    pub(super) fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: NodeTone::Plain,
+        }
+    }
+
+    pub(super) fn role(role: kacco_rich::Role, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: NodeTone::Role(role),
+        }
+    }
+
+    pub(super) fn loader(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: NodeTone::Loader(id.into()),
+        }
+    }
+}
+
+pub(super) type StyledLine = Vec<StyledSegment>;
+
+pub(super) fn write_styled_lines(
+    output: &mut ConsoleWriter<'_>,
+    style: &OutputStyle,
+    lines: &[StyledLine],
+) -> io::Result<()> {
+    use kacco_rich::Role;
+
+    for line in lines {
+        for seg in line {
+            match &seg.tone {
+                NodeTone::Plain => write!(output, "{}", seg.text)?,
+                NodeTone::Role(role) => {
+                    let rendered = match role {
+                        Role::Normal => style.normal(&seg.text),
+                        Role::Primary => style.primary(&seg.text),
+                        Role::Secondary => style.secondary(&seg.text),
+                        Role::Muted => style.muted(&seg.text),
+                        Role::Important => style.important(&seg.text),
+                        Role::Success => style.success(&seg.text),
+                        Role::Warning => style.warning(&seg.text),
+                        Role::Danger => style.danger(&seg.text),
+                        Role::Code => style.code(&seg.text),
+                    };
+                    write!(output, "{rendered}")?;
+                }
+                NodeTone::Loader(id) => write!(output, "{}", style.loader(id, &seg.text))?,
+            }
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
+pub(super) fn to_tui_lines(lines: Vec<StyledLine>) -> Vec<ratatui::text::Line<'static>> {
+    use ratatui::text::{Line, Span};
+
+    use crate::theme::widgets::{loader as tui_loader, style as tui_style};
+
+    lines
+        .into_iter()
+        .map(|line| {
+            let spans: Vec<Span<'static>> = line
+                .into_iter()
+                .map(|seg| match seg.tone {
+                    NodeTone::Plain => Span::raw(seg.text),
+                    NodeTone::Role(role) => Span::styled(seg.text, tui_style(role)),
+                    NodeTone::Loader(id) => Span::styled(seg.text, tui_loader(&id)),
+                })
+                .collect();
+            Line::from(spans)
+        })
+        .collect()
+}
+
+// endregion

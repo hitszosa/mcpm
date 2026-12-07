@@ -1,6 +1,7 @@
 //! Domain-neutral workspace formatting helpers shared by Server and Node display modules.
 
 use std::{
+    borrow::Cow,
     fmt::{self, Display},
     io::{self, Write},
     net::SocketAddr,
@@ -9,7 +10,10 @@ use std::{
 use kacco::operations::{
     git::{Outcome as GitOutcome, Status as GitStatus},
     info::StartCommand,
-    shim::{DetectedCrashReport, ExitReason, LaunchExit, NodePortSource, ServerPortSource},
+    shim::{
+        DetectedCrashReport, ExitReason, LaunchExit, LaunchOrigin, NodePortSource,
+        ServerPortSource,
+    },
 };
 use kacco_rich::rich;
 
@@ -89,6 +93,40 @@ pub(crate) const fn node_port_source(source: NodePortSource) -> &'static str {
     match source {
         NodePortSource::Argument => "argument",
         NodePortSource::VelocityToml => "velocity.toml",
+    }
+}
+
+/// Formats a run's [`LaunchOrigin`] for Console status output.
+pub(crate) fn console_origin(style: &OutputStyle, origin: &LaunchOrigin) -> String {
+    match origin {
+        LaunchOrigin::Direct => style.muted("direct"),
+        LaunchOrigin::Cluster { parent, route, .. } => format!(
+            "{} {} {} {}",
+            style.normal("cluster"),
+            style.muted("·"),
+            style.normal(text(route)),
+            style.muted(format_args!("({})", text(&parent.to_string_lossy()))),
+        ),
+    }
+}
+
+/// Formats a run's [`LaunchOrigin`] for Raw TSV status output (before `tsv()` escaping).
+pub(crate) fn raw_origin(origin: &LaunchOrigin) -> Cow<'static, str> {
+    match origin {
+        LaunchOrigin::Direct => Cow::Borrowed("direct"),
+        LaunchOrigin::Cluster {
+            parent,
+            parent_run_id: Some(parent_run_id),
+            route,
+        } => Cow::Owned(format!(
+            "cluster:{route}@{}#{parent_run_id}",
+            parent.to_string_lossy()
+        )),
+        LaunchOrigin::Cluster {
+            parent,
+            parent_run_id: None,
+            route,
+        } => Cow::Owned(format!("cluster:{route}@{}", parent.to_string_lossy())),
     }
 }
 

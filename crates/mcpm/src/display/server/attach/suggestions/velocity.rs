@@ -1,143 +1,93 @@
-//! Fixed built-in Velocity console command catalog and static first-argument completion.
+//! Velocity Node console dialect and fixed built-in console command catalog.
 //!
 //! Covers console-usable commands from PaperMC's Velocity built-in commands reference, excluding
 //! player-only `server` and internal `velocity:callback`. Velocity console commands do not use a
 //! leading `/`.
 
 use super::{
-    Command, CommandKind,
-    syntax::{Candidate, CandidateEmphasis, Syntax, SyntaxChecker, SyntaxQuery, next_token},
+    CatalogNotice, CatalogState, CommandSpec, HostDialect, SlashRule, ValidityPolicy,
+    syntax::{Choice, Syntax},
 };
+use kacco::operations::shim::RuntimeState;
 use std::borrow::Cow;
 
-const VELOCITY_SUBCOMMANDS: &[StaticArg] = &[
-    StaticArg {
-        name: "plugins",
-        description: "list active plugins",
-    },
-    StaticArg {
-        name: "info",
-        description: "show Velocity version and instance info",
-    },
-    StaticArg {
-        name: "reload",
-        description: "reload configuration from velocity.toml",
-    },
-    StaticArg {
-        name: "dump",
-        description: "generate an anonymized proxy dump for support",
-    },
-    StaticArg {
-        name: "heap",
-        description: "generate a JVM heap dump in the dumps folder",
-    },
-];
+const LEADING_SLASH_DIAGNOSTIC: &str = "Velocity does not support leading '/'";
+const LEADING_SLASH_NOTICE: &str = "Velocity does not support leading '/' · Tab removes '/'";
 
-const GLIST_ARGS: &[StaticArg] = &[StaticArg {
-    name: "all",
-    description: "list players per server",
-}];
+/// Host console dialect for Velocity Node attach sessions.
+pub(in super::super) struct VelocityDialect;
 
-/// Returns the fixed built-in Velocity console commands.
-pub(super) fn commands() -> Vec<Command> {
+impl HostDialect for VelocityDialect {
+    fn input_heading(&self) -> &'static str {
+        "Velocity Command Input"
+    }
+
+    fn leading_ws_warning(&self) -> &'static str {
+        "Leading spaces: Velocity may not recognize this command"
+    }
+
+    fn disallowed_slash(&self) -> Option<SlashRule> {
+        Some(SlashRule {
+            diagnostic: LEADING_SLASH_DIAGNOSTIC,
+            command_notice: LEADING_SLASH_NOTICE,
+        })
+    }
+
+    fn initial_catalog(&self) -> (CatalogState, Vec<CommandSpec>) {
+        (CatalogState::Static, commands())
+    }
+
+    fn catalog_notice(&self, _state: CatalogState, _runtime: RuntimeState) -> Option<CatalogNotice> {
+        None
+    }
+}
+
+fn commands() -> Vec<CommandSpec> {
     vec![
-        Command {
-            kind: CommandKind::Velocity,
+        CommandSpec {
             name: Cow::Borrowed("velocity"),
+            display_prefix: "",
             description: Some("manage the Velocity proxy"),
-            syntax: Syntax::checked(StaticFirstArgSyntax {
-                summary: "(plugins|info|reload|dump|heap)",
-                choices: VELOCITY_SUBCOMMANDS,
-            }),
-            validity: super::ValidityPolicy::RequiresDone,
+            syntax: Syntax::enum_hints(
+                "(plugins|info|reload|dump|heap)",
+                vec![
+                    Choice::primary("plugins").desc("list active plugins"),
+                    Choice::primary("info").desc("show Velocity version and instance info"),
+                    Choice::primary("reload").desc("reload configuration from velocity.toml"),
+                    Choice::primary("dump").desc("generate an anonymized proxy dump for support"),
+                    Choice::primary("heap")
+                        .desc("generate a JVM heap dump in the dumps folder"),
+                ],
+            ),
+            validity: ValidityPolicy::RequiresDone,
             alias: None,
         },
-        Command {
-            kind: CommandKind::Velocity,
+        CommandSpec {
             name: Cow::Borrowed("shutdown"),
+            display_prefix: "",
             description: Some("gracefully shut down the proxy"),
-            syntax: Syntax::plain("[reason]"),
-            validity: super::ValidityPolicy::RequiresDone,
+            syntax: Syntax::free("[reason]"),
+            validity: ValidityPolicy::RequiresDone,
             alias: None,
         },
-        Command {
-            kind: CommandKind::Velocity,
+        CommandSpec {
             name: Cow::Borrowed("glist"),
+            display_prefix: "",
             description: Some("view online players on the proxy"),
-            syntax: Syntax::checked(StaticFirstArgSyntax {
-                summary: "[all]",
-                choices: GLIST_ARGS,
-            }),
-            validity: super::ValidityPolicy::RequiresDone,
+            syntax: Syntax::enum_hints(
+                "[all]",
+                vec![Choice::primary("all").desc("list players per server")],
+            ),
+            validity: ValidityPolicy::RequiresDone,
             alias: None,
         },
-        Command {
-            kind: CommandKind::Velocity,
+        CommandSpec {
             name: Cow::Borrowed("send"),
+            display_prefix: "",
             description: Some("send players to another server"),
-            syntax: Syntax::plain("<player|all> <server>"),
-            validity: super::ValidityPolicy::RequiresDone,
+            syntax: Syntax::free("<player|all> <server>"),
+            validity: ValidityPolicy::RequiresDone,
             alias: None,
         },
     ]
-}
-
-struct StaticArg {
-    name: &'static str,
-    description: &'static str,
-}
-
-/// Non-validating first-argument completer for fixed Velocity subcommands/options.
-struct StaticFirstArgSyntax {
-    summary: &'static str,
-    choices: &'static [StaticArg],
-}
-
-impl StaticFirstArgSyntax {
-    fn candidates(&self) -> Vec<Candidate<'static>> {
-        self.choices
-            .iter()
-            .map(|entry| Candidate {
-                text: entry.name,
-                description: Some(entry.description),
-                emphasis: CandidateEmphasis::Primary,
-                append_space: false,
-            })
-            .collect()
-    }
-}
-
-impl SyntaxChecker for StaticFirstArgSyntax {
-    fn summary(&self) -> &str {
-        self.summary
-    }
-
-    fn query<'a, 'input>(&'a self, arguments: &'input str) -> SyntaxQuery<'a, 'input> {
-        let Some(first) = next_token(arguments, 0) else {
-            return SyntaxQuery {
-                candidates: self.candidates(),
-                prefix: "",
-                replacement: 0..0,
-                diagnostic: None,
-            };
-        };
-
-        let known = self.choices.iter().any(|entry| entry.name == first.text);
-        if known && first.complete {
-            let end = arguments.len();
-            return SyntaxQuery {
-                candidates: Vec::new(),
-                prefix: "",
-                replacement: end..end,
-                diagnostic: None,
-            };
-        }
-
-        SyntaxQuery {
-            candidates: self.candidates(),
-            prefix: first.text,
-            replacement: first.range,
-            diagnostic: None,
-        }
-    }
 }

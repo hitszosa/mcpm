@@ -165,10 +165,10 @@ try = ["lobby", "survival"]
         node_info_stdout
     );
 
-    // Top-level `mcpm status` and `mcpm node status` auto-route to the 12-column Node TSV.
+    // Top-level `mcpm status` and `mcpm node status` auto-route to the 13-column Node TSV.
     let mut top_status_cmd = mcpm(home.path());
     top_status_cmd
-        .args(["status", "-H", "--raw", "-s"])
+        .args(["status", "-H", "--raw"])
         .arg(node_dir.path());
     let top_status = run_ok(top_status_cmd);
     let status_lines: Vec<String> = String::from_utf8(top_status.stdout)
@@ -179,11 +179,12 @@ try = ["lobby", "survival"]
     assert_eq!(status_lines.len(), 2, "{status_lines:?}");
     assert_eq!(
         status_lines[0],
-        "state\tproxy_status\trun_id\tpid\tuptime_ms\tplanned_port\tport_source\tproxy_listen\tjava_listen\tlisteners\texit_kind\texit_detail"
+        "state\tproxy_status\trun_id\tpid\tuptime_ms\tplanned_port\tport_source\tproxy_listen\tjava_listen\tlisteners\texit_kind\texit_detail\torigin"
     );
     let status_cols: Vec<&str> = status_lines[1].split('\t').collect();
-    assert_eq!(status_cols.len(), 12, "{status_cols:?}");
+    assert_eq!(status_cols.len(), 13, "{status_cols:?}");
     assert_eq!(status_cols[0], "no_managed_run");
+    assert_eq!(status_cols[12], "");
 
     // Top-level `info --upgrade` must be rejected on a Node workspace.
     let mut upgrade_on_node = mcpm(home.path());
@@ -251,7 +252,7 @@ try = ["lobby", "survival"]
 
     let mut node_status_on_server = mcpm(home.path());
     node_status_on_server
-        .args(["node", "status", "--raw", "-s"])
+        .args(["node", "status", "--raw"])
         .arg(server_dir.path());
     let out = run_err(node_status_on_server);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -329,10 +330,10 @@ exit 0
 
     // Server-only launch options must be rejected before spawning Java.
     for rejected_args in [
-        vec!["launch", "-D", "-w", "rcon", "--raw", "-s"],
-        vec!["launch", "-D", "-c", "rcon", "--raw", "-s"],
-        vec!["launch", "-D", "--world", "world", "--raw", "-s"],
-        vec!["launch", "-D", "--auth-jar-policy", "local", "--raw", "-s"],
+        vec!["launch", "-D", "-w", "rcon", "--raw"],
+        vec!["launch", "-D", "-c", "rcon", "--raw"],
+        vec!["launch", "-D", "--world", "world", "--raw"],
+        vec!["launch", "-D", "--auth-jar-policy", "local", "--raw"],
     ] {
         let mut cmd = mcpm(home.path());
         cmd.args(&rejected_args).arg(root.path());
@@ -358,7 +359,6 @@ exit 0
             "-E",
             "-Dproxy.test=1",
             "--raw",
-            "-s",
         ])
         .arg(root.path());
     let launch_out = run_ok(launch);
@@ -387,22 +387,23 @@ exit 0
     // Top-level `mcpm status` and `mcpm node status` report running + done + planned port 25577.
     let mut status_cmd = mcpm(home.path());
     status_cmd
-        .args(["status", "-H", "--raw", "-s"])
+        .args(["status", "-H", "--raw"])
         .arg(root.path());
     let status_out = run_ok(status_cmd);
     let status_text = String::from_utf8(status_out.stdout).unwrap();
     let row = status_text.lines().nth(1).unwrap();
     let cols: Vec<&str> = row.split('\t').collect();
-    assert_eq!(cols.len(), 12, "{cols:?}");
+    assert_eq!(cols.len(), 13, "{cols:?}");
     assert_eq!(cols[0], "running");
     assert_eq!(cols[1], "done");
     assert_eq!(cols[2], run_id);
     assert_eq!(cols[5], "25577");
     assert_eq!(cols[6], "argument");
+    assert_eq!(cols[12], "direct");
 
     // Top-level `mcpm logs` captures Velocity startup logs.
     let mut logs_cmd = mcpm(home.path());
-    logs_cmd.args(["logs", "--raw", "-s"]).arg(root.path());
+    logs_cmd.args(["logs", "--raw"]).arg(root.path());
     let logs_out = run_ok(logs_cmd);
     let logs_text = String::from_utf8(logs_out.stdout).unwrap();
     assert!(logs_text.contains("Done (0.52s)!"), "{logs_text}");
@@ -422,7 +423,7 @@ exit 0
 
     let mut wait_rcon = mcpm(home.path());
     wait_rcon
-        .args(["wait", "-u", "rcon", "--raw", "-s"])
+        .args(["wait", "-u", "rcon", "--raw"])
         .arg(root.path());
     let out = run_err(wait_rcon);
     assert!(
@@ -441,7 +442,7 @@ exit 0
 
     // Top-level `mcpm stop` sends `CommandPayload::GracefulStop` -> Velocity's `shutdown`.
     let mut stop_cmd = mcpm(home.path());
-    stop_cmd.args(["stop", "--raw", "-s"]).arg(root.path());
+    stop_cmd.args(["stop", "--raw"]).arg(root.path());
     let stop_out = run_ok(stop_cmd);
     let stop_text = String::from_utf8(stop_out.stdout).unwrap();
     assert!(stop_text.starts_with("stopped\texited\t"), "{stop_text}");
@@ -454,15 +455,16 @@ exit 0
     // Final `mcpm node status` reflects clean exit.
     let mut final_status_cmd = mcpm(home.path());
     final_status_cmd
-        .args(["node", "status", "--raw", "-s"])
+        .args(["node", "status", "--raw"])
         .arg(root.path());
     let final_out = run_ok(final_status_cmd);
     let final_stdout = String::from_utf8(final_out.stdout).unwrap();
     let final_cols: Vec<&str> = final_stdout.trim_end_matches('\n').split('\t').collect();
-    assert_eq!(final_cols.len(), 12, "{final_cols:?}");
+    assert_eq!(final_cols.len(), 13, "{final_cols:?}");
     assert_eq!(final_cols[0], "exited");
     assert_eq!(final_cols[10], "exit");
     assert_eq!(final_cols[11], "EXITED(0)");
+    assert_eq!(final_cols[12], "direct");
 
     // Second boot via `mcpm node launch` with NO pre-existing `velocity.toml` and NO `-p`
     // override: mock Java generates `velocity.toml` before `Done`, and `mcpm status --raw`
@@ -472,7 +474,7 @@ exit 0
 
     let mut lazy_launch = mcpm(home.path());
     lazy_launch
-        .args(["node", "launch", "-D", "-w", "done", "--raw", "-s"])
+        .args(["node", "launch", "-D", "-w", "done", "--raw"])
         .arg(root.path());
     let lazy_launch_out = run_ok(lazy_launch);
     let lazy_run_id = String::from_utf8(lazy_launch_out.stdout)
@@ -484,7 +486,7 @@ exit 0
 
     let mut lazy_status = mcpm(home.path());
     lazy_status
-        .args(["status", "--raw", "-s"])
+        .args(["status", "--raw"])
         .arg(root.path());
     let lazy_status_out = run_ok(lazy_status);
     let lazy_status_stdout = String::from_utf8(lazy_status_out.stdout).unwrap();
@@ -492,16 +494,17 @@ exit 0
         .trim_end_matches('\n')
         .split('\t')
         .collect();
-    assert_eq!(lazy_cols.len(), 12, "{lazy_cols:?}");
+    assert_eq!(lazy_cols.len(), 13, "{lazy_cols:?}");
     assert_eq!(lazy_cols[0], "running");
     assert_eq!(lazy_cols[1], "done");
     assert_eq!(lazy_cols[2], lazy_run_id);
     assert_eq!(lazy_cols[5], "25577");
     assert_eq!(lazy_cols[6], "velocity.toml");
+    assert_eq!(lazy_cols[12], "direct");
 
     let mut lazy_stop = mcpm(home.path());
     lazy_stop
-        .args(["node", "stop", "--raw", "-s"])
+        .args(["node", "stop", "--raw"])
         .arg(root.path());
     let lazy_stop_out = run_ok(lazy_stop);
     let lazy_stop_text = String::from_utf8(lazy_stop_out.stdout).unwrap();

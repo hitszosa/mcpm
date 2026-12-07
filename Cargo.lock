@@ -1734,6 +1734,7 @@ dependencies = [
  "unicode-width",
  "uuid",
  "vte",
+ "zip",
 ]
 
 [[package]]

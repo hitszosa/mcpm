@@ -83,12 +83,24 @@ fn line(
     message: &str,
     style: &OutputStyle,
 ) -> io::Result<()> {
+    let trimmed = message.trim_end_matches(['\r', '\n']);
+    let mut lines = trimmed.lines();
+    let first = lines.next().unwrap_or("");
     writeln!(
         output,
         "{} {}",
         style.danger(label),
-        style.normal(text(message))
-    )
+        style.normal(text(first))
+    )?;
+    let mut continuation = output.subwriter();
+    for rest in lines {
+        if rest.is_empty() {
+            writeln!(continuation)?;
+        } else {
+            writeln!(continuation, "{}", style.normal(text(rest)))?;
+        }
+    }
+    Ok(())
 }
 
 fn guidance(
@@ -147,6 +159,7 @@ fn frontend_tips(error: &ErrorReport) -> Vec<kacco_rich::Rich> {
             ));
         }
         if !has_domain_mismatch
+            && error.tips.is_empty()
             && message.contains("is a Velocity Node workspace; this operation requires a Minecraft Server workspace")
         {
             has_domain_mismatch = true;
@@ -155,6 +168,7 @@ fn frontend_tips(error: &ErrorReport) -> Vec<kacco_rich::Rich> {
             ));
         }
         if !has_domain_mismatch
+            && error.tips.is_empty()
             && message.contains("is a Minecraft Server workspace; this operation requires a Velocity Node workspace")
         {
             has_domain_mismatch = true;

@@ -67,6 +67,11 @@ impl<C: ConfigFields> ConfigurationOverrides<C> {
         self.operations.is_empty()
     }
 
+    /// Returns true if a scalar override for canonical field `key` was explicitly provided.
+    pub fn contains_scalar(&self, key: &str) -> bool {
+        self.scalars.contains(key)
+    }
+
     fn parse_assignment(&mut self, assignment: &str, aliases: bool) -> Result<()> {
         let boundary = assignment
             .find(['=', '+', ':'])

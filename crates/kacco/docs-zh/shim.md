@@ -26,7 +26,7 @@
 
 | Operation | 输入 | 输出 |
 | --- | --- | --- |
-| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, launch_request_id }` | `StreamingOutput<LaunchEvent>` |
+| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, launch_request_id, no_cluster, cluster_child }` | `StreamingOutput<LaunchEvent>` |
 | `shim.inspect` | `InspectInput { server, run_id, expected_domain }` | `Snapshot` |
 | `shim.full_status` | `FullStatusInput { server, expected_domain }` | `FullStatusOutput::{NoManagedRun, Managed}` |
 | `shim.status` | `StatusInput { reference, expected_domain, interval_ms }` | `StreamingOutput<Snapshot>` |
@@ -51,9 +51,13 @@
   - `RuntimeState::Server { stage: ServerStage, rcon: RconStatus }`
   - `RuntimeState::Node { stage: NodeStage }`（`Starting`、`Done`、`Stopping`、`Exited`）
 - **`RuntimeChannel`（`Snapshot::domain()` 唯一真相）**：
-  - `Snapshot { reference, state, channel: RuntimeChannel, logs }` 通过 `RuntimeChannel` 唯一派生 `Snapshot::domain()`（以及 `FullStatusOutput::domain()`）：
+  - `Snapshot { reference, state, channel: RuntimeChannel, logs, origin: LaunchOrigin }` 通过 `RuntimeChannel` 唯一派生 `Snapshot::domain()`（以及 `FullStatusOutput::domain()`）：
   - `RuntimeChannel::Server { communication: Communication, actual: Channel }`
   - `RuntimeChannel::Node`（固定走 `Channel::Stdin`）
+- **`LaunchOrigin`（单次运行不可变，自动重启期间保持不变）**：
+  - `LaunchOrigin::Direct`（默认，CLI 直接启动及不含 `origin` 字段的旧版收据）。
+  - `LaunchOrigin::Cluster { parent, parent_run_id, route }`（由 Velocity 集群编排拉起直接受管子服时写入）。
+  - 作为不可变字段保存在 `shim::Runtime`，随每次 `Snapshot` 返回并持久化至 `finished.json`；`restart_on` 多次 respawn 期间与 `run_id` 一同恒定不变。
 - **`LiveProcessStatus` 与 `LiveEndpoints`**：`LiveProcessStatus { pid, uptime_ms, endpoints: LiveEndpoints }` 按类型拆分服务端与节点的端口、RCON 配置及套接字观测结果：
   - `LiveEndpoints::Server { game_port: Option<PlannedPort<ServerPortSource>>, rcon_config: RconEndpointConfig, network: NetworkStatus<ServerObservedEndpoints> }`
   - `LiveEndpoints::Node { proxy_port: Option<PlannedPort<NodePortSource>>, network: NetworkStatus<NodeObservedEndpoints> }`
@@ -76,7 +80,13 @@
 
 ### 退出收据（`finished.json` v3）
 
-持久化退出收据写入 **版本 3**（`Receipt { version: 3, snapshot: RunSnapshot }`），其中 `RunSnapshot { reference, state, channel: RuntimeChannel, logs }` 以 `channel` 作为该次运行 `HostDomain` 的唯一真相；读取端向后兼容旧版 **v1** 与 **v2** 收据。
+持久化退出收据写入 **版本 3**（`Receipt { version: 3, snapshot: RunSnapshot }`），其中 `RunSnapshot { reference, state, channel: RuntimeChannel, logs, origin: LaunchOrigin }` 以 `channel` 作为该次运行 `HostDomain` 的唯一真相；读取端向后兼容旧版 **v1**、**v2** 以及不含 `origin` 字段的既有 **v3** 收据（缺省反序列化为 `LaunchOrigin::Direct`）。
+
+### 预指定 `run_id` 与集群子服关服账本（`cluster-state.json`）
+
+- **`PreparedLaunch::run_id`**：支持调用方预指定 `1..=128` 字节的安全 ASCII（`[A-Za-z0-9_-]`）运行标识并直接作为 `Record.reference.run_id`；省略时仍由 `shim::spawn_prepared` 生成 UUID v4。启动新运行前，`spawn_prepared` 会清理 `run_id` 不匹配的过期 `<meta_dir>/run/cluster-state.json`。
+- **`cluster-state.json` v1（`kacco::shim::cluster_state`）**：`<meta_dir>/run/cluster-state.json` 的唯一编解码入口，记录 `{ version: 1, run_id, children: [{ path, action }] }`，单条子服动作为 `ChildStopAction::{Keep, Owned { spawned_run_id }, Always}`。
+- **父 `Node` 主动关服收尾**：仅当 `Node` shim 因**主动关服**最终退出（`stop_requested` 导致的正常退出，或通过 `@stop`/`GracefulStop` 取消了待执行的 `Restarting`/`Draining`，严格排除 `KilledByKacco`、`KilledByUser` 及未触发主动关服的异常崩溃退出）时，在发布 `finished.json` 并释放监听套接字后读取本运行的 `cluster-state.json`（绝不读取 `node.toml`），并发向直接子服投递带短超时的单次非阻塞 `CommandPayload::GracefulStop`（`Keep` 跳过；`Owned` 仅匹配 `spawned_run_id` 投递；`Always` 按需查 `full_status` 并在 `Running`/`Restarting` 时投递）。
 
 ### 首次启动惰性端口刷新
 

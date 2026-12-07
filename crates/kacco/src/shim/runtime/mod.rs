@@ -95,6 +95,7 @@ impl RuntimeMode {
 struct Runtime {
     reference: ShimRef,
     mode: RuntimeMode,
+    origin: LaunchOrigin,
     working_dir: PathBuf,
     argument_port: ArgumentPort,
     launch_request_id: String,
@@ -194,6 +195,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             run_id: record.reference.run_id.clone(),
         },
         mode,
+        origin: launch.origin,
         working_dir,
         argument_port,
         launch_request_id: record.launch_request_id.clone(),
@@ -318,7 +320,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
         runtime.shared.lock().unwrap().events.closed = true;
         runtime.command_updates.send_replace(());
     }
-    {
+    let graceful_shutdown_triggered = {
         let mut shared = runtime.shared.lock().unwrap();
         shared.logs.closed = true;
         shared.output = None;
@@ -329,9 +331,13 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
             snapshot,
         };
         publish(&directory.join("finished.json"), &receipt)?;
-    }
+        shared.machine.graceful_shutdown_triggered()
+    };
     // Final tail lives in a bounded receipt, not an empty resident shim.
     drop(listener);
+    if matches!(runtime.mode, RuntimeMode::Node) && graceful_shutdown_triggered {
+        cluster_state::shutdown_children(&directory, &record.reference.run_id).await;
+    }
     let _ = tokio::time::timeout(shim_config.timeouts.drain_on_exit, async {
         while requests.join_next().await.is_some() {}
     })
@@ -512,6 +518,7 @@ impl Runtime {
             state,
             channel: self.mode.channel(actual),
             logs: shared.logs.range(),
+            origin: self.origin.clone(),
         }
     }
 }

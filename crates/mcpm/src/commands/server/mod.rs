@@ -14,6 +14,7 @@ mod loader_spec;
 mod logs;
 pub(crate) mod mods;
 mod new;
+mod reload;
 pub(crate) mod stash;
 mod status;
 mod stop;
@@ -33,7 +34,7 @@ enum ServerCommand {
     Init(init::InitArgs),
     /// Install a mod loader onto a registered Vanilla server in place (Console, Raw).
     AddLoader(add_loader::AddLoaderArgs),
-    /// Launch a Minecraft server or Velocity node in the background; attach by default (TUI, Console, Raw).
+    /// Launch a Minecraft server or Velocity node and attach by default (TUI, Console, Raw).
     Launch(launch::LaunchArgs),
     /// Attach to an existing managed Minecraft server or Velocity node (TUI, Console, Raw).
     Attach(attach::AttachArgs),
@@ -49,8 +50,10 @@ enum ServerCommand {
     Wait(wait::WaitArgs),
     /// Show server or Velocity node metadata and configuration (Console, Raw).
     Info(info::InfoArgs),
-    /// Show current server or Velocity node status without changing it (Console, Raw).
+    /// Show current server or Velocity node status and cluster topology; supports dynamic watch on Velocity (TUI, Console, Raw).
     Status(status::StatusArgs),
+    /// Reload a Velocity node and reconcile its direct cluster children (Console, Raw).
+    Reload(reload::ReloadArgs),
     /// Create, inspect, and manage Velocity proxy nodes.
     Node(crate::commands::node::NodeArgs),
     /// Inspect, install, and manage mods for a registered server.
@@ -70,7 +73,7 @@ pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     (
         "Server & Node Operations",
         &[
-            "launch", "attach", "status", "logs", "exec", "stop", "kill", "wait",
+            "launch", "attach", "status", "reload", "logs", "exec", "stop", "kill", "wait",
         ],
     ),
     ("Proxy Nodes", &["node"]),
@@ -123,6 +126,7 @@ pub(crate) fn run(
         ServerCommand::AddLoader(args) => add_loader::run(args, ssh),
         ServerCommand::Info(args) => return info::run(args, ssh),
         ServerCommand::Status(args) => return status::run(args, ssh),
+        ServerCommand::Reload(args) => return reload::run(args, ssh),
         ServerCommand::Node(args) => return crate::commands::node::run(args, ssh),
         ServerCommand::Mods(args) => return mods::run(args, ssh),
         ServerCommand::Stash(args) => stash::run(args, ssh),

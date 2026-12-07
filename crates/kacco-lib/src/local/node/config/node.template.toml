@@ -44,3 +44,18 @@ max_delay = "2m"
 multiplier = 2.0
 reset_after = "5m"
 max_consecutive = 5
+
+# Optional Velocity cluster management ([cluster] and [cluster.servers]).
+# Omit [cluster] to run this node as a standalone Velocity proxy.
+#
+# [cluster]
+# portRange = "30000-31000"             # Port pool for managed servers with port = "auto"
+# autoStart = true                      # Default true: launch stopped managed servers automatically
+# onStop = "owned"                      # Default "owned": "keep" | "owned" | "always"
+# host = "127.0.0.1"                    # Default host written to velocity.toml [servers]
+# try = ["lobby"]                       # Optional connection fallback order
+#
+# [cluster.servers]
+# lobby  = { path = "../lobby", port = "inherit" }
+# game   = { path = "../game", port = "auto" }
+# legacy = { address = "192.168.1.20:25565" }

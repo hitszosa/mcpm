@@ -2,21 +2,21 @@
 
 `mcpm logs` inspects or follows managed server output in read-only mode, covering both live runs and retained logs from the most recent exited run.
 
-> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `mcpm logs` automatically routes to [Velocity Node logs](../node/operations.md#mcpm-node-logs).
+> **Velocity Node auto-routing**: When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm logs` automatically routes to [Velocity Node logs](../node/operations.md#mcpm-node-logs).
 
 See [README](README.md) for target selection.
 
 ## Usage
 
 ```text
-mcpm logs [OPTIONS]
+mcpm logs [OPTIONS] [PATH]
 ```
 
 ## Options
 
 | Option | Description |
 | --- | --- |
-| `-s`, `--server <PATH>` | Registered server directory or Remote workspace. Defaults to `.`. |
+| `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
 | `-n`, `--lines <LINES>` | Number of trailing logical lines to print. Defaults to `100` when neither `--all` nor `--since-cursor` is set. |
 | `-a`, `--all` | Print all currently retained log output. |
 | `-f`, `--follow` | Stream live output until Java exits or Ctrl+C is pressed. Off by default. |
@@ -29,12 +29,12 @@ mcpm logs [OPTIONS]
 ## Examples
 
 ```sh
-mcpm logs -s ./server
-mcpm logs -s ./server -n 50 -f
-mcpm logs -s ./server -a --source stderr
-mcpm logs -s ./server -n 50 --print-cursor
-mcpm logs -s ./server --since-cursor 1048576 --print-cursor
-mcpm --ssh 'ssh user@host' logs -s /srv/minecraft -f
+mcpm logs ./server
+mcpm logs ./server -n 50 -f
+mcpm logs ./server -a --source stderr
+mcpm logs ./server -n 50 --print-cursor
+mcpm logs ./server --since-cursor 1048576 --print-cursor
+mcpm --ssh 'ssh user@host' logs /srv/minecraft -f
 ```
 
 ## Behavior

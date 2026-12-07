@@ -1,6 +1,6 @@
 # `node.toml` configuration reference
 
-`node.toml` is the single mcpm-managed configuration file for a local Velocity node workspace. It defines the Java runtime, launch entry, process working directory and environment, Netty/JVM flags, per-launch Velocity CLI overrides, and conditional auto-restart rules.
+`node.toml` is the single mcpm-managed configuration file for a local Velocity node workspace. It defines the Java runtime, launch entry, process working directory and environment, Netty/JVM flags, per-launch Velocity CLI overrides, conditional auto-restart rules, and optional `[cluster]` orchestration.
 
 [简体中文](../../docs-zh/node/config.md)
 
@@ -55,6 +55,21 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 # multiplier = 2.0
 # reset_after = "5m"
 # max_consecutive = 5
+
+# Optional Velocity cluster management ([cluster] and [cluster.servers]).
+# Omit [cluster] to run this node as a standalone Velocity proxy.
+#
+# [cluster]
+# portRange = "30000-31000"             # Port pool for managed servers with port = "auto"
+# autoStart = true                      # Default true: launch stopped managed servers automatically
+# onStop = "owned"                      # Default "owned": "keep" | "owned" | "always"
+# host = "127.0.0.1"                    # Default host written to velocity.toml [servers]
+# try = ["lobby"]                       # Optional connection fallback order
+#
+# [cluster.servers]
+# lobby  = { path = "../lobby", port = "inherit" }
+# game   = { path = "../game", port = "auto" }
+# legacy = { address = "192.168.1.20:25565" }
 ```
 
 Unknown fields are rejected at validation time.
@@ -108,6 +123,37 @@ Per-launch Velocity CLI options. Settings here apply to the Java command line on
 | --- | --- | --- | --- |
 | `proxy.port` | integer (`1`–`65535`) | `--port <PORT>` | Overrides the `bind` port in `velocity.toml` for this launch. |
 | `proxy.extraArguments` | array of strings | Appended verbatim | Additional Velocity options (for example `["--haproxy-protocol"]`), appended after `--port`. |
+
+### `[cluster]` and `[cluster.servers]`
+
+Optional declarative cluster topology managed on the same Host. Omit `[cluster]` to run Velocity standalone.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `cluster.portRange` | string | None | Comma-separated single ports and closed ranges (for example `"30000,30002,30010-30100"`), deduplicated and merged into an ordered port pool for `port = "auto"`. Required when any server uses `port = "auto"` without its own `portRange`. |
+| `cluster.autoStart` | boolean | `true` | Default behavior for stopped managed children: `true` starts them automatically; `false` only reuses already-running children. |
+| `cluster.onStop` | string | `"owned"` | Default shutdown policy when this Velocity node stops gracefully: `"keep"`, `"owned"`, or `"always"`. |
+| `cluster.host` | string | `"127.0.0.1"` | Default host written into `velocity.toml` `[servers]` for managed children (IPv6 literals are bracketed automatically). |
+| `cluster.try` | array of strings | None | Optional `[servers].try` fallback order; every entry must exist in `[cluster.servers]`. When omitted, preserves any existing `velocity.toml` `try` order (filtered to existing routes). |
+
+Each entry under `[cluster.servers]` is keyed by its Velocity route name and takes one of two forms:
+
+- **Managed local workspace** (Minecraft Server or nested Velocity Node on the same Host; Remote workspaces are rejected):
+  - `path` (required): workspace path, resolved relative to this node root when relative.
+  - `port` (required, no implicit default): `"inherit"` (reuse running port or launch with the child's static configured port), `"auto"` (reuse running port or pick an unused port from `portRange`), or an explicit integer `1`–`65535` (require or launch on that exact port).
+  - Optional per-server overrides: `autoStart`, `onStop`, `host`, `portRange`.
+- **External endpoint** (unmanaged network target; never started, allocated a port, or stopped):
+  - `address` (required): `host:port` (or `[ipv6]:port`) written directly to `velocity.toml` `[servers]`.
+
+Validation rules:
+
+- Route keys cannot be empty, cannot be `try` (case-insensitive), and cannot collide with another key differing only by ASCII case.
+- Multiple keys in the same `[cluster.servers]` pointing to the same canonical workspace path must declare the same effective `port`, `onStop`, and (when `port = "auto"`) `portRange` policy.
+- `onStop` policies apply only on graceful shutdown (`mcpm stop`, `@stop`, `Ctrl+C`, or canceling a pending restart):
+  - `"keep"`: leave the child untouched.
+  - `"owned"`: gracefully stop the child only if this Velocity run spawned it.
+  - `"always"`: gracefully stop the child whenever it is running, regardless of who started it.
+  - `mcpm kill`, crashes, and `[[restart_on]]` respawns never stop cluster children.
 
 ## CLI shortcuts & overrides
 
@@ -163,7 +209,8 @@ Minecraft crash-report matchers (`"watchdog"` and `"other_crash"`) are rejected 
 
 mcpm manages `node.toml` and `.mcpm/node.json`, while Velocity owns its native runtime configuration:
 
-- **No synthesis of `velocity.toml` or `forwarding.secret`**: `mcpm node new` and `mcpm node init` never create or edit `velocity.toml` or `forwarding.secret`. Velocity generates them automatically on its first launch using its own current `config-version`.
-- **Read-only inspection**: `node info` reads `<workingDirectory>/velocity.toml` fault-tolerantly to display `bind`, `player-info-forwarding-mode`, `[servers]` names, `try` order, and whether `forwarding-secret-file` (defaulting to `forwarding.secret`) exists inside the workspace root (`present`, `missing`, or `outside workspace`; Raw: `outside_workspace`). Secret file contents are never read or displayed.
+- **Standalone nodes (`[cluster]` omitted)**: `mcpm node new`, `mcpm node init`, and `launch` never create or edit `velocity.toml` or `forwarding.secret`. Velocity generates them automatically on its first launch using its own current `config-version`.
+- **Cluster nodes (`[cluster]` configured)**: during `launch` and `reload`, if `velocity.toml` does not exist yet and `[entry]` is `type = "jar"`, mcpm extracts `default-velocity.toml` from the JAR (clearing sample `[servers]` and `[forced-hosts]` entries) as the initial document. mcpm updates only the route keys it tracks in `.mcpm/cluster-routes.json`, rejects case-insensitive collisions with hand-written `[servers]` keys, and filters `[servers].try` so every listed key exists in `[servers]`. `forwarding.secret` is still generated natively by Velocity.
+- **Read-only inspection**: `node info` reads `<workingDirectory>/velocity.toml` fault-tolerantly to display `bind`, `player-info-forwarding-mode`, `[servers]` names, `try` order, and whether `forwarding-secret-file` (defaulting to `forwarding.secret`) exists inside the workspace root (`present`, `missing`, or `outside workspace`; Raw: `outside_workspace`). Secret file contents are never read or displayed. When `[cluster]` is configured, Console `info` also summarizes the static cluster defaults and declared servers.
 - **Fallback port for `status`**: when neither `proxy.port` nor `proxy.extraArguments` specifies a port, `status` reads `bind` from `<workingDirectory>/velocity.toml` as the planned proxy port.
 - **Launch overrides stay transient**: `proxy.port` and `-p` pass `--port <PORT>` on the Java command line without modifying `velocity.toml`.

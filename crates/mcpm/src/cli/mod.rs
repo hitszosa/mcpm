@@ -394,10 +394,65 @@ mod tests {
         assert!(
             parse(
                 Program::Mcpm,
-                &["mcpm", "launch", "-s", "./proxy", "-D", "-w", "done", "--wait-timeout", "30s"]
+                &[
+                    "mcpm",
+                    "launch",
+                    "./proxy",
+                    "--no-cluster",
+                    "-D",
+                    "-w",
+                    "done",
+                    "--wait-timeout",
+                    "30s"
+                ]
             )
             .is_ok()
         );
+        assert!(parse(Program::Mcpm, &["mcpm", "launch", "@subnode1/server4", "-D"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "launch", "-A", "https://example.com/"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "stash", "-s", "./server", "list"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "stash", "list", "-s", "@server1"]).is_ok());
+        assert!(parse(Program::Mcpm, &["mcpm", "exec", "-s", "@server1", "list"]).is_ok());
+        // Managed lifecycle commands take positional `[PATH]` and no longer define `-s`/`--server`;
+        // `--interval` is only accepted with `status -d` and requires >= 100ms.
+        for rejected in [
+            vec!["mcpm", "launch", "-s", "./proxy"],
+            vec!["mcpm", "attach", "-s", "./proxy"],
+            vec!["mcpm", "status", "-s", "./proxy"],
+            vec!["mcpm", "reload", "-s", "./proxy"],
+            vec!["mcpm", "logs", "-s", "./proxy"],
+            vec!["mcpm", "stop", "-s", "./proxy"],
+            vec!["mcpm", "kill", "-s", "./proxy"],
+            vec!["mcpm", "wait", "-s", "./proxy", "-u", "done"],
+            vec!["mcpm", "launch", "--attach"],
+            vec!["mcpm", "launch", "--interval", "500ms"],
+            vec!["mcpm", "status", "--interval", "500ms"],
+            vec!["mcpm", "status", "-d", "--interval", "50ms"],
+        ] {
+            assert!(
+                parse(Program::Mcpm, &rejected).is_err(),
+                "expected {rejected:?} to fail"
+            );
+        }
+        assert!(
+            parse(
+                Program::Mcpm,
+                &[
+                    "mcpm",
+                    "status",
+                    "./proxy",
+                    "-d",
+                    "--interval",
+                    "500ms",
+                    "--no-graph",
+                    "--no-ui",
+                    "-H"
+                ]
+            )
+            .is_ok()
+        );
+        assert!(parse(Program::Mcpm, &["mcpm", "reload", "./proxy", "--no-start"]).is_ok());
+        assert!(parse(Program::McpmServer, &["mcpm-server", "reload", "./proxy", "--no-start"]).is_ok());
         for (program, prefix) in [
             (Program::Mcpm, vec!["mcpm", "node"]),
             (Program::McpmServer, vec!["mcpm-server", "node"]),
@@ -414,25 +469,32 @@ mod tests {
             assert!(parse(program, &argv(&["init", "./proxy", "-v", "4.3.1", "-e", "jar@velocity.jar", "-c", "port=25577"])).is_ok());
             assert!(parse(program, &argv(&["init", "./proxy", "--unrecognized"])).is_ok());
             assert!(parse(program, &argv(&["info", "./proxy", "--full-command"])).is_ok());
-            assert!(parse(program, &argv(&["launch", "-s", "./proxy", "-j", "java", "-m", "512M:1G", "-G", "g1", "-p", "25577", "-E", "-Dfoo=1", "-D", "-w", "done", "--wait-timeout", "30s"])).is_ok());
-            assert!(parse(program, &argv(&["wait", "-s", "./proxy", "-u", "done"])).is_ok());
-            assert!(parse(program, &argv(&["wait", "-s", "./proxy", "-u", "exited"])).is_ok());
+            assert!(parse(program, &argv(&["launch", "./proxy", "--no-cluster", "-j", "java", "-m", "512M:1G", "-G", "g1", "-p", "25577", "-E", "-Dfoo=1", "-D", "-w", "done", "--wait-timeout", "30s"])).is_ok());
+            assert!(parse(program, &argv(&["status", "./proxy", "-d", "--interval", "500ms", "--no-graph", "--no-ui", "-H"])).is_ok());
+            assert!(parse(program, &argv(&["reload", "./proxy", "--no-start"])).is_ok());
+            assert!(parse(program, &argv(&["wait", "./proxy", "-u", "done"])).is_ok());
+            assert!(parse(program, &argv(&["wait", "./proxy", "-u", "exited"])).is_ok());
 
-            // Server-only flags must not exist on explicit `node` subcommands.
+            // Server-only flags and invalid status flags must fail on explicit `node` subcommands.
             for rejected in [
                 vec!["new", "./proxy", "--eula"],
                 vec!["new", "./proxy", "--loader", "paper"],
                 vec!["init", "./proxy", "--start-script", "run.sh"],
                 vec!["init", "./proxy", "--rcon"],
                 vec!["info", "./proxy", "-u"],
-                vec!["launch", "-s", "./proxy", "-c", "rcon"],
-                vec!["launch", "-s", "./proxy", "--auth-jar-policy", "local"],
-                vec!["launch", "-s", "./proxy", "--mirrors", "official"],
-                vec!["launch", "-s", "./proxy", "--mirror-timeout", "5s"],
-                vec!["launch", "-s", "./proxy", "--world", "world"],
-                vec!["launch", "-s", "./proxy", "-D", "-w", "rcon"],
+                vec!["launch", "./proxy", "-c", "rcon"],
+                vec!["launch", "./proxy", "--auth-jar-policy", "local"],
+                vec!["launch", "./proxy", "--mirrors", "official"],
+                vec!["launch", "./proxy", "--mirror-timeout", "5s"],
+                vec!["launch", "./proxy", "--world", "world"],
+                vec!["launch", "./proxy", "-D", "-w", "rcon"],
+                vec!["launch", "./proxy", "--attach"],
+                vec!["launch", "./proxy", "--interval", "500ms"],
+                vec!["launch", "-s", "./proxy"],
+                vec!["status", "./proxy", "--interval", "500ms"],
+                vec!["status", "./proxy", "-d", "--interval", "50ms"],
                 vec!["exec", "-s", "./proxy", "-i", "-r"],
-                vec!["wait", "-s", "./proxy", "-u", "rcon"],
+                vec!["wait", "./proxy", "-u", "rcon"],
             ] {
                 assert!(
                     parse(program, &argv(&rejected)).is_err(),

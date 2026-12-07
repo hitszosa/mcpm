@@ -42,7 +42,7 @@ fn after_help() -> StyledStr {
             "
             `{node} wait -u done --timeout 2m`
 
-            `{node} wait -u exited -s ./proxy`
+            `{node} wait ./proxy -u exited`
             "
         ),
     );

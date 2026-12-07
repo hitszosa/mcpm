@@ -26,7 +26,7 @@ Non-launch shim operations accept `expected_domain: Option<HostDomain>` (`None` 
 
 | Operation | Input | Output |
 | --- | --- | --- |
-| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, launch_request_id }` | `StreamingOutput<LaunchEvent>` |
+| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, launch_request_id, no_cluster, cluster_child }` | `StreamingOutput<LaunchEvent>` |
 | `shim.inspect` | `InspectInput { server, run_id, expected_domain }` | `Snapshot` |
 | `shim.full_status` | `FullStatusInput { server, expected_domain }` | `FullStatusOutput::{NoManagedRun, Managed}` |
 | `shim.status` | `StatusInput { reference, expected_domain, interval_ms }` | `StreamingOutput<Snapshot>` |
@@ -51,9 +51,13 @@ Every response carries its domain cleanly without duplicating domain flags acros
   - `RuntimeState::Server { stage: ServerStage, rcon: RconStatus }`
   - `RuntimeState::Node { stage: NodeStage }` (`Starting`, `Done`, `Stopping`, `Exited`)
 - **`RuntimeChannel` (single source of truth for `Snapshot::domain()`)**:
-  - `Snapshot { reference, state, channel: RuntimeChannel, logs }` derives `Snapshot::domain()` (and `FullStatusOutput::domain()`) directly from `RuntimeChannel`:
+  - `Snapshot { reference, state, channel: RuntimeChannel, logs, origin: LaunchOrigin }` derives `Snapshot::domain()` (and `FullStatusOutput::domain()`) directly from `RuntimeChannel`:
   - `RuntimeChannel::Server { communication: Communication, actual: Channel }`
   - `RuntimeChannel::Node` (always `Channel::Stdin`)
+- **`LaunchOrigin` (immutable per run, preserved across respawns)**:
+  - `LaunchOrigin::Direct` (default for standalone launches and legacy receipts without an `origin` field).
+  - `LaunchOrigin::Cluster { parent, parent_run_id, route }` (set when a Velocity cluster orchestration spawns a direct managed child).
+  - Stored as an immutable field on `shim::Runtime`, projected into every `Snapshot` and persisted in `finished.json`; unchanged across `restart_on` respawns.
 - **`LiveProcessStatus` & `LiveEndpoints`**: `LiveProcessStatus { pid, uptime_ms, endpoints: LiveEndpoints }` separates Server and Node ports, RCON metadata, and observed sockets by type:
   - `LiveEndpoints::Server { game_port: Option<PlannedPort<ServerPortSource>>, rcon_config: RconEndpointConfig, network: NetworkStatus<ServerObservedEndpoints> }`
   - `LiveEndpoints::Node { proxy_port: Option<PlannedPort<NodePortSource>>, network: NetworkStatus<NodeObservedEndpoints> }`
@@ -76,7 +80,13 @@ Inside `kacco::shim`, `Bootstrap` receives `PreparedLaunch` with `mode: LaunchMo
 
 ### Receipts (`finished.json` v3)
 
-Durable exit receipts are written as **version 3** (`Receipt { version: 3, snapshot: RunSnapshot }`), where `RunSnapshot { reference, state, channel: RuntimeChannel, logs }` uses `channel` as the single source of truth for the run's `HostDomain`. The receipt reader remains backward-compatible with legacy **v1** and **v2** receipts.
+Durable exit receipts are written as **version 3** (`Receipt { version: 3, snapshot: RunSnapshot }`), where `RunSnapshot { reference, state, channel: RuntimeChannel, logs, origin: LaunchOrigin }` uses `channel` as the single source of truth for the run's `HostDomain`. The receipt reader remains backward-compatible with legacy **v1**, **v2**, and older **v3** receipts (missing `origin` defaults to `LaunchOrigin::Direct`).
+
+### Pre-assigned `run_id` & cluster child shutdown (`cluster-state.json`)
+
+- **`PreparedLaunch::run_id`**: optional caller-supplied run identifier (`1..=128` ASCII `[A-Za-z0-9_-]`) used directly as `Record.reference.run_id` when present; otherwise `shim::spawn_prepared` generates a UUID v4. Before starting a new run, `spawn_prepared` removes any stale `<meta_dir>/run/cluster-state.json` whose `run_id` does not match the new run.
+- **`cluster-state.json` v1 (`kacco::shim::cluster_state`)**: single codec for `<meta_dir>/run/cluster-state.json` recording `{ version: 1, run_id, children: [{ path, action }] }` with per-child `ChildStopAction::{Keep, Owned { spawned_run_id }, Always}`.
+- **Parent `Node` graceful-shutdown teardown**: when a `Node` shim exits due to a graceful shutdown (`stop_requested` clean exit, or pending `Restarting` / `Draining` cancelled by `@stop` / `GracefulStop` — strictly excluding `KilledByKacco`, `KilledByUser`, and unrequested crashes), after publishing `finished.json` and dropping its IPC listener, it reads its own `cluster-state.json` (never `node.toml`) and concurrently dispatches bounded non-blocking `CommandPayload::GracefulStop` IPC commands (`Keep`: skipped; `Owned`: targeted by `spawned_run_id`; `Always`: queried via `full_status` and stopped when `Running` or `Restarting`).
 
 ### First-boot lazy port refresh
 

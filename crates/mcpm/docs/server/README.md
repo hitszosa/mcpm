@@ -38,7 +38,8 @@ Commands follow the five sections shown by `mcpm --help`:
 | --- | --- | --- |
 | `launch` | Start a managed Java instance; attaches by default, `-D` detaches, `-D -w` waits until ready. | [Launch and attach](launch.md) |
 | `attach` | Connect to a running instance to view live logs, status, and run commands interactively. | [Launch and attach](launch.md) |
-| `status` | Read-only check of lifecycle state, PID, port listeners, RCON state, and active listeners. | [Server status](status.md) |
+| `status` | Read-only check of lifecycle state, PID, port listeners, RCON state, and active listeners (or live cluster topology for Velocity nodes). | [Server status](status.md) |
+| `reload` | Reload a Velocity node and reconcile direct `[cluster.servers]` children (Velocity Node only). | [Node operations](../node/operations.md#mcpm-node-reload) |
 | `logs` | Read-only log inspection or `-f` live follow, including retained exited logs and cursor resume. | [Server logs](logs.md) |
 | `exec` | Execute Minecraft commands non-interactively with RCON output; requires `Done` by default. | [Execute commands](exec.md) |
 | `stop` | Gracefully stop a server or cancel a pending auto-restart; waits for exit by default. | [Stop, kill, and wait](control.md) |
@@ -61,7 +62,7 @@ Commands follow the five sections shown by `mcpm --help`:
 | `debug` | Export recursive help, preview terminal palette, validate installation, and debug locks. | [Recursive command help](../debug/all-help.md) |
 | `help` | Show help for a specific subcommand. | `mcpm --help` |
 
-> **Velocity Node auto-routing**: Nine top-level commands (`info`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`) automatically detect Velocity Node workspaces on the target Host and route to Node handling while rejecting Minecraft-only flags. `new`, `init`, `add-loader`, `mods`, and `stash` never auto-route; use [`mcpm node`](../node/README.md) to create or register Velocity nodes.
+> **Velocity Node auto-routing**: Ten top-level commands (`info`, `launch`, `attach`, `status`, `reload`, `logs`, `exec`, `stop`, `kill`, `wait`) support Velocity Node workspaces directly while enforcing domain-specific flags (`reload`, `--no-cluster`, and `--no-graph` are Velocity Node only). `new`, `init`, `add-loader`, `mods`, and `stash` never auto-route; use [`mcpm node`](../node/README.md) to create or register Velocity nodes.
 
 ## Common workflows
 
@@ -69,17 +70,17 @@ Commands follow the five sections shown by `mcpm --help`:
 
 ```sh
 mcpm new ./server -v 1.21.4 -l fabric -e
-mcpm launch -s ./server
+mcpm launch ./server
 ```
 
 ### Scripted CLI automation
 
 ```sh
-mcpm launch -s ./server -D -w done
-mcpm wait -s ./server -u rcon -t 30s
+mcpm launch ./server -D -w done
+mcpm wait ./server -u rcon -t 30s
 mcpm exec -s ./server -r "say Server online"
-mcpm logs -s ./server -n 50
-mcpm stop -s ./server -t 60s --kill-on-timeout
+mcpm logs ./server -n 50
+mcpm stop ./server -t 60s --kill-on-timeout
 ```
 
 ## Target selection
@@ -88,9 +89,16 @@ When the target path is omitted, every server command defaults to the current di
 
 | How to specify the target | Commands |
 | --- | --- |
-| Positional `<PATH>` | `new`, `init`, `info` |
-| `-s` / `--server <PATH>` | `add-loader`, `launch`, `attach`, `status`, `logs`, `exec`, `stop`, `kill`, `wait`, `mods` |
-| `--server <PATH>` | `stash` |
+| Positional `[PATH]` | `new`, `init`, `info`, `launch`, `attach`, `status`, `reload`, `logs`, `stop`, `kill`, `wait` |
+| `-s` / `--server <PATH>` | `add-loader`, `exec`, `mods`, `stash` |
+
+### Cluster child selectors (`@route[/subroute...]`)
+
+When running inside a Velocity cluster root directory (or a Remote workspace pointing to one), commands that operate on registered workspaces (`info`, `launch`, `attach`, `status`, `reload`, `logs`, `exec`, `stop`, `kill`, `wait`, `add-loader`, `mods`, `stash`) accept `@`-prefixed child route paths such as `@server1` or `@subnode1/server4`:
+
+- Every ancestor Velocity node along the route chain must currently be `Running`.
+- Launching a child via `mcpm launch @<route>` allocates/enforces the parent's `[cluster]` port policy (rejecting manual `-p`/port overrides), records `LaunchOrigin::Cluster`, and runs single-layer parent route reconciliation + `velocity reload`.
+- Any literal starting with `@` is always interpreted as a cluster child selector; to address a local directory whose name starts with `@`, prefix it with `./` (for example `./@server`).
 
 ## Shared output conventions
 

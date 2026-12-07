@@ -8,7 +8,7 @@ use crate::{
     commands::{
         CommandOutcome,
         supports::managed::{
-            TargetArgs,
+            ServerFlagArgs,
             exec::{self as managed_exec, ExecRequest},
         },
     },
@@ -69,7 +69,7 @@ fn after_help() -> StyledStr {
 #[command(after_help = after_help())]
 pub(super) struct ExecArgs {
     #[command(flatten)]
-    target: TargetArgs,
+    target: ServerFlagArgs,
     #[arg(
         short = 'r',
         long,

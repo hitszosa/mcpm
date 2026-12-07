@@ -29,10 +29,12 @@ use crate::{
 };
 
 pub mod network;
+pub mod port_set;
 
 pub use crate::local::java::command::{JavaCommand, JavaEntry};
 pub use crate::local::java::executable::JavaExecutableNotFound;
 pub use crate::local::java::process::{ProcessOwnership, ProcessTree};
+pub use port_set::{PortSet, PortSetError};
 
 pub const DEFAULT_JAVA_EXECUTABLE: &str = "java";
 pub const DEFAULT_JAVA_CAPABILITY_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -206,6 +208,19 @@ pub enum ArgumentPort {
     Specified(NonZeroU16),
     NotSpecified,
     #[default]
+    Unknown,
+}
+
+/// Cold-state deterministic listening port extracted from static configuration (CLI options and
+/// runtime config files) without starting the process or guessing default ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "port", rename_all = "snake_case")]
+pub enum ConfiguredPort {
+    /// A single unambiguous non-zero listening port was resolved statically.
+    Port(NonZeroU16),
+    /// Neither CLI options nor the runtime config file specify a port (or the config file is absent).
+    Missing,
+    /// CLI options are ambiguous/unrecognized or the runtime config file has an invalid port value.
     Unknown,
 }
 

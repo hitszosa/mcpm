@@ -1,6 +1,6 @@
 # Node 命令族（Velocity）
 
-`node` 命令族用于创建、登记、查看和运维单实例 Velocity 代理节点。通用术语、全局选项与输出模式见[总览](../README.md)。
+`node` 命令族用于创建、登记、查看和运维 Velocity 代理节点，支持单实例部署与基于 `node.toml` `[cluster]` 的多级集群编排。通用术语、全局选项与输出模式见[总览](../README.md)。
 
 [English](../../docs/node/README.md)
 
@@ -24,40 +24,42 @@
 | --- | --- | --- |
 | `node new` | 下载经 SHA-256 校验的 Velocity 构建并在新目录或空目录初始化 `.mcpm/node.json` 与 `node.toml`。 | [搭建与查看：new、init、info](setup.md#mcpm-node-new) |
 | `node init` | 手动登记已有本机 Velocity 目录，或创建指向远端 Velocity 节点的 Remote workspace。 | [搭建与查看：new、init、info](setup.md#mcpm-node-init) |
-| `node info` | 查看节点身份、`node.toml` 状态、`velocity.toml` 只读摘要与可选启动命令。 | [搭建与查看：new、init、info](setup.md#mcpm-node-info) |
+| `node info` | 查看节点身份、`node.toml` 状态、`velocity.toml` 只读摘要、可选 `[cluster]` 配置摘要与可选启动命令。 | [搭建与查看：new、init、info](setup.md#mcpm-node-info) |
 
 ### 节点运维（Node Operations）
 
 | 命令 | 用途 | 文档 |
 | --- | --- | --- |
-| `node launch` | 启动托管 Velocity 代理实例；默认进入交互界面，`-D` 后台运行，`-D -w done` 等待就绪。 | [日常运维](operations.md#mcpm-node-launch) |
+| `node launch` | 启动托管 Velocity 代理（配置 `[cluster]` 时递归编排子服，可传 `--no-cluster` 跳过）；默认进入交互控制台（TUI 下在日志与输入框间展示带框动态状态面板），`-D` 后台返回，`-D -w done` 等待就绪。 | [日常运维](operations.md#mcpm-node-launch) |
 | `node attach` | 连接到运行中的 Velocity 代理，查看实时日志、状态并交互输入命令。 | [日常运维](operations.md#mcpm-node-attach) |
-| `node status` | 只读查询生命周期状态、PID、代理端口监听、Java TCP 监听与在线监听器数量。 | [日常运维](operations.md#mcpm-node-status) |
+| `node status` | 只读查询生命周期状态、PID、代理端口监听、Java TCP 监听与 `[cluster]` 实时拓扑图（`-d`/`--dynamic` 开启半屏动态监控，`--no-graph` 仅看根节点）。 | [日常运维](operations.md#mcpm-node-status) |
+| `node reload` | 单层对齐直接 `[cluster.servers]` 子服、同步 `velocity.toml` 并在代理运行时发送 `velocity reload`（传 `--no-start` 不拉起新子服）。 | [日常运维](operations.md#mcpm-node-reload) |
 | `node logs` | 只读查看或 `-f` 跟随节点日志，支持最近一次已退出运行的留存日志与游标续读。 | [日常运维](operations.md#mcpm-node-logs) |
 | `node exec` | 通过 stdin 非交互执行 Velocity 控制台命令，默认要求节点已到达 `Done`。 | [日常运维](operations.md#mcpm-node-exec) |
-| `node stop` | 发送 `shutdown` 优雅停止节点或取消待执行的自动重启，默认等待退出完成。 | [日常运维](operations.md#mcpm-node-stop) |
-| `node kill` | 立即强制终止 Java 进程或取消待执行的自动重启。 | [日常运维](operations.md#mcpm-node-kill) |
+| `node stop` | 发送 `shutdown` 优雅停止节点（并按 `onStop` 策略处理受管子服）或取消待执行的自动重启，默认等待退出完成。 | [日常运维](operations.md#mcpm-node-stop) |
+| `node kill` | 立即强制终止 Java 进程或取消待执行的自动重启（不关停集群子服）。 | [日常运维](operations.md#mcpm-node-kill) |
 | `node wait` | 事件驱动只读等待节点到达 `done` 或 `exited`。 | [日常运维](operations.md#mcpm-node-wait) |
 
 ### 配置参考
 
 | 文档 | 内容 |
 | --- | --- |
-| [`node.toml` 配置参考](config.md) | 完整 `node.toml` 字段说明、CLI 快捷参数、自动重启规则，以及与原生 `velocity.toml` 的分工。 |
+| [`node.toml` 配置参考](config.md) | 完整 `node.toml` 字段说明（含 `[cluster]` / `[cluster.servers]`）、CLI 快捷参数、自动重启规则，以及与原生 `velocity.toml` 的分工。 |
 
 ## 顶层自动路由
 
-以下 9 个顶层 `mcpm` 命令会在目标 Host 上自动识别目录属于 Minecraft 服务端还是 Velocity 节点并自动分流，本机目录、`--ssh` 与 Remote workspace 均适用：
+以下 10 个顶层 `mcpm` 命令可直接面向 Velocity 节点工作区运行，本机目录、`--ssh` 与 Remote workspace 均适用：
 
 | 命令 | 目标为 Server 时的 `mcpm <cmd>` | 目标为 Node 时的 `mcpm <cmd>` | 显式 `mcpm node <cmd>` |
 | --- | --- | --- | --- |
 | `info` | 展示 Minecraft 服务端信息 | 自动路由为节点信息（传入 `-u`/`--upgrade` 报错） | 仅允许 Node 工作区 |
-| `launch` | 启动 Minecraft 服务端 | 自动路由为节点启动（传入 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout` 或 Server 专属 `-O` 键报错） | 仅允许 Node 工作区 |
+| `launch` | 启动 Minecraft 服务端（默认进入交互控制台；传入 `--no-cluster` 报错） | 自动路由为节点/集群启动（默认进入交互控制台并在 TUI 下内嵌带框动态状态面板；传入 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout` 或 Server 专属 `-O` 键报错） | 仅允许 Node 工作区 |
 | `attach` | 附加到 Minecraft 服务端 | 自动路由为节点附加（`@stop` 与 `Ctrl+C` 发送 `shutdown`） | 仅允许 Node 工作区 |
-| `status` | 展示服务端状态（含 RCON/崩溃列） | 自动路由为节点状态（代理端口与 Java 监听，无 RCON/崩溃列） | 仅允许 Node 工作区 |
+| `status` | 展示服务端状态（含 RCON/崩溃列；传入 `-d`/`--dynamic` 或 `--no-graph` 报错） | 自动路由为节点状态、集群拓扑图或 `-d`/`--dynamic` 动态监控 | 仅允许 Node 工作区 |
+| `reload` | 拒绝报错（仅限 Velocity 节点） | 单层重载节点与直接集群子服 | 仅允许 Node 工作区 |
 | `logs` | 查看/跟随服务端日志 | 自动路由为节点日志 | 仅允许 Node 工作区 |
 | `exec` | 执行服务端命令（RCON 或 stdin） | 自动路由为节点 stdin 命令（传入 `-r`/`--require-rcon` 报错） | 仅允许 Node 工作区 |
-| `stop` | 发送 `stop` | 自动路由为节点优雅停机（发送 `shutdown`） | 仅允许 Node 工作区 |
+| `stop` | 发送 `stop` | 自动路由为节点优雅停机（发送 `shutdown` 并按 `onStop` 处理子服） | 仅允许 Node 工作区 |
 | `kill` | 强杀服务端或取消重启 | 自动路由为节点强杀或取消重启 | 仅允许 Node 工作区 |
 | `wait` | 等待 `done`、`rcon` 或 `exited` | 自动路由为节点等待（传入 `-u rcon` 报错） | 仅允许 Node 工作区 |
 
@@ -72,28 +74,37 @@
 
 ```sh
 mcpm node new ./proxy
-mcpm launch -s ./proxy
+mcpm launch ./proxy
 ```
 
 ### 命令行自动化编排
 
 ```sh
 mcpm node new ./proxy -y
-mcpm launch -s ./proxy -D -w done
-mcpm status -s ./proxy
+mcpm launch ./proxy -D -w done
+mcpm status ./proxy
 mcpm exec -s ./proxy "velocity info"
-mcpm logs -s ./proxy -n 50
-mcpm stop -s ./proxy -t 60s --kill-on-timeout
+mcpm logs ./proxy -n 50
+mcpm stop ./proxy -t 60s --kill-on-timeout
+```
+
+### 声明式集群编排流
+
+```sh
+mcpm launch ./proxy -D -w done         # 编排拉起 [cluster.servers] 子服、同步 velocity.toml 并启动代理
+mcpm status ./proxy                    # 展示根节点状态与集群实时拓扑树
+mcpm reload ./proxy                    # 修改 node.toml 后单层对齐直接子服并热重载代理
+mcpm stop ./proxy                      # 优雅停止 Velocity 并按 onStop 回收受管子服
 ```
 
 ## 目标选择与工作区布局
 
-省略目标路径时，所有命令默认使用当前目录 `.`。显式传入 `--ssh` 时路径按远端主机解释；未传 `--ssh` 且目标为 Remote workspace 时，自动沿用已保存的远端连接。
+省略目标路径时，所有命令默认使用当前目录 `.`。显式传入 `--ssh` 时路径按远端主机解释；未传 `--ssh` 且目标为 Remote workspace 时，自动沿用已保存的远端连接。在运行中的集群节点目录内，可使用 `@route[/subroute...]` 直接操作受管子服/子节点（访问名称以 `@` 开头的本地目录请使用 `./@name`）。
 
 | 目标传入方式 | 适用命令 |
 | --- | --- |
-| 位置参数 `[PATH]` | `node new`、`node init`、`node info` |
-| `-s` / `--server <PATH>` | `node launch`、`node attach`、`node status`、`node logs`、`node exec`、`node stop`、`node kill`、`node wait` |
+| 位置参数 `[PATH]` | `node new`、`node init`、`node info`、`node launch`、`node attach`、`node status`、`node reload`、`node logs`、`node stop`、`node kill`、`node wait` |
+| `-s` / `--server <PATH>` | `node exec` |
 
 ### 三种工作区类型
 

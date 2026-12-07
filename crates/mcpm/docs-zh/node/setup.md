@@ -176,6 +176,7 @@ mcpm --ssh 'ssh user@host' node info /srv/velocity
   - **缺失**：提示 `velocity.toml` 尚未生成（首次启动时由 Velocity 自动创建）。
   - **无效**：报告 TOML 语法或读取错误，不阻断摘要展示。
   - **已加载**：显示 `bind`、`player-info-forwarding-mode`、`forwarding-secret-file` 存在状态（`present`、`missing` 或 `outside workspace`，绝不读取密钥内容）、`[servers]` 子服名列表及 `try` 回退顺序。
+- **集群静态摘要**：当 `node.toml` 配置了 `[cluster]` 时，展示静态默认策略（`portRange`、`autoStart`、`onStop`、`host`、`try`）及声明的直接子服列表，不启动也不探测任何子服进程。
 - **启动命令**：传入 `--full-command` 时展示（缺少 `node.toml` 时为 `unavailable`）。
 
 ### Raw 输出

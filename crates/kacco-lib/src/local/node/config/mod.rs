@@ -14,6 +14,12 @@ use crate::local::{
     node::{NODE_METADATA_VERSION, NodeMetadata, NodeWorkspaceError, metadata},
 };
 
+mod cluster;
+pub use cluster::{
+    ClusterConfig, ClusterPortPolicy, ClusterServerEntry, DEFAULT_CLUSTER_HOST,
+    ExternalClusterServer, ManagedClusterServer, OnStopPolicy,
+};
+pub(crate) use cluster::validate_route_key;
 mod types;
 pub use types::*;
 mod overrides;
@@ -32,7 +38,8 @@ pub use launch::{
 };
 
 pub use crate::local::managed::process::{
-    ArgumentPort, ConfigurationRevision, JavaConfig, LaunchPlan, Stage, velocity_argument_port,
+    ArgumentPort, ConfigurationRevision, ConfiguredPort, JavaConfig, LaunchPlan, PortSet, Stage,
+    velocity_argument_port,
 };
 
 /// Local Velocity node configuration file presence for informational views.
@@ -138,6 +145,25 @@ pub fn read_working_directory(root: &Path) -> Result<Option<String>> {
     Ok(decode_node(&text)?.process.working_directory)
 }
 
+/// Deterministically reads a cold-state Velocity node's configured listening port under a shared
+/// [`WorkspaceLock`], consulting `node.toml` CLI options first and falling back to
+/// `<workingDirectory>/velocity.toml` `bind` without guessing defaults.
+pub fn read_configured_port(root: &Path) -> Result<ConfiguredPort> {
+    let root = fs::canonicalize(root).context("failed to resolve node directory")?;
+    let _lock = WorkspaceLock::acquire_read(&root)?;
+    let text = fs::read_to_string(root.join("node.toml"))
+        .context("failed to read node-root node.toml; configure an entry first")?;
+    let config = decode_node(&text)?;
+    match velocity_argument_port(config.proxy.port, &config.proxy.extra_arguments) {
+        ArgumentPort::Specified(port) => Ok(ConfiguredPort::Port(port)),
+        ArgumentPort::Unknown => Ok(ConfiguredPort::Unknown),
+        ArgumentPort::NotSpecified => {
+            let working_dir = root.join(config.process.working_directory.as_deref().unwrap_or("."));
+            crate::local::node::velocity_toml::read_configured_bind_port(&working_dir)
+        }
+    }
+}
+
 /// Decodes and validates a `node.toml` document; comments never become settings.
 pub fn decode_node(text: &str) -> Result<NodeConfig> {
     decode_node_with_overrides(text, &NodeOverrides::default())
@@ -212,6 +238,9 @@ impl NodeConfig {
                     }
                 }
             }
+        }
+        if let Some(cluster) = &self.cluster {
+            cluster.validate()?;
         }
         Ok(())
     }

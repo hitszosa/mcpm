@@ -15,13 +15,15 @@ use kacco_lib::local::mc::server::properties::RconEndpointConfig;
 use crate::{
     display::{
         style::{OutputStyle, text, tsv},
-        workspace::{exit_label, listening, server_port_source, sockets, uptime},
+        workspace::{
+            console_origin, exit_label, listening, raw_origin, server_port_source, sockets, uptime,
+        },
     },
     server::RemoteInfo,
     terminal,
 };
 
-const HEADERS: &str = "state\tminecraft_state\tserver\trun_id\tpid\tuptime_ms\tplanned_game_port\tplanned_game_port_source\tgame_listen\trcon_endpoint\trcon_listen\trcon_status\tlisteners\tdetail";
+const HEADERS: &str = "state\tminecraft_state\tserver\trun_id\tpid\tuptime_ms\tplanned_game_port\tplanned_game_port_source\tgame_listen\trcon_endpoint\trcon_listen\trcon_status\tlisteners\tdetail\torigin";
 
 pub(crate) fn write(
     output: &mut impl Write,
@@ -129,6 +131,12 @@ fn write_console(
         "{}{}",
         style.muted("Run ID:    "),
         style.muted(text(&full.snapshot.reference.run_id))
+    )?;
+    writeln!(
+        output,
+        "{}{}",
+        style.muted("Origin:    "),
+        console_origin(&style, &full.snapshot.origin)
     )?;
     if let Some(crash_reports) = state_crash_reports(&full.snapshot.state) {
         write_crash_reports(output, &style, &sep, crash_reports)?;
@@ -288,7 +296,7 @@ fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) 
     }
     let fields = match status {
         FullStatusOutput::NoManagedRun { server, .. } => {
-            let mut fields = [const { Cow::Borrowed("") }; 14];
+            let mut fields = [const { Cow::Borrowed("") }; 15];
             fields[0] = "no_managed_run".into();
             fields[2] = server.to_string_lossy();
             fields
@@ -304,7 +312,7 @@ fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) 
     writeln!(output)
 }
 
-fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 14] {
+fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 15] {
     let snapshot = &full.snapshot;
     let (state, minecraft, detail) = match &snapshot.state {
         State::Running { runtime } | State::Stopping { runtime } => {
@@ -396,6 +404,7 @@ fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 14] {
         live.map(|live| live.listeners.to_string().into())
             .unwrap_or_default(),
         detail,
+        raw_origin(&snapshot.origin),
     ]
 }
 

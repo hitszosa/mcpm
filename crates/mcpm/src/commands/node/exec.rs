@@ -9,7 +9,7 @@ use crate::{
     commands::{
         CommandOutcome,
         supports::managed::{
-            TargetArgs,
+            ServerFlagArgs,
             exec::{self as managed_exec, ExecRequest},
         },
     },
@@ -62,7 +62,7 @@ fn after_help() -> StyledStr {
 #[command(after_help = after_help())]
 pub(super) struct ExecArgs {
     #[command(flatten)]
-    target: TargetArgs,
+    target: ServerFlagArgs,
     /// Read one Velocity console command per non-empty line from stdin and execute serially.
     #[arg(short = 'i', long, conflicts_with_all = ["command", "command_id"])]
     stdin: bool,

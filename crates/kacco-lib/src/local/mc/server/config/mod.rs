@@ -18,7 +18,7 @@ mod authlib_injector;
 pub use authlib_injector::{AuthlibInjector, FeatureOption};
 pub(crate) mod tuning;
 pub(crate) use crate::local::managed::jvm::{nonempty, validate_arguments};
-pub use crate::local::managed::process::ConfigurationRevision;
+pub use crate::local::managed::process::{ConfigurationRevision, ConfiguredPort};
 pub use tuning::{JvmOptionSource, JvmOverrideWarning, detect_jvm_overrides};
 mod import;
 pub use import::{
@@ -127,6 +127,50 @@ pub fn read_revision(root: &Path) -> Result<ConfigurationRevision> {
 /// Reads only the launch configuration for locating `server.properties`.
 pub fn read_properties_context(root: &Path) -> Result<Option<LaunchConfig>> {
     Ok(read_launch_document(root)?.map(|(_, configuration)| configuration))
+}
+
+/// Deterministically reads a cold-state Minecraft server's configured game port under a shared
+/// [`ServerLock`], consulting `launch.toml` / `conf.toml` CLI options first and falling back to
+/// `<workingDirectory>/server.properties` `server-port` without guessing defaults.
+pub fn read_configured_port(root: &Path) -> Result<ConfiguredPort> {
+    let root = fs::canonicalize(root).context("failed to resolve server directory")?;
+    let _lock = ServerLock::acquire_read(&root)?;
+    let (launch, conf) = read(&root, &ConfigurationOverrides::default())?;
+    match argument_port(
+        &launch.application.extra_arguments,
+        conf.server.port,
+        &conf.application.extra_arguments,
+    ) {
+        ArgumentPort::Specified(port) => Ok(ConfiguredPort::Port(port)),
+        ArgumentPort::Unknown => Ok(ConfiguredPort::Unknown),
+        ArgumentPort::NotSpecified => {
+            let properties_path =
+                crate::local::mc::server::properties::properties_path_from_launch(
+                    &root,
+                    Some(&launch),
+                )?;
+            let Some(properties) =
+                crate::local::mc::server::properties::Properties::read_selected(
+                    &properties_path,
+                    &["server-port"],
+                )?
+            else {
+                return Ok(ConfiguredPort::Missing);
+            };
+            match properties.server_port()? {
+                crate::local::mc::server::properties::PortField::Valid(port) => {
+                    Ok(ConfiguredPort::Port(port))
+                }
+                crate::local::mc::server::properties::PortField::Missing
+                | crate::local::mc::server::properties::PortField::Empty => {
+                    Ok(ConfiguredPort::Missing)
+                }
+                crate::local::mc::server::properties::PortField::Invalid { .. } => {
+                    Ok(ConfiguredPort::Unknown)
+                }
+            }
+        }
+    }
 }
 
 /// Reads raw registration and launch hashes while the caller holds [`ServerLock`].

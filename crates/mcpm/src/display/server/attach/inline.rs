@@ -5,7 +5,6 @@ use crossterm::{
     queue,
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
-use kacco::workspace::HostDomain;
 use kacco_rich::Role;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -24,6 +23,11 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
+pub(super) struct NodeStatusView {
+    pub title: Line<'static>,
+    pub lines: Vec<Line<'static>>,
+}
+
 pub(super) struct RestartView<'a> {
     pub attempt: u32,
     pub lines: Vec<Line<'a>>,
@@ -31,20 +35,17 @@ pub(super) struct RestartView<'a> {
     pub countdown_label: String,
 }
 
-pub(super) struct ConfirmationView<'a> {
-    pub reason: &'a str,
-    pub remaining_secs: u64,
-}
-
 pub(super) struct DrawFrame<'a> {
-    pub domain: HostDomain,
     pub draft: &'a str,
     pub cursor: usize,
+    pub input_title: Line<'static>,
+    pub input_content: Line<'a>,
+    pub confirming: bool,
     pub status: Line<'a>,
     pub partial: &'a str,
+    pub node_status: Option<NodeStatusView>,
     pub restart: Option<RestartView<'a>>,
-    pub confirmation: Option<ConfirmationView<'a>>,
-    pub suggestions: super::suggestions::View<'a>,
+    pub suggestions: super::suggestions::render::RenderedPanel<'a>,
     pub speed: Vec<Line<'static>>,
 }
 
@@ -52,6 +53,7 @@ pub(super) struct Screen {
     terminal: Terminal<AttachBackend>,
     frame: FrameStdout,
     height: u16,
+    node_status_rows: u16,
     restart_rows: u16,
     suggestion_rows: u16,
     speed_rows: u16,
@@ -85,6 +87,7 @@ impl Screen {
             )?,
             frame,
             height,
+            node_status_rows: 0,
             restart_rows: 0,
             suggestion_rows: 0,
             speed_rows,
@@ -270,13 +273,15 @@ impl Screen {
     }
     pub fn draw(&mut self, frame_data: DrawFrame<'_>) -> io::Result<()> {
         let DrawFrame {
-            domain,
             draft,
             cursor,
+            input_title,
+            input_content,
+            confirming,
             status,
             partial,
+            node_status,
             restart,
-            confirmation,
             suggestions,
             speed,
         } = frame_data;
@@ -313,6 +318,18 @@ impl Screen {
                 .saturating_add(1)
                 .min(available as usize) as u16
         };
+        let after_hints = available.saturating_sub(self.suggestion_rows);
+        let log_reserve = if size.height >= 12 { 4 } else { 0 };
+        let status_budget = after_hints
+            .saturating_sub(log_reserve)
+            .min((size.height / 2).max(5));
+        self.node_status_rows = match &node_status {
+            Some(view) if status_budget >= 3 => {
+                let body_rows = view.lines.len().max(1);
+                body_rows.saturating_add(2).min(status_budget as usize) as u16
+            }
+            _ => 0,
+        };
         let scroll = if self.suggestion_rows > 1
             && let Some(selected_index) = suggestions.selected
         {
@@ -339,76 +356,27 @@ impl Screen {
         };
         let target_viewport = self
             .height
+            .saturating_add(self.node_status_rows)
             .saturating_add(self.restart_rows)
             .saturating_add(self.suggestion_rows)
             .saturating_add(self.speed_rows)
             .min(size.height.max(1));
-        let leading_spaces = draft.len() - draft.trim_start_matches(' ').len();
-        let diagnostic = suggestions.diagnostic.as_ref();
-        let leading_warning = match domain {
-            HostDomain::Server => "Leading spaces: Minecraft may not recognize this command",
-            HostDomain::Node => "Leading spaces: Velocity may not recognize this command",
-        };
-        let input_heading = match domain {
-            HostDomain::Server => "Command Input",
-            HostDomain::Node => "Velocity Command Input",
-        };
-        let confirming = confirmation.is_some();
-        let title = if let Some(confirm) = confirmation {
-            Line::styled(
-                format!(
-                    " Confirm send ({}s) · {} · Enter again to send ",
-                    confirm.remaining_secs, confirm.reason
-                ),
-                style(Role::Warning),
-            )
-        } else if let Some(diagnostic) = diagnostic {
-            let prefix = if leading_spaces > 0 {
-                format!(" · {leading_warning}")
-            } else {
-                String::new()
-            };
-            Line::styled(
-                format!(
-                    " {input_heading} · {} · Enter still sends{prefix} ",
-                    diagnostic.message
-                ),
-                style(Role::Danger),
-            )
-        } else if leading_spaces > 0 {
-            Line::styled(
-                format!(" {input_heading} · {leading_warning} "),
-                style(Role::Warning),
-            )
-        } else {
-            Line::from(format!(" {input_heading} · {}+↑/↓ height ", modifier_name()))
-        };
-        let mut spans = Vec::new();
-        if leading_spaces > 0 {
-            // Reverse colors make otherwise invisible space cells visible without changing text.
-            spans.push(Span::styled(
-                &draft[..leading_spaces],
-                style(Role::Warning).add_modifier(Modifier::REVERSED),
-            ));
-        }
-        if let Some(diagnostic) = diagnostic {
-            spans.push(Span::raw(&draft[leading_spaces..diagnostic.range.start]));
-            spans.push(Span::styled(
-                &draft[diagnostic.range.clone()],
-                style(Role::Danger).add_modifier(Modifier::UNDERLINED),
-            ));
-            spans.push(Span::raw(&draft[diagnostic.range.end..]));
-        } else {
-            spans.push(Span::raw(&draft[leading_spaces..]));
-        }
-        let content = Line::from(spans);
         self.with_sync_frame(|screen| {
             screen.resize_viewport(target_viewport)?;
+            let node_status_rows = screen.node_status_rows;
             let restart_rows = screen.restart_rows;
             let suggestion_rows = screen.suggestion_rows;
             let speed_rows = screen.speed_rows;
             screen.terminal.draw(|frame| {
-                let [restart_area, hints, input, footer, traffic] = Layout::vertical([
+                let [
+                    node_status_area,
+                    restart_area,
+                    hints,
+                    input,
+                    footer,
+                    traffic,
+                ] = Layout::vertical([
+                    Constraint::Length(node_status_rows),
                     Constraint::Length(restart_rows),
                     Constraint::Length(suggestion_rows),
                     Constraint::Min(1),
@@ -416,6 +384,12 @@ impl Screen {
                     Constraint::Length(speed_rows),
                 ])
                 .areas(frame.area());
+                if let Some(view) = node_status
+                    && node_status_area.height >= 3
+                {
+                    let block = panel(view.title, false).padding(Padding::horizontal(1));
+                    frame.render_widget(Paragraph::new(view.lines).block(block), node_status_area);
+                }
                 if let Some(view) = restart
                     && restart_area.height > 0
                 {
@@ -463,12 +437,12 @@ impl Screen {
                 let width = input.width.saturating_sub(4) as usize;
                 let cursor_width = UnicodeWidthStr::width(&draft[..cursor]);
                 let horizontal = cursor_width.saturating_sub(width.saturating_sub(1));
-                let mut input_block = panel(title, true).padding(Padding::horizontal(1));
+                let mut input_block = panel(input_title, true).padding(Padding::horizontal(1));
                 if confirming {
                     input_block = input_block.border_style(style(Role::Warning));
                 }
                 frame.render_widget(
-                    Paragraph::new(content)
+                    Paragraph::new(input_content)
                         .block(input_block)
                         .scroll((0, horizontal.min(u16::MAX as usize) as u16)),
                     input,

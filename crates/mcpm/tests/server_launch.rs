@@ -51,7 +51,6 @@ fn attached(binary: &str, root: &Path, arguments: &[&str]) -> (Child, ChildStdin
     }
     let mut child = command
         .arg("launch")
-        .arg("--server")
         .arg(root)
         .args(["--raw", "-c", "stdin"])
         .args(arguments)
@@ -69,7 +68,6 @@ fn attached(binary: &str, root: &Path, arguments: &[&str]) -> (Child, ChildStdin
 fn detached(root: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .arg("launch")
-        .arg("--server")
         .arg(root)
         .args(["--raw", "-D"])
         .args(arguments)
@@ -171,7 +169,6 @@ fn interrupt_stops_java_through_its_console_and_detaching_leaves_it_running() {
     assert!(alive(), "detaching must not stop Java");
     let (child, mut stdin) = Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .arg("attach")
-        .arg("--server")
         .arg(root.path())
         .arg("--raw")
         .stdin(Stdio::piped())
@@ -294,7 +291,6 @@ fn launch_leaves_jvm_and_application_legality_to_the_selected_process() {
     initialize(root.path(), &observing(29));
     let output = Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .arg("launch")
-        .arg("--server")
         .arg(root.path())
         .args(["--raw", "-D"])
         .env("JAVA_TOOL_OPTIONS", "unterminated'quote")
@@ -405,7 +401,6 @@ fn wait_until_exited(root: &Path) {
     loop {
         let output = Command::new(env!("CARGO_BIN_EXE_mcpm"))
             .arg("attach")
-            .arg("--server")
             .arg(root)
             .arg("--raw")
             .stdin(Stdio::null())
@@ -959,9 +954,11 @@ fn status_cli_distinguishes_no_run_active_exit_and_unreachable() {
     assert!(!directory.exists(), "the query created a run directory");
     let empty = String::from_utf8(empty.stdout).unwrap();
     let mut lines = empty.lines();
-    assert_eq!(lines.next().unwrap().split('\t').count(), 14);
+    let headers: Vec<_> = lines.next().unwrap().split('\t').collect();
+    assert_eq!(headers.len(), 15);
+    assert_eq!(headers[14], "origin");
     let row: Vec<_> = lines.next().unwrap().split('\t').collect();
-    assert_eq!(row.len(), 14);
+    assert_eq!(row.len(), 15);
     assert_eq!((row[0], row[2]), ("no_managed_run", root.to_str().unwrap()));
     assert!(row[3..].iter().all(|field| field.is_empty()));
     assert!(lines.next().is_none());
@@ -997,10 +994,10 @@ fn status_cli_distinguishes_no_run_active_exit_and_unreachable() {
     assert_eq!(exited.status.code(), Some(0), "{exited:?}");
     let exited = String::from_utf8(exited.stdout).unwrap();
     let row: Vec<_> = exited.trim_end_matches('\n').split('\t').collect();
-    assert_eq!(row.len(), 14);
+    assert_eq!(row.len(), 15);
     assert_eq!(
-        (row[0], row[3], row[13]),
-        ("exited", running[3], "crashed;code=23")
+        (row[0], row[3], row[13], row[14]),
+        ("exited", running[3], "crashed;code=23", "direct")
     );
     assert!(row[4..13].iter().all(|field| field.is_empty()));
 
@@ -1062,12 +1059,12 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     let root_arg = root.to_str().unwrap();
 
     // Idempotent stop and wait --until exited before any managed run exists.
-    let idle_stop = mcpm(&["stop", "-s", root_arg, "--raw"]);
+    let idle_stop = mcpm(&["stop", root_arg, "--raw"]);
     assert!(idle_stop.status.success(), "{idle_stop:?}");
     assert!(
         String::from_utf8_lossy(&idle_stop.stdout).starts_with("already_stopped\tno_managed_run\t")
     );
-    let idle_wait = mcpm(&["wait", "-s", root_arg, "-u", "exited", "--raw"]);
+    let idle_wait = mcpm(&["wait", root_arg, "-u", "exited", "--raw"]);
     assert!(idle_wait.status.success(), "{idle_wait:?}");
 
     // Detached launch; server stays Starting until `release-done` appears.
@@ -1086,7 +1083,7 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
 
     // Release Done and wait until done.
     fs::write(root.join("work/release-done"), "").unwrap();
-    let waited = mcpm(&["wait", "-s", root_arg, "-u", "done", "-t", "10s", "--raw"]);
+    let waited = mcpm(&["wait", root_arg, "-u", "done", "-t", "10s", "--raw"]);
     assert!(waited.status.success(), "{waited:?}");
     assert!(String::from_utf8_lossy(&waited.stdout).starts_with("reached\tdone\t"));
 
@@ -1099,7 +1096,7 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     );
 
     // Waiting for rcon when RCON is unavailable fails immediately instead of hanging.
-    let wait_rcon_fail = mcpm(&["wait", "-s", root_arg, "-u", "rcon", "--raw"]);
+    let wait_rcon_fail = mcpm(&["wait", root_arg, "-u", "rcon", "--raw"]);
     assert!(!wait_rcon_fail.status.success(), "{wait_rcon_fail:?}");
     assert!(
         String::from_utf8_lossy(&wait_rcon_fail.stderr).contains("RCON is unavailable"),
@@ -1170,7 +1167,7 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
         "idempotent --command-id must execute at most once: {received}"
     );
 
-    let tail = mcpm(&["logs", "-s", root_arg, "--raw", "-n", "2", "--print-cursor"]);
+    let tail = mcpm(&["logs", root_arg, "--raw", "-n", "2", "--print-cursor"]);
     assert!(tail.status.success(), "{tail:?}");
     let stderr_text = String::from_utf8_lossy(&tail.stderr);
     let cursor = stderr_text
@@ -1186,7 +1183,6 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     loop {
         let delta = mcpm(&[
             "logs",
-            "-s",
             root_arg,
             "--raw",
             "--since-cursor",
@@ -1206,23 +1202,23 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     }
 
     // Graceful stop waits until exit; retained logs remain readable afterward.
-    let stopped = mcpm(&["stop", "-s", root_arg, "-t", "10s", "--raw"]);
+    let stopped = mcpm(&["stop", root_arg, "-t", "10s", "--raw"]);
     assert!(stopped.status.success(), "{stopped:?}");
     assert!(String::from_utf8_lossy(&stopped.stdout).starts_with("stopped\texited\t"));
 
-    let retained = mcpm(&["logs", "-s", root_arg, "--raw", "-a", "-f"]);
+    let retained = mcpm(&["logs", root_arg, "--raw", "-a", "-f"]);
     assert!(retained.status.success(), "{retained:?}");
     let retained_text = String::from_utf8_lossy(&retained.stdout);
     assert!(retained_text.contains("Stopping the server"));
 
-    let repeat_stop = mcpm(&["stop", "-s", root_arg, "--raw"]);
+    let repeat_stop = mcpm(&["stop", root_arg, "--raw"]);
     assert!(repeat_stop.status.success(), "{repeat_stop:?}");
     assert!(String::from_utf8_lossy(&repeat_stop.stdout).starts_with("already_stopped\texited\t"));
 
     // Launch with -D -w done waits for readiness before printing run_id, then stop --kill-on-timeout escalates.
     fs::write(root.join("work/ignore-stop"), "").unwrap();
     let launch_wait = mcpm(&[
-        "launch", "-s", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
+        "launch", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
     ]);
     assert!(launch_wait.status.success(), "{launch_wait:?}");
     assert!(
@@ -1233,7 +1229,6 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
 
     let escalated = mcpm(&[
         "stop",
-        "-s",
         root_arg,
         "-t",
         "300ms",
@@ -1246,10 +1241,10 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
 
     // Launch again and verify explicit `mcpm kill`.
     let launch_wait_2 = mcpm(&[
-        "launch", "-s", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
+        "launch", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
     ]);
     assert!(launch_wait_2.status.success(), "{launch_wait_2:?}");
-    let killed = mcpm(&["kill", "-s", root_arg, "--raw"]);
+    let killed = mcpm(&["kill", root_arg, "--raw"]);
     assert!(killed.status.success(), "{killed:?}");
     assert!(String::from_utf8_lossy(&killed.stdout).starts_with("killed\texited\t"));
 }

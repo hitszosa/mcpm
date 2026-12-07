@@ -1,6 +1,6 @@
 //! Server-scoped archive selection over the shared execution-host digest operation.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Args;
 use kacco::operations::mods::{digest::DigestTarget, loading::selection::SelectionInput};
 
@@ -60,11 +60,11 @@ pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<()> {
     selection::ensure_non_empty(&selected)?;
     let selection = SelectionInput::from_selection(selected)?;
     Runtime::new()?.block_on(async {
-        let (executor, path, _) = ssh.create_executor(Some(server)).await?;
+        let resolved = ssh.connect_workspace(server).await?;
         digest::run(
-            &executor,
+            &resolved.executor,
             DigestTarget::Server {
-                path: path.context("server mod digest requires a path")?,
+                path: resolved.path,
                 selection,
             },
             args.options,

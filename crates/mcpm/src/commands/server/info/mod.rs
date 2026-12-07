@@ -86,8 +86,10 @@ pub(super) struct InfoArgs {
 pub(super) fn run(args: InfoArgs, ssh: SshArgs) -> Result<crate::commands::CommandOutcome> {
     let runtime = Runtime::new()?;
     let result = runtime.block_on(async {
-        let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
-        let path = path.context("info requires a workspace path")?;
+        let resolved = ssh.connect_workspace(args.path).await?;
+        let executor = resolved.executor;
+        let path = resolved.path;
+        let remote = resolved.remote;
         let output = if args.upgrade && crate::terminal::stdout_is_tty() {
             let preview = executor
                 .call::<PrepareUpgrade>(PrepareUpgradeInput { path: path.clone() })

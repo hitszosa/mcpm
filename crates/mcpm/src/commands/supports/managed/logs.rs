@@ -125,7 +125,7 @@ pub(crate) fn run(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome> 
 }
 
 async fn run_async(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome> {
-    let (executor, server, _) = shim_support::connect(ssh, request.server, "logs").await?;
+    let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
     let snapshot = shim_support::inspect(&executor, server, request.expected_domain).await?;
     let expected_domain = Some(snapshot.domain());
     let filter = request.source;

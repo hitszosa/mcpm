@@ -21,7 +21,7 @@ use crate::{
             shim_support::{self, WaitTarget},
         },
     },
-    help::{self, Help, SERVER_ONLY_TAG},
+    help::{self, Help, NODE_ONLY_TAG, SERVER_ONLY_TAG},
     ssh::SshArgs,
 };
 
@@ -35,7 +35,7 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - Automatically launches either a [Minecraft Server](primary) or a [Velocity Node](primary) according to the target host's workspace manifest.
-            - Options and groups marked [{SERVER_ONLY_TAG}](warning) are rejected on Velocity Node workspaces.
+            - Options and groups marked [{SERVER_ONLY_TAG}](warning) are rejected on Velocity Node workspaces; options marked [{NODE_ONLY_TAG}](warning) are rejected on Minecraft Server workspaces.
             - Use `{node} launch --help` to see only Velocity-compatible launch options.
             "
         ),
@@ -44,7 +44,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height. Timestamps and log bodies through `WARN` are muted; level markers are colored.
+            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (Velocity Node workspaces also display a framed dynamic status panel between logs and input); `{modifier}+Up/Down` adjusts input height. Timestamps and log bodies through `WARN` are muted; level markers are colored.
             - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
             - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
             "
@@ -54,7 +54,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Process",
         &rich!(
             "
-            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with no automatic kill timeout.
+            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with no automatic kill timeout; `launch` attaches to its console by default.
             - `-D`/`--detach`: return once Java starts and print its run ID; combine with `-w`/`--wait [done|rcon]` to wait before returning (`rcon` is Minecraft Server only). Java keeps running.
             - Minecraft Server defaults to `backend/server.toml` communication policy (`auto`, `rcon`, or `stdin`); Velocity always uses `stdin`.
             - Pressing `Ctrl+C` during startup preparation cancels before Java launches.
@@ -164,6 +164,7 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             server: options.target.server,
             target: shim::LaunchTarget::Auto { server_options },
             overrides,
+            no_cluster: options.execution.no_cluster,
             detach: options.execution.detach,
             wait,
             wait_timeout: options.execution.wait_timeout,
@@ -219,6 +220,13 @@ struct ExecutionArgs {
         ))
     )]
     communication: Option<Communication>,
+    #[arg(
+        long,
+        help = help::inline(&rich!(
+            "Skip `[cluster]` child orchestration and launch only this Velocity node [{NODE_ONLY_TAG}](warning)"
+        ))
+    )]
+    no_cluster: bool,
     /// Return once the managed Java process starts, without attaching.
     #[arg(short = 'D', long)]
     detach: bool,

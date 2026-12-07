@@ -1,19 +1,28 @@
-//! Minimal fault-tolerant read-only inspector for native Velocity `velocity.toml` files.
+//! Read-only inspector and lossless cluster route synchronizer for Velocity `velocity.toml` files.
 //!
-//! Extracts only `bind`, `player-info-forwarding-mode`, `forwarding-secret-file` existence
+//! Read helpers extract `bind`, `player-info-forwarding-mode`, `forwarding-secret-file` existence
 //! (strictly confined to the workspace root without reading secret bytes), and static `[servers]`
-//! entries / `try` ordering, ignoring all unrelated keys and comments.
+//! entries / `try` ordering while ignoring unrelated keys and comments.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     net::SocketAddr,
     num::NonZeroU16,
     path::{Component, Path, PathBuf},
 };
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::local::managed::process::parse_nonzero_port;
+use crate::local::managed::process::{ConfiguredPort, parse_nonzero_port};
+
+mod sync;
+pub use sync::{
+    CLUSTER_ROUTES_FILE, CLUSTER_ROUTES_VERSION, ClusterRoutesLedger, cluster_routes_path,
+    format_host_port, inspect_initial_velocity_toml_bind_port, read_cluster_routes,
+    sync_velocity_toml, sync_velocity_toml_locked, write_cluster_routes_locked,
+};
 
 /// Default secret filename used by Velocity when `forwarding-secret-file` is omitted.
 pub const DEFAULT_FORWARDING_SECRET_FILE: &str = "forwarding.secret";
@@ -49,6 +58,9 @@ pub struct VelocityTomlSummary {
     pub secret_status: ForwardingSecretStatus,
     /// Declared backend server names in `[servers]` (string-valued entries, skipping `"try"`).
     pub servers: Vec<String>,
+    /// Declared backend server route-to-address mappings in `[servers]` (skipping `"try"`).
+    #[serde(default)]
+    pub server_addresses: BTreeMap<String, String>,
     /// Connection fallback order declared in `[servers].try`.
     pub try_order: Vec<String>,
 }
@@ -108,7 +120,78 @@ pub fn read_summary(root: &Path, working_dir: Option<&str>) -> VelocityTomlStatu
     let secret_status =
         inspect_secret_status(&canonical_root, &resolved_cwd, &forwarding_secret_file);
 
+    let (servers, server_addresses, try_order) = extract_servers(&table);
+
+    VelocityTomlStatus::Loaded(VelocityTomlSummary {
+        bind,
+        bind_port,
+        forwarding_mode,
+        forwarding_secret_file,
+        secret_status,
+        servers,
+        server_addresses,
+        try_order,
+    })
+}
+
+/// Reads `[servers]` route-to-address mappings from `<working_dir>/velocity.toml`, returning
+/// `Ok(None)` when `velocity.toml` does not exist yet.
+pub fn read_servers(working_dir: &Path) -> Result<Option<BTreeMap<String, String>>> {
+    let Some(table) = read_table(working_dir)? else {
+        return Ok(None);
+    };
+    let (_, addresses, _) = extract_servers(&table);
+    Ok(Some(addresses))
+}
+
+/// Reads the deterministic `bind` port state from `<working_dir>/velocity.toml`, distinguishing
+/// absent file/field ([`ConfiguredPort::Missing`]) from unparseable values ([`ConfiguredPort::Unknown`]).
+pub fn read_configured_bind_port(working_dir: &Path) -> Result<ConfiguredPort> {
+    let Some(table) = read_table(working_dir)? else {
+        return Ok(ConfiguredPort::Missing);
+    };
+    let Some(bind) = table.get("bind") else {
+        return Ok(ConfiguredPort::Missing);
+    };
+    Ok(bind
+        .as_str()
+        .and_then(parse_bind_port)
+        .map_or(ConfiguredPort::Unknown, ConfiguredPort::Port))
+}
+
+/// Reads only the configured `bind` port from `<working_dir>/velocity.toml`, returning `None`
+/// if the file is absent, invalid, or has an unparseable `bind` address.
+pub fn read_bind_port(working_dir: &Path) -> Option<NonZeroU16> {
+    match read_configured_bind_port(working_dir) {
+        Ok(ConfiguredPort::Port(port)) => Some(port),
+        _ => None,
+    }
+}
+
+fn read_table(working_dir: &Path) -> Result<Option<toml::Table>> {
+    let config_path = working_dir.join("velocity.toml");
+    let text = match fs::read_to_string(&config_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(&config_path).is_err() {
+                return Ok(None);
+            }
+            return Err(error)
+                .with_context(|| format!("failed to read velocity.toml at {config_path:?}"));
+        }
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to read velocity.toml at {config_path:?}"));
+        }
+    };
+    let table: toml::Table = toml::from_str(&text)
+        .with_context(|| format!("invalid velocity.toml at {config_path:?}"))?;
+    Ok(Some(table))
+}
+
+fn extract_servers(table: &toml::Table) -> (Vec<String>, BTreeMap<String, String>, Vec<String>) {
     let mut servers = Vec::new();
+    let mut server_addresses = BTreeMap::new();
     let mut try_order = Vec::new();
     if let Some(servers_table) = table.get("servers").and_then(toml::Value::as_table) {
         for (key, value) in servers_table {
@@ -123,30 +206,13 @@ pub fn read_summary(root: &Path, working_dir: Option<&str>) -> VelocityTomlStatu
                 }
                 continue;
             }
-            if value.is_str() {
+            if let Some(address) = value.as_str() {
                 servers.push(key.clone());
+                server_addresses.insert(key.clone(), address.to_owned());
             }
         }
     }
-
-    VelocityTomlStatus::Loaded(VelocityTomlSummary {
-        bind,
-        bind_port,
-        forwarding_mode,
-        forwarding_secret_file,
-        secret_status,
-        servers,
-        try_order,
-    })
-}
-
-/// Reads only the configured `bind` port from `<working_dir>/velocity.toml`, returning `None`
-/// if the file is absent, invalid, or has an unparseable `bind` address.
-pub fn read_bind_port(working_dir: &Path) -> Option<NonZeroU16> {
-    let text = fs::read_to_string(working_dir.join("velocity.toml")).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    let bind = table.get("bind")?.as_str()?;
-    parse_bind_port(bind)
+    (servers, server_addresses, try_order)
 }
 
 /// Parses a Velocity `bind` address (`0.0.0.0:25565`, `[::]:25565`, `hostname:25565`) into its port.
@@ -278,6 +344,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(read_summary(root.path(), None), VelocityTomlStatus::Missing);
         assert_eq!(read_bind_port(root.path()), None);
+        assert_eq!(
+            read_configured_bind_port(root.path()).unwrap(),
+            ConfiguredPort::Missing
+        );
+        assert_eq!(read_servers(root.path()).unwrap(), None);
 
         // Invalid TOML reports Invalid without panicking.
         fs::write(root.path().join("velocity.toml"), "bind = [unterminated").unwrap();
@@ -286,6 +357,7 @@ mod tests {
             VelocityTomlStatus::Invalid { .. }
         ));
         assert_eq!(read_bind_port(root.path()), None);
+        assert!(read_configured_bind_port(root.path()).is_err());
 
         // Full Velocity config with unrelated keys, IPv6 bind, [servers] + try list, and present secret.
         fs::write(root.path().join("forwarding.secret"), "super-secret").unwrap();
@@ -319,8 +391,23 @@ non_string_ignored = 42
         assert_eq!(summary.forwarding_secret_file, "forwarding.secret");
         assert_eq!(summary.secret_status, ForwardingSecretStatus::Present);
         assert_eq!(summary.servers, vec!["lobby", "survival"]);
+        assert_eq!(
+            summary.server_addresses,
+            BTreeMap::from([
+                ("lobby".to_owned(), "127.0.0.1:30066".to_owned()),
+                ("survival".to_owned(), "127.0.0.1:30067".to_owned()),
+            ])
+        );
         assert_eq!(summary.try_order, vec!["lobby", "survival"]);
         assert_eq!(read_bind_port(root.path()).map(NonZeroU16::get), Some(25577));
+        assert_eq!(
+            read_configured_bind_port(root.path()).unwrap(),
+            ConfiguredPort::Port(NonZeroU16::new(25577).unwrap())
+        );
+        assert_eq!(
+            read_servers(root.path()).unwrap(),
+            Some(summary.server_addresses)
+        );
 
         // Escape paths (relative traversal, absolute path, symlink outside workspace) -> OutsideWorkspace.
         for secret_file in ["../outside.secret", "/etc/hosts"] {

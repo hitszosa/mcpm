@@ -6,22 +6,24 @@ use std::{
 };
 
 use kacco::operations::shim::{
-    ExitReason, FullStatusOutput, FullStatusSnapshot, LiveEndpoints, LiveProcessStatus,
-    NetworkStatus, NodeObservedEndpoints, NodePortSource, NodeStage, PlannedPort, RuntimeState,
-    State,
+    ExitReason, FullStatusOutput, FullStatusSnapshot, LaunchOrigin, LiveEndpoints,
+    LiveProcessStatus, NetworkStatus, NodeObservedEndpoints, NodePortSource, NodeStage,
+    PlannedPort, RuntimeState, State,
 };
+use kacco_rich::Role;
 
+use super::{StyledLine, StyledSegment, write_styled_lines};
 use crate::{
     display::{
         console::ConsoleWriter,
         style::{OutputStyle, text, tsv},
-        workspace::{exit_label, format_exit, listening, node_port_source, sockets, uptime},
+        workspace::{exit_label, format_exit, node_port_source, raw_origin, sockets, uptime},
     },
     server::RemoteInfo,
     terminal,
 };
 
-const HEADERS: &str = "state\tproxy_status\trun_id\tpid\tuptime_ms\tplanned_port\tport_source\tproxy_listen\tjava_listen\tlisteners\texit_kind\texit_detail";
+const HEADERS: &str = "state\tproxy_status\trun_id\tpid\tuptime_ms\tplanned_port\tport_source\tproxy_listen\tjava_listen\tlisteners\texit_kind\texit_detail\torigin";
 
 /// Writes a Velocity node status snapshot in Console or Raw TSV mode.
 pub(crate) fn write(
@@ -37,33 +39,48 @@ pub(crate) fn write(
     }
 }
 
-fn write_console(
+pub(super) fn write_console(
     output: &mut impl Write,
     status: &FullStatusOutput,
     remote: Option<&RemoteInfo>,
 ) -> io::Result<()> {
     let style = OutputStyle::new();
-    let sep = style.muted("·");
     let mut output = ConsoleWriter::new(output);
-    let velocity = style.loader("velocity", "Velocity");
+    let lines = styled_lines(status, remote);
+    write_styled_lines(&mut output, &style, &lines)
+}
+
+/// Builds semantic styled lines for a Velocity node status block, shared by static Console
+/// output and dynamic inline TUI rendering.
+pub(super) fn styled_lines(
+    status: &FullStatusOutput,
+    remote: Option<&RemoteInfo>,
+) -> Vec<StyledLine> {
+    let mut lines = Vec::new();
+    let mut header = vec![
+        StyledSegment::loader("velocity", "Velocity"),
+        StyledSegment::plain(" "),
+        StyledSegment::role(Role::Muted, "·"),
+        StyledSegment::plain(" "),
+    ];
 
     let node_path = match status {
         FullStatusOutput::NoManagedRun { server, .. } => {
-            writeln!(output, "{velocity} {sep} {}", style.muted("No managed run"))?;
+            header.push(StyledSegment::role(Role::Muted, "No managed run"));
             server
         }
         FullStatusOutput::Managed(full) => {
             let state = &full.snapshot.state;
-            let title = match state {
-                State::Running { .. } => style.success(state.label()),
-                State::Stopping { .. } | State::Restarting { .. } => style.warning(state.label()),
-                State::Killing => style.danger(state.label()),
+            let state_role = match state {
+                State::Running { .. } => Role::Success,
+                State::Stopping { .. } | State::Restarting { .. } => Role::Warning,
+                State::Killing => Role::Danger,
                 State::Exited {
                     reason: ExitReason::Exited,
-                } => style.muted(state.label()),
-                State::Exited { .. } => style.danger(state.label()),
+                } => Role::Muted,
+                State::Exited { .. } => Role::Danger,
             };
-            write!(output, "{velocity} {sep} {title}")?;
+            header.push(StyledSegment::role(state_role, state.label()));
             match state {
                 State::Running {
                     runtime: RuntimeState::Node { stage },
@@ -71,15 +88,18 @@ fn write_console(
                 | State::Stopping {
                     runtime: RuntimeState::Node { stage },
                 } => {
-                    let proxy = match stage {
-                        NodeStage::Starting => style.muted("Starting"),
-                        NodeStage::Done => style.normal("Done"),
-                        NodeStage::Stopping => style.normal("Stopping"),
-                        NodeStage::Exited => style.normal("Exited"),
+                    let (stage_label, stage_role) = match stage {
+                        NodeStage::Starting => ("Starting", Role::Muted),
+                        NodeStage::Done => ("Done", Role::Normal),
+                        NodeStage::Stopping => ("Stopping", Role::Normal),
+                        NodeStage::Exited => ("Exited", Role::Normal),
                     };
-                    write!(output, " {sep} {proxy}")?;
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(Role::Muted, "·"));
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(stage_role, stage_label));
                 }
-                State::Running { .. } | State::Stopping { .. } => {}
+                State::Running { .. } | State::Stopping { .. } | State::Killing => {}
                 State::Restarting {
                     previous_exit,
                     rule,
@@ -89,135 +109,165 @@ fn write_console(
                 } => {
                     let seconds = *remaining_ms as f64 / 1000.0;
                     let rule = text(rule);
-                    write!(
-                        output,
-                        " {sep} {} {sep} {}",
-                        style.important(format_args!(
-                            "in {seconds:.1}s (rule: {rule}, attempt #{attempt})"
-                        )),
-                        style.normal(exit_label(previous_exit))
-                    )?;
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(Role::Muted, "·"));
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(
+                        Role::Important,
+                        format!("in {seconds:.1}s (rule: {rule}, attempt #{attempt})"),
+                    ));
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(Role::Muted, "·"));
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(
+                        Role::Normal,
+                        exit_label(previous_exit).to_string(),
+                    ));
                 }
                 State::Exited { reason } => {
-                    write!(output, " {sep} {}", style.normal(exit_label(reason)))?;
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(Role::Muted, "·"));
+                    header.push(StyledSegment::plain(" "));
+                    header.push(StyledSegment::role(
+                        Role::Normal,
+                        exit_label(reason).to_string(),
+                    ));
                 }
-                State::Killing => {}
             }
-            writeln!(output)?;
             &full.snapshot.reference.server
         }
     };
+    lines.push(header);
 
-    write!(
-        output,
-        "{}{}",
-        style.muted("Node:       "),
-        style.muted(text(&node_path.to_string_lossy()))
-    )?;
+    let mut node_line = vec![
+        StyledSegment::role(Role::Muted, "Node:       "),
+        StyledSegment::role(Role::Muted, text(&node_path.to_string_lossy())),
+    ];
     if let Some(remote) = remote {
         let destination = remote.destination.as_deref().unwrap_or("remote");
-        write!(
-            output,
-            " {}",
-            style.muted(format_args!("({})", text(destination)))
-        )?;
+        node_line.push(StyledSegment::plain(" "));
+        node_line.push(StyledSegment::role(
+            Role::Muted,
+            format!("({})", text(destination)),
+        ));
     }
-    writeln!(output)?;
+    lines.push(node_line);
 
     let FullStatusOutput::Managed(full) = status else {
-        return Ok(());
+        return lines;
     };
-    writeln!(
-        output,
-        "{}{}",
-        style.muted("Run ID:     "),
-        style.muted(text(&full.snapshot.reference.run_id))
-    )?;
+    lines.push(vec![
+        StyledSegment::role(Role::Muted, "Run ID:     "),
+        StyledSegment::role(Role::Muted, text(&full.snapshot.reference.run_id)),
+    ]);
+
+    let mut origin_line = vec![StyledSegment::role(Role::Muted, "Origin:     ")];
+    match &full.snapshot.origin {
+        LaunchOrigin::Direct => origin_line.push(StyledSegment::role(Role::Muted, "direct")),
+        LaunchOrigin::Cluster { parent, route, .. } => {
+            origin_line.push(StyledSegment::role(Role::Normal, "cluster"));
+            origin_line.push(StyledSegment::plain(" "));
+            origin_line.push(StyledSegment::role(Role::Muted, "·"));
+            origin_line.push(StyledSegment::plain(" "));
+            origin_line.push(StyledSegment::role(Role::Normal, text(route)));
+            origin_line.push(StyledSegment::plain(" "));
+            origin_line.push(StyledSegment::role(
+                Role::Muted,
+                format!("({})", text(&parent.to_string_lossy())),
+            ));
+        }
+    }
+    lines.push(origin_line);
 
     if let Some(live) = &full.live {
         if let Some(process) = &live.process {
-            write_process(&mut output, &style, &sep, process)?;
+            push_process_lines(&mut lines, process);
         }
-        writeln!(
-            output,
-            "{}{}",
-            style.muted("Channel:    "),
-            style.normal("stdin")
-        )?;
-        writeln!(
-            output,
-            "{}{}",
-            style.muted("Listeners:  "),
-            style.normal(live.listeners)
-        )?;
+        lines.push(vec![
+            StyledSegment::role(Role::Muted, "Channel:    "),
+            StyledSegment::role(Role::Normal, "stdin"),
+        ]);
+        lines.push(vec![
+            StyledSegment::role(Role::Muted, "Listeners:  "),
+            StyledSegment::role(Role::Normal, live.listeners.to_string()),
+        ]);
     }
-    Ok(())
+    lines
 }
 
-fn write_process(
-    output: &mut ConsoleWriter<'_>,
-    style: &OutputStyle,
-    sep: &str,
-    process: &LiveProcessStatus,
-) -> io::Result<()> {
-    writeln!(
-        output,
-        "{}{} {sep} {}",
-        style.muted("Process:    "),
-        style.important(format_args!("PID {}", process.pid)),
-        style.normal(format_args!("up {}", uptime(process.uptime_ms)))
-    )?;
+fn push_process_lines(lines: &mut Vec<StyledLine>, process: &LiveProcessStatus) {
+    lines.push(vec![
+        StyledSegment::role(Role::Muted, "Process:    "),
+        StyledSegment::role(Role::Important, format!("PID {}", process.pid)),
+        StyledSegment::plain(" "),
+        StyledSegment::role(Role::Muted, "·"),
+        StyledSegment::plain(" "),
+        StyledSegment::role(Role::Normal, format!("up {}", uptime(process.uptime_ms))),
+    ]);
     let LiveEndpoints::Node {
         proxy_port,
         network,
     } = &process.endpoints
     else {
-        return Ok(());
+        return;
     };
-    let planned = proxy_port.map_or_else(
-        || style.muted("unknown"),
-        |planned| {
-            style.normal(format_args!(
-                "{} ({})",
-                planned.port,
-                node_port_source(planned.source)
-            ))
-        },
-    );
-    write!(output, "{}{planned}", style.muted("Proxy port: "))?;
+
+    let mut port_line = vec![StyledSegment::role(Role::Muted, "Proxy port: ")];
+    match proxy_port {
+        Some(planned) => port_line.push(StyledSegment::role(
+            Role::Normal,
+            format!("{} ({})", planned.port, node_port_source(planned.source)),
+        )),
+        None => port_line.push(StyledSegment::role(Role::Muted, "unknown")),
+    }
     match network {
         NetworkStatus::Observed { .. } if proxy_port.is_none() => {}
         NetworkStatus::Observed {
             endpoints: NodeObservedEndpoints { proxy_listen },
             ..
         } => {
-            write!(output, " {sep} {}", listening(style, proxy_listen))?;
+            port_line.push(StyledSegment::plain(" "));
+            port_line.push(StyledSegment::role(Role::Muted, "·"));
+            port_line.push(StyledSegment::plain(" "));
+            if proxy_listen.is_empty() {
+                port_line.push(StyledSegment::role(Role::Warning, "not listening"));
+            } else {
+                port_line.push(StyledSegment::role(
+                    Role::Success,
+                    format!("listening {}", sockets(proxy_listen, ", ")),
+                ));
+            }
         }
         NetworkStatus::Unavailable => {
-            write!(output, " {sep} {}", style.muted("listen unknown"))?;
+            port_line.push(StyledSegment::plain(" "));
+            port_line.push(StyledSegment::role(Role::Muted, "·"));
+            port_line.push(StyledSegment::plain(" "));
+            port_line.push(StyledSegment::role(Role::Muted, "listen unknown"));
         }
     }
-    writeln!(output)?;
+    lines.push(port_line);
+
     if let NetworkStatus::Observed { java_listen, .. } = network
         && !java_listen.is_empty()
     {
-        writeln!(
-            output,
-            "{}{}",
-            style.muted("Java TCP:   "),
-            style.normal(sockets(java_listen, ", "))
-        )?;
+        lines.push(vec![
+            StyledSegment::role(Role::Muted, "Java TCP:   "),
+            StyledSegment::role(Role::Normal, sockets(java_listen, ", ").to_string()),
+        ]);
     }
-    Ok(())
 }
 
-fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) -> io::Result<()> {
+pub(super) fn write_raw(
+    output: &mut impl Write,
+    status: &FullStatusOutput,
+    headers: bool,
+) -> io::Result<()> {
     if headers {
         writeln!(output, "{HEADERS}")?;
     }
     let fields = match status {
         FullStatusOutput::NoManagedRun { .. } => {
-            let mut fields = [const { Cow::Borrowed("") }; 12];
+            let mut fields = [const { Cow::Borrowed("") }; 13];
             fields[0] = "no_managed_run".into();
             fields
         }
@@ -232,7 +282,7 @@ fn write_raw(output: &mut impl Write, status: &FullStatusOutput, headers: bool) 
     writeln!(output)
 }
 
-fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 12] {
+fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 13] {
     let snapshot = &full.snapshot;
     let (state, proxy_status, exit_kind, exit_detail): (&str, &str, &str, Cow<'_, str>) =
         match &snapshot.state {
@@ -322,6 +372,7 @@ fn raw_fields(full: &FullStatusSnapshot) -> [Cow<'_, str>; 12] {
             .unwrap_or_default(),
         exit_kind.into(),
         exit_detail,
+        raw_origin(&snapshot.origin),
     ]
 }
 

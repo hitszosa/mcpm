@@ -629,6 +629,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-auth".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -640,6 +642,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-rcon".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -651,6 +655,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-comm-auto".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -662,6 +668,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-comm-stdin".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -673,6 +681,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-wait-rcon".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -687,6 +697,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-mirrors".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -701,6 +713,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-mirror-timeout".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -713,6 +727,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
                 ..LaunchOverrides::default()
             },
             launch_request_id: "req-world".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
         LaunchInput {
             server: node_dir.path().into(),
@@ -721,6 +737,8 @@ async fn server_only_operations_and_server_only_shim_flags_reject_node_workspace
             },
             overrides: LaunchOverrides::default(),
             launch_request_id: "req-domain".into(),
+            no_cluster: false,
+            cluster_child: None,
         },
     ];
     for input in bad_launches {

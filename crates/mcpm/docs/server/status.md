@@ -2,32 +2,36 @@
 
 `mcpm status` inspects a server's current managed run state, including its lifecycle, Java process, port listeners, RCON status, and active listener count. It is read-only and suited for routine checks after detached launches, diagnostics, and scripts.
 
-> **Velocity Node auto-routing**: When `-s`/`--server` resolves to a Velocity Node workspace on the target Host, `mcpm status` automatically routes to [Velocity Node status](../node/operations.md#mcpm-node-status) (showing proxy port and Java listeners without RCON or crash-report fields).
+> **Velocity Node auto-routing**: When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm status` automatically routes to [Velocity Node status](../node/operations.md#mcpm-node-status) (showing proxy port and Java listeners without RCON or crash-report fields, plus the live `[cluster]` topology graph when configured, and supporting `-d`/`--dynamic` live monitoring). `--no-graph`, `-d`/`--dynamic`, `--interval`, and `--no-ui` are Velocity Node only (`--no-graph` and `-d`/`--dynamic` are rejected on Minecraft Server workspaces).
 
 See [README](README.md) for target selection.
 
 ## Usage
 
 ```text
-mcpm status [OPTIONS]
+mcpm status [OPTIONS] [PATH]
 ```
 
 ## Options
 
 | Option | Description |
 | --- | --- |
-| `-s`, `--server <PATH>` | Server directory or registered Remote workspace. Defaults to `.`. |
-| `-H`, `--headers` | Include column names in Raw output; ignored in Console. |
+| `[PATH]` | Server directory, registered Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
+| `-d`, `--dynamic` | Continuously poll and render live Velocity status in a half-screen inline TUI (or Console/Raw stream) (Velocity Node only; rejected on Minecraft Server workspaces). |
+| `--interval <DURATION>` | Polling delay between completed dynamic status snapshots (default `1s`, minimum `100ms`; requires `-d`/`--dynamic`). |
+| `--no-ui` | Use timestamped Console snapshots instead of the half-screen inline TUI in `-d`/`--dynamic` mode. |
+| `--no-graph` | Skip `[cluster]` topology traversal and show only the root Velocity node (Velocity Node only; rejected on Minecraft Server workspaces). |
+| `-H`, `--headers` | Include column names in Raw output (first frame only in `--dynamic` mode); ignored in Console/TUI. |
 
 Common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` are described in [README](../README.md#common-options).
 
 ## Examples
 
 ```sh
-mcpm status --server ./server
-mcpm status --server ./server --raw --headers
-mcpm status --server ./workspace
-mcpm --ssh 'ssh user@host' status --server /srv/minecraft
+mcpm status ./server
+mcpm status ./server --raw --headers
+mcpm status ./workspace
+mcpm --ssh 'ssh user@host' status /srv/minecraft
 ```
 
 ## States and exit codes
@@ -60,6 +64,7 @@ Console output is used when stdout is a terminal and `--raw` is omitted. `NO_COL
 Running · Done
 Server:    /srv/mc/survival
 Run ID:    8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123
+Origin:    direct
 Process:   PID 48210 · up 2h 14m 35s
 Game port: 25565 (properties) · listening 0.0.0.0:25565, [::]:25565
 RCON:      localhost:25575 (default) · listening 127.0.0.1:25575 · connected
@@ -72,6 +77,7 @@ Fields are shown according to the current state:
 - **Header line**: managed state. `Running` and `Stopping` include the Minecraft stage (`Starting or unknown`, `Generating chunks (N%)`, `Done`, `Stopping`, or `Exited`); `Restarting` includes the countdown and previous exit reason; `Exited` includes the exit reason.
 - **Server**: canonical server path on the target host, with the remote destination appended when queried through a Remote workspace.
 - **Run ID**: managed run identifier, omitted when there is no managed run.
+- **Origin**: how the run was started (`direct` or `cluster · <route> (<parent>)`), omitted when there is no managed run and preserved across automatic restarts.
 - **Process**: current Java PID and uptime. Shown while Java is alive and reset on automatic restart.
 - **Game port**: planned game port, its source, and matching TCP listen addresses owned by the Java process. Shown while Java is alive.
 - **RCON**: RCON configuration state, listen addresses, and connection state (`connected`, `unknown`, `unavailable`). Shown while Java is alive.
@@ -112,7 +118,7 @@ Status queries inspect OS sockets on the target host without opening an RCON con
 
 ## Raw output
 
-With `--raw` or redirected stdout, the command outputs a single 14-column TSV row. `--headers` adds the header row first.
+With `--raw` or redirected stdout, the command outputs a single 15-column TSV row. `--headers` adds the header row first.
 
 Backslashes, tabs, and newlines are escaped. IPv6 addresses use brackets. Multiple listen addresses are sorted and comma-separated. Unknown or inapplicable fields are empty.
 
@@ -132,6 +138,7 @@ Backslashes, tabs, and newlines are escaped. IPv6 addresses use brackets. Multip
 | 12 | `rcon_status` | `connected`, `unavailable`, or empty |
 | 13 | `listeners` | Active command-result subscriber count |
 | 14 | `detail` | Structured extra detail; see below |
+| 15 | `origin` | Launch origin: `direct`, `cluster:<route>@<parent>[#<parent_run_id>]`, or empty when `no_managed_run` |
 
 `detail` column format:
 
