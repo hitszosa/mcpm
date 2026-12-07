@@ -1,17 +1,20 @@
 //! Ratatui inline viewport and standard widgets; never enters the alternate screen.
 
-use crate::{theme::widgets::style, widgets::browser::panel};
+use crate::{
+    display::node::dynamic_status::{FramedClusterTree, FramedStatusPanel},
+    theme::widgets::style,
+    widgets::browser::panel,
+};
 use crossterm::{
     queue,
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use kacco_rich::Role;
 use ratatui::{
-    Terminal, TerminalOptions, Viewport,
+    Frame, Terminal, TerminalOptions, Viewport,
     backend::{Backend, ClearType, CrosstermBackend, WindowSize},
     buffer::{Buffer, Cell},
     layout::{Constraint, Layout, Position, Rect, Size},
-    style::Modifier,
     text::{Line, Span},
     widgets::{Block, Borders, Gauge, Padding, Paragraph, Widget, Wrap},
 };
@@ -23,10 +26,7 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
-pub(super) struct NodeStatusView {
-    pub title: Line<'static>,
-    pub lines: Vec<Line<'static>>,
-}
+use super::cards;
 
 pub(super) struct RestartView<'a> {
     pub attempt: u32,
@@ -43,7 +43,7 @@ pub(super) struct DrawFrame<'a> {
     pub confirming: bool,
     pub status: Line<'a>,
     pub partial: &'a str,
-    pub node_status: Option<NodeStatusView>,
+    pub node_status: Option<FramedStatusPanel>,
     pub restart: Option<RestartView<'a>>,
     pub suggestions: super::suggestions::render::RenderedPanel<'a>,
     pub speed: Vec<Line<'static>>,
@@ -223,13 +223,12 @@ impl Screen {
         self.insert_before(height, |buffer| paragraph.render(buffer.area, buffer))
     }
     pub fn divider(&mut self) -> io::Result<()> {
-        self.insert_before(1, |buffer| {
-            Block::new()
-                .borders(Borders::TOP)
-                .border_style(style(Role::Muted))
-                .title(" History ")
-                .render(buffer.area, buffer);
-        })
+        let block = cards::history_divider();
+        self.insert_before(1, |buffer| block.render(buffer.area, buffer))
+    }
+    pub fn switch_divider(&mut self, label: &str) -> io::Result<()> {
+        let block = cards::switch_divider(label);
+        self.insert_before(1, |buffer| block.render(buffer.area, buffer))
     }
     pub fn rcon(
         &mut self,
@@ -241,7 +240,12 @@ impl Screen {
         last: bool,
     ) -> io::Result<()> {
         let width = self.terminal.size()?.width.max(1);
-        let (widget, height, _) = response(label, name, origin, text, width, first, last);
+        let (widget, height, _) = cards::response(label, name, origin, text, width, first, last);
+        self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
+    }
+    pub fn status_card(&mut self, label: Option<&str>, lines: Vec<Line<'_>>) -> io::Result<()> {
+        let width = self.terminal.size()?.width.max(1);
+        let (widget, height) = cards::status_card_widget(label, lines, width);
         self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
     }
     pub fn exit_report(
@@ -251,12 +255,12 @@ impl Screen {
         lines: Vec<Line<'_>>,
     ) -> io::Result<()> {
         let width = self.terminal.size()?.width.max(1);
-        let (widget, height) = exit_report_widget(title, role, lines, width);
+        let (widget, height) = cards::exit_report_widget(title, role, lines, width);
         self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
     }
     pub fn restart_report(&mut self, attempt: u32, lines: Vec<Line<'_>>) -> io::Result<()> {
         let width = self.terminal.size()?.width.max(1);
-        let (widget, height) = restart_report_widget(attempt, lines, width);
+        let (widget, height) = cards::restart_report_widget(attempt, lines, width);
         self.insert_before(height, |buffer| widget.render(buffer.area, buffer))
     }
 
@@ -320,12 +324,10 @@ impl Screen {
         };
         let after_hints = available.saturating_sub(self.suggestion_rows);
         let log_reserve = if size.height >= 12 { 4 } else { 0 };
-        let status_budget = after_hints
-            .saturating_sub(log_reserve)
-            .min((size.height / 2).max(5));
+        let status_budget = after_hints.saturating_sub(log_reserve);
         self.node_status_rows = match &node_status {
             Some(view) if status_budget >= 3 => {
-                let body_rows = view.lines.len().max(1);
+                let body_rows = status_panel_natural_rows(view);
                 body_rows.saturating_add(2).min(status_budget as usize) as u16
             }
             _ => 0,
@@ -388,7 +390,9 @@ impl Screen {
                     && node_status_area.height >= 3
                 {
                     let block = panel(view.title, false).padding(Padding::horizontal(1));
-                    frame.render_widget(Paragraph::new(view.lines).block(block), node_status_area);
+                    let inner = block.inner(node_status_area);
+                    frame.render_widget(block, node_status_area);
+                    render_status_panel_inner(frame, inner, view.detail_lines, view.tree);
                 }
                 if let Some(view) = restart
                     && restart_area.height > 0
@@ -399,7 +403,7 @@ impl Screen {
                         .ratio(view.ratio.clamp(0.0, 1.0))
                         .label(view.countdown_label);
                     if restart_area.height >= 3 {
-                        let block = restart_block(view.attempt);
+                        let block = cards::restart_block(view.attempt);
                         let inner = block.inner(restart_area);
                         frame.render_widget(block, restart_area);
                         if inner.height >= 2 {
@@ -484,214 +488,156 @@ impl Drop for Screen {
     }
 }
 
-fn response<'a>(
-    label: &str,
-    name: &str,
-    origin: &str,
-    text: &'a str,
-    width: u16,
-    first: bool,
-    last: bool,
-) -> (Paragraph<'a>, u16, Role) {
-    let mut borders = Borders::LEFT | Borders::RIGHT;
-    if first {
-        borders |= Borders::TOP;
-    }
-    if last {
-        borders |= Borders::BOTTOM;
-    }
-    let role = if origin.is_empty() {
-        Role::Primary
-    } else {
-        Role::Success
-    };
-    let mut block = Block::new()
-        .borders(borders)
-        .border_style(style(role))
-        .title_style(style(role));
-    if first {
-        block = block.title(Line::from(vec![
-            Span::styled(
-                format!(" {label}: "),
-                style(role).remove_modifier(Modifier::BOLD),
-            ),
-            Span::styled(name.to_owned(), style(role).add_modifier(Modifier::BOLD)),
-            Span::styled(
-                if origin.is_empty() {
-                    " ".to_owned()
-                } else {
-                    format!(" · {origin} ")
-                },
-                style(role).remove_modifier(Modifier::BOLD),
-            ),
-        ]));
-    }
-    let paragraph = Paragraph::new(text).block(block).wrap(Wrap { trim: false });
-    let height = paragraph
-        .line_count(width)
-        .max(usize::from(first) + usize::from(last) + 1)
-        .min(u16::MAX as usize) as u16;
-    (paragraph, height, role)
-}
-
-fn exit_report_widget<'a>(
-    title: &str,
-    role: Role,
-    lines: Vec<Line<'a>>,
-    width: u16,
-) -> (Paragraph<'a>, u16) {
-    let block = Block::new()
-        .borders(Borders::ALL)
-        .border_style(style(role))
-        .title_style(style(role))
-        .padding(Padding::horizontal(1))
-        .title(Line::from(vec![
-            Span::styled(" Exit: ", style(role).remove_modifier(Modifier::BOLD)),
-            Span::styled(title.to_owned(), style(role).add_modifier(Modifier::BOLD)),
-            Span::styled(" ", style(role).remove_modifier(Modifier::BOLD)),
-        ]));
-    let paragraph = Paragraph::new(lines)
-        .block(block)
-        .wrap(Wrap { trim: false });
-    let height = paragraph.line_count(width).max(3).min(u16::MAX as usize) as u16;
-    (paragraph, height)
-}
-
-/// Console uses the same standard Block/Paragraph widgets without opening an interactive terminal.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn console_response(
-    output: &mut impl Write,
-    label: &str,
-    name: &str,
-    origin: &str,
-    text: &str,
-    width: u16,
-    color: bool,
-    first: bool,
-    last: bool,
-) -> io::Result<()> {
-    let (widget, height, role) = response(label, name, origin, text, width.max(3), first, last);
-    let mut buffer = Buffer::empty(Rect::new(0, 0, width.max(3), height));
-    widget.render(buffer.area, &mut buffer);
-    write_buffer(output, &buffer, color, &[role, Role::Muted])
-}
-
-fn restart_block(attempt: u32) -> Block<'static> {
-    Block::new()
-        .borders(Borders::ALL)
-        .border_style(style(Role::Primary))
-        .title_style(style(Role::Primary))
-        .padding(Padding::horizontal(1))
-        .title(Line::from(vec![
-            Span::styled(
-                " Restart: ",
-                style(Role::Primary).remove_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("attempt #{attempt}"),
-                style(Role::Primary).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" ", style(Role::Primary).remove_modifier(Modifier::BOLD)),
-        ]))
-}
-
-fn restart_report_widget<'a>(
-    attempt: u32,
-    lines: Vec<Line<'a>>,
-    width: u16,
-) -> (Paragraph<'a>, u16) {
-    let paragraph = Paragraph::new(lines)
-        .block(restart_block(attempt))
-        .wrap(Wrap { trim: false });
-    let height = paragraph.line_count(width).max(3).min(u16::MAX as usize) as u16;
-    (paragraph, height)
-}
-
-/// Renders the restart card with the same Primary Block/Paragraph widgets as inline TUI.
-pub(super) fn console_restart_report(
-    output: &mut impl Write,
-    attempt: u32,
-    lines: Vec<Line<'_>>,
-    width: u16,
-    color: bool,
-) -> io::Result<()> {
-    let (widget, height) = restart_report_widget(attempt, lines, width.max(5));
-    let mut buffer = Buffer::empty(Rect::new(0, 0, width.max(5), height));
-    widget.render(buffer.area, &mut buffer);
-    write_buffer(output, &buffer, color, &[Role::Primary, Role::Muted])
-}
-
-/// Renders the exit report card with the same Block/Paragraph widgets as inline TUI.
-pub(super) fn console_exit_report(
-    output: &mut impl Write,
-    title: &str,
-    role: Role,
-    lines: Vec<Line<'_>>,
-    width: u16,
-    color: bool,
-) -> io::Result<()> {
-    let (widget, height) = exit_report_widget(title, role, lines, width.max(5));
-    let mut buffer = Buffer::empty(Rect::new(0, 0, width.max(5), height));
-    widget.render(buffer.area, &mut buffer);
-    write_buffer(output, &buffer, color, &[role, Role::Muted])
-}
-
-pub(super) fn console_divider(output: &mut impl Write, width: u16) -> io::Result<()> {
-    let mut buffer = Buffer::empty(Rect::new(0, 0, width.max(1), 1));
-    Block::new()
-        .borders(Borders::TOP)
-        .title(" History ")
-        .border_style(style(Role::Muted))
-        .title_style(style(Role::Muted))
-        .render(buffer.area, &mut buffer);
-    write_buffer(
-        output,
-        &buffer,
-        crate::terminal::stdout_color_enabled(),
-        &[Role::Muted],
-    )
-}
-
-fn write_buffer(
-    output: &mut impl Write,
-    buffer: &Buffer,
-    color: bool,
-    roles: &[Role],
-) -> io::Result<()> {
-    for row in buffer.content.chunks(buffer.area.width.max(1) as usize) {
-        let mut skip = 0;
-        for cell in row {
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            let role = if cell.fg == ratatui::style::Color::Reset {
-                None
-            } else {
-                roles
-                    .iter()
-                    .copied()
-                    .find(|role| style(*role).fg == Some(cell.fg))
-            };
-            if color && let Some(role) = role {
-                write!(
-                    output,
-                    "{}",
-                    if cell.modifier.contains(Modifier::BOLD) {
-                        crate::theme::console(role)
-                    } else {
-                        crate::theme::console(role).remove_effect(owo_colors::Effect::Bold)
-                    }
-                    .style(cell.symbol())
-                )?;
-            } else {
-                output.write_all(cell.symbol().as_bytes())?;
-            }
-            skip = UnicodeWidthStr::width(cell.symbol()).saturating_sub(1);
+fn status_panel_natural_rows(panel: &FramedStatusPanel) -> usize {
+    let details = panel.detail_lines.len();
+    match &panel.tree {
+        Some(tree) => {
+            let separator = usize::from(details > 0);
+            details
+                .saturating_add(separator)
+                .saturating_add(1)
+                .saturating_add(tree.rows.len())
+                .max(1)
         }
-        writeln!(output)?;
+        None => details.max(1),
     }
-    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StatusPanelLayout {
+    details_height: u16,
+    separator_height: u16,
+    tree_header_height: u16,
+    tree_body_height: u16,
+    tree_scroll: u16,
+}
+
+fn compute_status_panel_layout(
+    inner_height: u16,
+    detail_count: usize,
+    tree_rows: usize,
+    active_row: Option<usize>,
+) -> StatusPanelLayout {
+    if inner_height == 0 {
+        return StatusPanelLayout {
+            details_height: 0,
+            separator_height: 0,
+            tree_header_height: 0,
+            tree_body_height: 0,
+            tree_scroll: 0,
+        };
+    }
+
+    let separator = usize::from(detail_count > 0);
+    let total_natural = detail_count
+        .saturating_add(separator)
+        .saturating_add(1)
+        .saturating_add(tree_rows);
+
+    if total_natural <= inner_height as usize {
+        return StatusPanelLayout {
+            details_height: detail_count as u16,
+            separator_height: separator as u16,
+            tree_header_height: 1,
+            tree_body_height: tree_rows as u16,
+            tree_scroll: 0,
+        };
+    }
+
+    // Overflow: guarantee priority space for the pinned `Root:` header and visible tree rows
+    // so the cluster tree is never clipped off-screen.
+    let min_tree_body = tree_rows
+        .min(4)
+        .min(inner_height.saturating_sub(1) as usize);
+    let min_tree_area = 1usize.saturating_add(min_tree_body);
+    let remaining_for_details = (inner_height as usize).saturating_sub(min_tree_area);
+
+    let (details_height, separator_height) = if detail_count > 0 && remaining_for_details >= 2 {
+        (detail_count.min(remaining_for_details - 1) as u16, 1)
+    } else if detail_count > 0 && remaining_for_details == 1 {
+        (1, 0)
+    } else {
+        (0, 0)
+    };
+
+    let tree_area = inner_height
+        .saturating_sub(details_height)
+        .saturating_sub(separator_height);
+    let tree_header_height = tree_area.min(1);
+    let tree_body_height = tree_area.saturating_sub(tree_header_height);
+
+    let visible = tree_body_height as usize;
+    let max_scroll = tree_rows.saturating_sub(visible);
+    let tree_scroll = if visible == 0 || max_scroll == 0 {
+        0
+    } else if let Some(idx) = active_row {
+        let clamped = idx.min(tree_rows.saturating_sub(1));
+        clamped
+            .saturating_sub(visible / 2)
+            .min(max_scroll)
+            .min(u16::MAX as usize) as u16
+    } else {
+        0
+    };
+
+    StatusPanelLayout {
+        details_height,
+        separator_height,
+        tree_header_height,
+        tree_body_height,
+        tree_scroll,
+    }
+}
+
+fn render_status_panel_inner(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    detail_lines: Vec<Line<'static>>,
+    tree: Option<FramedClusterTree>,
+) {
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let Some(mut tree) = tree else {
+        frame.render_widget(Paragraph::new(detail_lines), inner);
+        return;
+    };
+
+    let layout = compute_status_panel_layout(
+        inner.height,
+        detail_lines.len(),
+        tree.rows.len(),
+        tree.active_row,
+    );
+    let [details_area, _separator, tree_header_area, tree_body_area] = Layout::vertical([
+        Constraint::Length(layout.details_height),
+        Constraint::Length(layout.separator_height),
+        Constraint::Length(layout.tree_header_height),
+        Constraint::Length(layout.tree_body_height),
+    ])
+    .areas(inner);
+
+    if layout.details_height > 0 {
+        frame.render_widget(Paragraph::new(detail_lines), details_area);
+    }
+    if layout.tree_header_height > 0 {
+        let visible = layout.tree_body_height as usize;
+        if visible > 0 && tree.rows.len() > visible {
+            let start = layout.tree_scroll as usize + 1;
+            let end = (layout.tree_scroll as usize + visible).min(tree.rows.len());
+            tree.root_header.spans.push(Span::styled(
+                format!("  ({start}–{end}/{})", tree.rows.len()),
+                style(Role::Muted),
+            ));
+        }
+        frame.render_widget(Paragraph::new(tree.root_header), tree_header_area);
+    }
+    if layout.tree_body_height > 0 {
+        frame.render_widget(
+            Paragraph::new(tree.rows).scroll((layout.tree_scroll, 0)),
+            tree_body_area,
+        );
+    }
 }
 
 pub(crate) const fn modifier_name() -> &'static str {
@@ -932,5 +878,42 @@ impl Backend for AttachBackend {
 
     fn scroll_region_down(&mut self, region: Range<u16>, amount: u16) -> io::Result<()> {
         self.inner.scroll_region_down(region, amount)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_panel_layout_expands_naturally_and_scrolls_active_row_into_view_on_overflow() {
+        // Fits naturally with zero scroll.
+        let fit = compute_status_panel_layout(14, 5, 6, Some(4));
+        assert_eq!(
+            fit,
+            StatusPanelLayout {
+                details_height: 5,
+                separator_height: 1,
+                tree_header_height: 1,
+                tree_body_height: 6,
+                tree_scroll: 0,
+            }
+        );
+
+        // Overflow keeps full details when tree still gets generous rows, and centers active_row.
+        let overflow = compute_status_panel_layout(12, 4, 20, Some(15));
+        assert_eq!(overflow.details_height, 4);
+        assert_eq!(overflow.separator_height, 1);
+        assert_eq!(overflow.tree_header_height, 1);
+        assert_eq!(overflow.tree_body_height, 6);
+        let scroll = overflow.tree_scroll as usize;
+        assert!(scroll <= 15 && 15 < scroll + overflow.tree_body_height as usize);
+
+        // Tight inner height prioritizes pinned Root: header + tree rows over overflowing details.
+        let tight = compute_status_panel_layout(5, 8, 12, Some(11));
+        assert_eq!(tight.tree_header_height, 1);
+        assert_eq!(tight.tree_body_height, 4);
+        assert_eq!(tight.details_height, 0);
+        assert_eq!(tight.tree_scroll, 8);
     }
 }
