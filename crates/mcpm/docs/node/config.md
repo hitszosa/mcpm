@@ -147,7 +147,7 @@ Each entry under `[cluster.servers]` is keyed by its Velocity route name and tak
 
 Validation rules:
 
-- Route keys cannot be empty, cannot be `try` (case-insensitive), and cannot collide with another key differing only by ASCII case.
+- Route keys cannot be empty, cannot be reserved names `try` or `root` (case-insensitive), and cannot collide with another key differing only by ASCII case.
 - Multiple keys in the same `[cluster.servers]` pointing to the same canonical workspace path must declare the same effective `port`, `onStop`, and (when `port = "auto"`) `portRange` policy.
 - `onStop` policies apply only on graceful shutdown (`mcpm stop`, `@stop`, `Ctrl+C`, or canceling a pending restart):
   - `"keep"`: leave the child untouched.

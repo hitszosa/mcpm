@@ -313,7 +313,11 @@ fn render_input_title(
         );
     }
 
-    Line::from(format!(" {heading_label} · {modifier}+↑/↓ height "))
+    if input_context.is_some_and(|ctx| !ctx.is_empty()) {
+        Line::from(format!(" {heading_label} · {modifier}+↑/↓ switch "))
+    } else {
+        Line::from(format!(" {heading_label} "))
+    }
 }
 
 fn render_input_content<'a>(draft: &'a str, diagnostics: &[Diagnostic]) -> Line<'a> {

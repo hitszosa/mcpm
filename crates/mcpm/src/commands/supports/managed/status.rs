@@ -78,6 +78,7 @@ pub(crate) fn run(request: StatusRequest, ssh: SshArgs) -> Result<CommandOutcome
             remote: remote.as_ref(),
             interval: request.interval.unwrap_or(DEFAULT_DYNAMIC_INTERVAL),
             headers: request.headers,
+            can_attach: |status| attach::focus::select_next_focus(status, &[]).is_some(),
         };
         let no_graph = request.no_graph;
         let fetch = || {

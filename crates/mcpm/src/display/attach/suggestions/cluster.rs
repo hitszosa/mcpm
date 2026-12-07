@@ -20,14 +20,14 @@ pub(crate) enum RoutePreference {
     InactiveFirst,
 }
 
-/// Syntax for built-in commands accepting an optional `<subserver>` route
-/// (`@status [subserver]`, `@stop [subserver]`, `@kill [subserver]`, `@switch [subserver]`).
-pub(in super::super) fn optional_subserver(
+/// Syntax for built-in commands accepting an optional cluster target (`root`, `/`, or subserver):
+/// `@status [target]`, `@stop [target]`, `@kill [target]`.
+pub(in super::super) fn optional_target(
     routes: ClusterRoutes,
     preference: RoutePreference,
 ) -> Syntax {
     Syntax::structured(
-        "[subserver]",
+        "[target]",
         ClusterRoutesGrammar {
             routes,
             required: false,
@@ -36,13 +36,14 @@ pub(in super::super) fn optional_subserver(
     )
 }
 
-/// Syntax for built-in commands requiring a `<subserver>` route (`@launch <subserver>`).
-pub(in super::super) fn required_subserver(
+/// Syntax for built-in commands requiring a cluster target (`root`, `/`, or subserver):
+/// `@launch <target>`, `@switch <target>`.
+pub(in super::super) fn required_target(
     routes: ClusterRoutes,
     preference: RoutePreference,
 ) -> Syntax {
     Syntax::structured(
-        "<subserver>",
+        "<target>",
         ClusterRoutesGrammar {
             routes,
             required: true,

@@ -3,7 +3,7 @@
 //! fallback (`Child -> Root -> first open Child -> exit`).
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -14,7 +14,7 @@ use kacco::{
     operations::{
         shim::{
             CommandEvent, CommandPayload, CommandResult, CommandStatus, CommandVisibility,
-            FullStatusOutput, KillResult, RconStatus, ShimRef, Snapshot, Source, State,
+            ExitReason, FullStatusOutput, KillResult, RconStatus, ShimRef, Snapshot, Source, State,
         },
         status::StatusQueryOutput,
     },
@@ -47,6 +47,7 @@ mod input;
 mod ops;
 mod watch;
 
+use builtin::TargetArg;
 use focus::{FocusTarget, LogOpenMode, SeenCursors};
 use input::Input;
 use ops::{FocusAction, OpOutcome, TargetedAction};
@@ -332,6 +333,7 @@ impl Drop for PollerGuard {
 
 struct PendingSwitch {
     seq: u64,
+    target: Option<FocusTarget>,
     handle: JoinHandle<OpOutcome>,
 }
 
@@ -392,7 +394,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
         executor.traffic_stats(),
     )?;
     display.builtin_hints(builtin::hints(root_domain));
-    if is_cluster_session {
+    let mut latest_cluster_status = if is_cluster_session {
         display.set_focus(
             initial_snapshot.state.clone(),
             initial_snapshot.channel,
@@ -400,9 +402,14 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
             true,
         )?;
         if let Some(status) = initial_cluster_status {
-            display.set_cluster_status(status, None);
+            display.set_cluster_status(status.clone(), None);
+            Some(status)
+        } else {
+            None
         }
-    }
+    } else {
+        None
+    };
 
     let mut reader = input::Reader::new(display.is_tui())?;
     let mut diagnostics_open = display.is_tui();
@@ -417,7 +424,8 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
     let poller_focus = Arc::new(RwLock::new(PollerFocus::from_target(&active.focus)));
     let poller_refresh = Arc::new(Notify::new());
     let (poller_tx, mut poller_rx) = mpsc::channel::<PolledClusterStatus>(4);
-    let _poller_guard = if is_cluster_session && display.is_tui() {
+    let mut poller_open = is_cluster_session && display.is_tui();
+    let _poller_guard = if poller_open {
         let executor = executor.clone();
         let root_path = root_path.clone();
         let focus = Arc::clone(&poller_focus);
@@ -440,10 +448,12 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
         None
     };
 
-    // Session-level RPC tracking: survives focus swaps so in-flight RPCs finish cleanly.
+    // Session-level RPC tracking: survives focus swaps so in-flight mutating RPCs finish cleanly;
+    // read-only `@status` queries live in `status_ops` so they abort immediately on `@detach`.
     let mut commands: JoinSet<(u64, String, Result<CommandResult>)> = JoinSet::new();
     let mut actions: JoinSet<(u64, String, Result<FocusAction>)> = JoinSet::new();
     let mut ops: JoinSet<OpOutcome> = JoinSet::new();
+    let mut status_ops: JoinSet<OpOutcome> = JoinSet::new();
     let mut pending_switch: Option<PendingSwitch> = None;
     let mut next_switch_seq: u64 = 1;
     let mut command_history = command_history::CommandHistory::default();
@@ -500,6 +510,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
 
         if detaching {
             active.help.abort_all();
+            status_ops.abort_all();
             if let Some(switch) = pending_switch.take() {
                 switch.abort();
             }
@@ -508,6 +519,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
             && actions.is_empty()
             && commands.is_empty()
             && ops.is_empty()
+            && status_ops.is_empty()
             && active.pending_commands.is_empty()
             && active.help.is_empty()
             && active.submitted.is_empty()
@@ -520,49 +532,28 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
             && let Some(exit) = display.state.exit_reason().cloned()
         {
             sync_terminal_size(&mut display, &reader)?;
-            if active.exit_reported_for_generation {
-                display.notice("restart", "Auto-restart stopped; exiting")?;
-            } else {
-                display.exited(&exit)?;
+            if let Some(outcome) = handle_active_watch_exit(
+                &exit,
+                detaching,
+                is_cluster_session,
+                &executor,
+                &root_path,
+                &seen_cursors,
+                session_history_lines,
+                &mut next_watch_id,
+                &mut active,
+                &mut pending_switch,
+                &mut latest_cluster_status,
+                &mut display,
+                &poller_focus,
+                &poller_refresh,
+            )
+            .await?
+            {
+                return Ok(outcome);
             }
-            if detaching {
-                return Ok(Exit::Completed);
-            }
-            if is_cluster_session {
-                if let Some(switch) = pending_switch.take() {
-                    switch.abort();
-                }
-                match open_fallback_focus(
-                    &executor,
-                    &root_path,
-                    &active.reference,
-                    &seen_cursors,
-                    session_history_lines,
-                    &mut next_watch_id,
-                    &mut display,
-                )
-                .await
-                {
-                    Ok(Some((new_watch, new_snapshot))) => {
-                        apply_focus_swap(
-                            &mut active,
-                            new_watch,
-                            new_snapshot,
-                            &mut display,
-                            &poller_focus,
-                            &poller_refresh,
-                        )?;
-                        display.draw(executor.traffic_stats())?;
-                        continue;
-                    }
-                    Ok(None) => return Ok(Exit::Exited(exit.shell_code())),
-                    Err(error) => {
-                        display.error("cluster", &error)?;
-                        return Ok(Exit::Exited(exit.shell_code()));
-                    }
-                }
-            }
-            return Ok(Exit::Exited(exit.shell_code()));
+            display.draw(executor.traffic_stats())?;
+            continue;
         }
 
         tokio::select! {
@@ -586,17 +577,21 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                     listener_id.clone(),
                 );
             }
-            polled = poller_rx.recv(), if is_cluster_session && display.is_tui() => {
-                if let Some(polled) = polled {
-                    let matches_active = match (&active.focus, &polled.focus_server) {
-                        (FocusTarget::Root, None) => true,
-                        (FocusTarget::Child { server, .. }, Some(polled_server)) => {
-                            server == polled_server
-                        }
-                        _ => false,
-                    };
-                    let focused = if matches_active { polled.focused } else { None };
-                    display.set_cluster_status(polled.root, focused);
+            polled = poller_rx.recv(), if poller_open => {
+                match polled {
+                    Some(polled) => {
+                        let matches_active = match (&active.focus, &polled.focus_server) {
+                            (FocusTarget::Root, None) => true,
+                            (FocusTarget::Child { server, .. }, Some(polled_server)) => {
+                                server == polled_server
+                            }
+                            _ => false,
+                        };
+                        let focused = if matches_active { polled.focused } else { None };
+                        latest_cluster_status = Some(polled.root.clone());
+                        display.set_cluster_status(polled.root, focused);
+                    }
+                    None => poller_open = false,
                 }
             }
             result = active.help.join_next(), if !active.help.is_empty() => {
@@ -669,12 +664,31 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                     outcome,
                     &mut display,
                     &mut active,
+                    &commands,
                     &mut actions,
                     &mut seen_cursors,
                     &executor,
                     &listener_id,
                     &poller_refresh,
                 )?;
+            }
+            op = status_ops.join_next(), if !status_ops.is_empty() => {
+                sync_terminal_size(&mut display, &reader)?;
+                match op.context("status query task disappeared")? {
+                    Ok(outcome) => handle_op_outcome(
+                        outcome,
+                        &mut display,
+                        &mut active,
+                        &commands,
+                        &mut actions,
+                        &mut seen_cursors,
+                        &executor,
+                        &listener_id,
+                        &poller_refresh,
+                    )?,
+                    Err(error) if error.is_cancelled() => {}
+                    Err(error) => display.error("status", &anyhow::Error::from(error))?,
+                }
             }
             switch_res = async {
                 (&mut pending_switch
@@ -841,49 +855,28 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                             .filter(|_| active.logs_finished && active.commands_finished)
                             .cloned()
                             .context("attach readers ended without authoritative completion")?;
-                        if active.exit_reported_for_generation {
-                            display.notice("restart", "Auto-restart stopped; exiting")?;
-                        } else {
-                            display.exited(&exit)?;
+                        if let Some(outcome) = handle_active_watch_exit(
+                            &exit,
+                            detaching,
+                            is_cluster_session,
+                            &executor,
+                            &root_path,
+                            &seen_cursors,
+                            session_history_lines,
+                            &mut next_watch_id,
+                            &mut active,
+                            &mut pending_switch,
+                            &mut latest_cluster_status,
+                            &mut display,
+                            &poller_focus,
+                            &poller_refresh,
+                        )
+                        .await?
+                        {
+                            return Ok(outcome);
                         }
-                        if detaching {
-                            return Ok(Exit::Completed);
-                        }
-                        if is_cluster_session {
-                            if let Some(switch) = pending_switch.take() {
-                                switch.abort();
-                            }
-                            match open_fallback_focus(
-                                &executor,
-                                &root_path,
-                                &active.reference,
-                                &seen_cursors,
-                                session_history_lines,
-                                &mut next_watch_id,
-                                &mut display,
-                            )
-                            .await
-                            {
-                                Ok(Some((new_watch, new_snapshot))) => {
-                                    apply_focus_swap(
-                                        &mut active,
-                                        new_watch,
-                                        new_snapshot,
-                                        &mut display,
-                                        &poller_focus,
-                                        &poller_refresh,
-                                    )?;
-                                    display.draw(executor.traffic_stats())?;
-                                    continue;
-                                }
-                                Ok(None) => return Ok(Exit::Exited(exit.shell_code())),
-                                Err(error) => {
-                                    display.error("cluster", &error)?;
-                                    return Ok(Exit::Exited(exit.shell_code()));
-                                }
-                            }
-                        }
-                        return Ok(Exit::Exited(exit.shell_code()));
+                        display.draw(executor.traffic_stats())?;
+                        continue;
                     }
                 }
             }
@@ -917,8 +910,46 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                             if key.modifiers.contains(KeyModifiers::ALT)
                                 && matches!(key.code, KeyCode::Up | KeyCode::Down)
                             {
-                                sync_terminal_size(&mut display, &reader)?;
-                                display.resize_input(key.code == KeyCode::Up)?;
+                                if is_cluster_session {
+                                    let down = key.code == KeyCode::Down;
+                                    let base = pending_switch
+                                        .as_ref()
+                                        .and_then(|pending| pending.target.as_ref())
+                                        .unwrap_or(&active.focus);
+                                    if let Some(status) = &latest_cluster_status {
+                                        if let Some(next) = focus::cycle_focus(status, base, down) {
+                                            if let Some(previous) = pending_switch.take() {
+                                                previous.abort();
+                                            }
+                                            let target_arg = match &next.target {
+                                                FocusTarget::Root => TargetArg::Root,
+                                                FocusTarget::Child { route_path, .. } => {
+                                                    TargetArg::Subserver(route_path.clone())
+                                                }
+                                            };
+                                            let seq = next_switch_seq;
+                                            next_switch_seq += 1;
+                                            let watch_id = next_watch_id;
+                                            next_watch_id += 1;
+                                            let handle = tokio::spawn(ops::run_switch(
+                                                seq,
+                                                watch_id,
+                                                executor.clone(),
+                                                root_path.clone(),
+                                                target_arg,
+                                                seen_cursors.clone(),
+                                                session_history_lines,
+                                            ));
+                                            pending_switch = Some(PendingSwitch {
+                                                seq,
+                                                target: Some(next.target),
+                                                handle,
+                                            });
+                                        }
+                                    } else {
+                                        poller_refresh.notify_one();
+                                    }
+                                }
                             } else if key.modifiers.contains(KeyModifiers::CONTROL) {
                                 match key.code {
                                     KeyCode::Char('d') => detaching = true,
@@ -1030,22 +1061,22 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                             display.debug_command(args)?;
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Status(
-                                            route,
+                                            target,
                                         )) => {
                                             ensure!(
-                                                ops.len() < 32,
-                                                "too many pending background operations; Java was not stopped automatically"
+                                                status_ops.len() < 32,
+                                                "too many pending status queries; Java was not stopped automatically"
                                             );
-                                            ops.spawn(ops::run_status(
+                                            status_ops.spawn(ops::run_status(
                                                 executor.clone(),
                                                 root_path.clone(),
                                                 root_domain,
                                                 active.focus.clone(),
-                                                route,
+                                                target,
                                             ));
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Launch(
-                                            segments,
+                                            target,
                                         )) => {
                                             ensure!(
                                                 ops.len() < 32,
@@ -1054,12 +1085,12 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                             sync_terminal_size(&mut display, &reader)?;
                                             display.notice(
                                                 "launch",
-                                                &format!("Launching @{}...", segments.join("/")),
+                                                &format!("Launching {}...", target.display_label()),
                                             )?;
                                             ops.spawn(ops::run_launch(
                                                 executor.clone(),
                                                 root_path.clone(),
-                                                segments,
+                                                target,
                                             ));
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Stop(
@@ -1072,17 +1103,17 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                             )?;
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Stop(
-                                            Some(segments),
+                                            Some(target),
                                         )) => {
                                             ensure!(
                                                 ops.len() < 32,
                                                 "too many pending background operations; Java was not stopped automatically"
                                             );
-                                            ops.spawn(ops::run_stop_subserver(
+                                            ops.spawn(ops::run_stop_target(
                                                 executor.clone(),
                                                 root_path.clone(),
                                                 active.reference.server.clone(),
-                                                segments,
+                                                target,
                                             ));
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Kill(
@@ -1096,26 +1127,28 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                             )?;
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Kill(
-                                            Some(segments),
+                                            Some(target),
                                         )) => {
                                             ensure!(
                                                 ops.len() < 32,
                                                 "too many pending background operations; Java was not stopped automatically"
                                             );
-                                            ops.spawn(ops::run_kill_subserver(
+                                            ops.spawn(ops::run_kill_target(
                                                 executor.clone(),
                                                 root_path.clone(),
                                                 active.reference.server.clone(),
                                                 listener_id.clone(),
-                                                segments,
+                                                target,
                                             ));
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Switch(
-                                            route,
+                                            target,
                                         )) => {
-                                            let already_focused = match &route {
-                                                None => active.focus.is_root(),
-                                                Some(segments) => active.focus.matches_route(segments),
+                                            let already_focused = match &target {
+                                                TargetArg::Root => active.focus.is_root(),
+                                                TargetArg::Subserver(segments) => {
+                                                    active.focus.matches_route(segments)
+                                                }
                                             };
                                             if already_focused {
                                                 sync_terminal_size(&mut display, &reader)?;
@@ -1134,16 +1167,22 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                                 next_switch_seq += 1;
                                                 let watch_id = next_watch_id;
                                                 next_watch_id += 1;
+                                                let pending_target = matches!(target, TargetArg::Root)
+                                                    .then_some(FocusTarget::Root);
                                                 let handle = tokio::spawn(ops::run_switch(
                                                     seq,
                                                     watch_id,
                                                     executor.clone(),
                                                     root_path.clone(),
-                                                    route,
+                                                    target,
                                                     seen_cursors.clone(),
                                                     session_history_lines,
                                                 ));
-                                                pending_switch = Some(PendingSwitch { seq, handle });
+                                                pending_switch = Some(PendingSwitch {
+                                                    seq,
+                                                    target: pending_target,
+                                                    handle,
+                                                });
                                             }
                                         }
                                         builtin::Dispatch::EscapedLiteral(literal) => {
@@ -1186,11 +1225,91 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
     }
 }
 
+/// Handles authoritative closure of the active watch: emits its Exit report (or auto-restart stop
+/// notice) and, in a cluster session, falls back via [`focus::select_next_focus`].
+///
+/// Returns `Ok(Some(exit))` when the session should terminate, or `Ok(None)` when focus has
+/// switched to another open cluster member.
+#[allow(clippy::too_many_arguments)]
+async fn handle_active_watch_exit(
+    exit: &ExitReason,
+    detaching: bool,
+    is_cluster_session: bool,
+    executor: &Executor,
+    root_path: &Path,
+    seen_cursors: &SeenCursors,
+    session_history_lines: usize,
+    next_watch_id: &mut u64,
+    active: &mut ActiveWatch,
+    pending_switch: &mut Option<PendingSwitch>,
+    latest_cluster_status: &mut Option<StatusQueryOutput>,
+    display: &mut Display,
+    poller_focus: &Arc<RwLock<PollerFocus>>,
+    poller_refresh: &Arc<Notify>,
+) -> Result<Option<Exit>> {
+    if detaching {
+        if active.exit_reported_for_generation {
+            display.notice("restart", "Auto-restart stopped")?;
+        } else {
+            display.exited(exit)?;
+        }
+        return Ok(Some(Exit::Completed));
+    }
+
+    if is_cluster_session {
+        if let Some(switch) = pending_switch.take() {
+            switch.abort();
+        }
+        if active.exit_reported_for_generation {
+            display.notice("restart", "Auto-restart stopped")?;
+        } else {
+            display.exited(exit)?;
+        }
+        match open_fallback_focus(
+            executor,
+            root_path,
+            &active.reference,
+            seen_cursors,
+            session_history_lines,
+            next_watch_id,
+            latest_cluster_status,
+            display,
+        )
+        .await
+        {
+            Ok(Some((new_watch, new_snapshot))) => {
+                apply_focus_swap(
+                    active,
+                    new_watch,
+                    new_snapshot,
+                    display,
+                    poller_focus,
+                    poller_refresh,
+                )?;
+                return Ok(None);
+            }
+            Ok(None) => return Ok(Some(Exit::Exited(exit.shell_code()))),
+            Err(error) => {
+                display.error("cluster", &error)?;
+                return Ok(Some(Exit::Exited(exit.shell_code())));
+            }
+        }
+    }
+
+    if active.exit_reported_for_generation {
+        display.notice("restart", "Auto-restart stopped; exiting")?;
+    } else {
+        display.exited(exit)?;
+    }
+    Ok(Some(Exit::Exited(exit.shell_code())))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_op_outcome(
     outcome: OpOutcome,
     display: &mut Display,
     active: &mut ActiveWatch,
+    commands: &JoinSet<(u64, String, Result<CommandResult>)>,
     actions: &mut JoinSet<(u64, String, Result<FocusAction>)>,
     seen_cursors: &mut SeenCursors,
     executor: &Executor,
@@ -1202,7 +1321,7 @@ fn handle_op_outcome(
             Ok(status) => display.status_output(label.as_deref(), &status)?,
             Err(error) => display.error("status", &error)?,
         },
-        OpOutcome::Launch { route, result } => {
+        OpOutcome::Launch { label, result } => {
             poller_refresh.notify_one();
             match result {
                 Ok(launched) => {
@@ -1215,22 +1334,22 @@ fn handle_op_outcome(
                     seen_cursors.record_launched(&launched.reference, launched.initial_cursor);
                     display.notice(
                         "launch",
-                        &format!("Launched @{route} (run {})", launched.reference.run_id),
+                        &format!("Launched {label} (run {})", launched.reference.run_id),
                     )?;
                 }
                 Err(error) => display.error("launch", &error)?,
             }
         }
-        OpOutcome::Stop { route, result } => {
+        OpOutcome::Stop { label, result } => {
             poller_refresh.notify_one();
             match result {
                 Ok(TargetedAction::RouteToFocus { server }) => {
                     if active.reference.server == server {
-                        active.pending_commands.push_back(CommandPayload::GracefulStop);
+                        enqueue_focus_command(active, commands, CommandPayload::GracefulStop)?;
                     } else {
                         display.notice(
                             "stop",
-                            &format!("Focus changed before stopping @{route}; retry `@stop {route}`"),
+                            &format!("Focus changed before stopping {label}; retry `@stop`"),
                         )?;
                     }
                 }
@@ -1238,7 +1357,7 @@ fn handle_op_outcome(
                 Err(error) => display.error("stop", &error)?,
             }
         }
-        OpOutcome::Kill { route, result } => {
+        OpOutcome::Kill { label, result } => {
             poller_refresh.notify_one();
             match result {
                 Ok(TargetedAction::RouteToFocus { server }) => {
@@ -1247,7 +1366,7 @@ fn handle_op_outcome(
                     } else {
                         display.notice(
                             "kill",
-                            &format!("Focus changed before killing @{route}; retry `@kill {route}`"),
+                            &format!("Focus changed before killing {label}; retry `@kill`"),
                         )?;
                     }
                 }
@@ -1262,24 +1381,27 @@ fn handle_op_outcome(
 
 /// Queries fresh cluster status and opens the next open focus according to [`focus::select_next_focus`],
 /// retrying past any candidate that exited concurrently before `SubscribeStatus` connected.
+#[allow(clippy::too_many_arguments)]
 async fn open_fallback_focus(
     executor: &Executor,
-    root_path: &PathBuf,
+    root_path: &Path,
     closed_ref: &ShimRef,
     seen_cursors: &SeenCursors,
     session_history_lines: usize,
     next_watch_id: &mut u64,
+    latest_cluster_status: &mut Option<StatusQueryOutput>,
     display: &mut Display,
 ) -> Result<Option<(ActiveWatch, Snapshot)>> {
     let mut excluded = vec![closed_ref.clone()];
     for _ in 0..16 {
         let status = shim_support::status_query(
             executor,
-            root_path.clone(),
+            root_path.to_path_buf(),
             Some(HostDomain::Node),
             false,
         )
         .await?;
+        *latest_cluster_status = Some(status.clone());
         if display.is_tui() {
             display.set_cluster_status(status.clone(), None);
         }

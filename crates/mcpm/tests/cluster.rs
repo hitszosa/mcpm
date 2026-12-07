@@ -1014,17 +1014,21 @@ worker = {{ path = "../worker", port = "auto", onStop = "keep" }}
     // Global attach opens pre-focused on `@event`.
     wait_stderr("[switch] @event", Duration::from_secs(10));
 
-    // `@status` targets active focus (`@event`); `@status lobby` targets `@lobby`.
+    // `@status` targets active focus (`@event`); `@status /` targets `Root`; `@status lobby` targets `@lobby`.
     writeln!(stdin, "@status").unwrap();
     stdin.flush().unwrap();
     wait_stderr("[status: @event]", Duration::from_secs(10));
+
+    writeln!(stdin, "@status /").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[status: Root]", Duration::from_secs(10));
 
     writeln!(stdin, "@status lobby").unwrap();
     stdin.flush().unwrap();
     wait_stderr("[status: @lobby]", Duration::from_secs(10));
 
-    // `@switch` returns to Root, then `@switch lobby` switches to `@lobby`.
-    writeln!(stdin, "@switch").unwrap();
+    // `@switch /` returns to Root, then `@switch lobby` switches to `@lobby`.
+    writeln!(stdin, "@switch /").unwrap();
     stdin.flush().unwrap();
     wait_stderr("[switch] Root", Duration::from_secs(10));
 
@@ -1100,6 +1104,21 @@ worker = {{ path = "../worker", port = "auto", onStop = "keep" }}
             String::from_utf8_lossy(&out2.stderr)
         );
     }
+
+    // `@launch root` relaunches `Root` while focused on `@lobby`, `@switch root` switches to `Root`,
+    // and `@stop /` stops `Root` (falling back to `@lobby`).
+    writeln!(stdin, "@launch root").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("Launched Root", Duration::from_secs(10));
+
+    writeln!(stdin, "@switch root").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[switch] Root", Duration::from_secs(10));
+
+    writeln!(stdin, "@stop /").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[switch] @lobby", Duration::from_secs(10));
+    wait_until_exited(home.path(), &root_dir, true, Duration::from_secs(10));
 
     // Stop non-focused `@worker` via `@stop worker`, then stop `@lobby` (last open server) -> attach exits 0.
     writeln!(stdin, "@stop worker").unwrap();

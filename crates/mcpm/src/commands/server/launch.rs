@@ -44,7 +44,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (Velocity Node workspaces also display a framed dynamic status panel between logs and input); `{modifier}+Up/Down` adjusts input height. Timestamps and log bodies through `WARN` are muted; level markers are colored.
+            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (Velocity Node workspaces also display a framed dynamic status panel between logs and input, and `{modifier}+Up/Down` quick-switches between open cluster servers). Timestamps and log bodies through `WARN` are muted; level markers are colored.
             - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
             - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
             "
@@ -67,11 +67,11 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - Every attached client can send commands and receive live results; replies from another client are labeled `Executed by another Listener`.
             - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
-            - `@status [subserver]`: show status of the currently monitored server (or a cluster subserver in Velocity Node sessions).
-            - `@launch <subserver>`: start a cluster subserver asynchronously (Velocity Node sessions only).
-            - `@stop [subserver]`: send graceful `stop` / `shutdown` to the current focus (or asynchronously to a cluster subserver) without escalating to force-kill.
-            - `@kill [subserver]`: force-kill the current focus (or a cluster subserver), or cancel a pending auto-restart.
-            - `@switch [subserver]`: switch monitored focus to an open cluster subserver, or back to `Root` with no argument (Velocity Node sessions only).
+            - `@status [target]`: show status of the current focus (no argument), `root` / `/`, or a cluster subserver (target argument in Velocity Node sessions only).
+            - `@launch <target>`: start `root` / `/` or a cluster subserver asynchronously (Velocity Node sessions only).
+            - `@stop [target]`: send graceful `stop` / `shutdown` to the current focus (no argument), `root` / `/`, or a cluster subserver without escalating to force-kill.
+            - `@kill [target]`: force-kill the current focus (no argument), `root` / `/`, or a cluster subserver (or cancel a pending auto-restart).
+            - `@switch <target>`: switch monitored focus to `root` / `/` or an open cluster subserver (Velocity Node sessions only).
             - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
             - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
             - `@@<command>`: send a built-in command name literally to the active focus.

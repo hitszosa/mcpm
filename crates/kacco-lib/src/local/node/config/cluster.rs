@@ -340,7 +340,8 @@ pub struct ExternalClusterServer {
     pub address: String,
 }
 
-/// Validates a Velocity `[servers]` route key: non-empty, no whitespace/NUL/path separators, and not reserved `try`.
+/// Validates a Velocity `[servers]` route key: non-empty, no whitespace/NUL/path separators,
+/// and not reserved (`try`, `root`).
 pub(crate) fn validate_route_key(route: &str) -> Result<()> {
     ensure!(!route.is_empty(), "cluster server route key must not be empty");
     ensure!(
@@ -354,6 +355,10 @@ pub(crate) fn validate_route_key(route: &str) -> Result<()> {
     ensure!(
         !route.eq_ignore_ascii_case("try"),
         "cluster server route key {route:?} is reserved by Velocity (`try`)"
+    );
+    ensure!(
+        !route.eq_ignore_ascii_case("root"),
+        "cluster server route key {route:?} is reserved by mcpm (`root`)"
     );
     Ok(())
 }

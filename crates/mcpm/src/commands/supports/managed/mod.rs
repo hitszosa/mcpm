@@ -50,8 +50,7 @@ pub(crate) struct AttachmentArgs {
         long,
         value_parser = clap::value_parser!(u16).range(3..),
         help = help::inline(&rich!(
-            "Initial inline input height (min `3`, default from `frontend/server.toml`: `4`); `{}+Up/Down` adjusts while attached",
-            modifier_name()
+            "Inline input height (min `3`, default from `frontend/server.toml`: `4`)"
         ))
     )]
     pub(crate) input_height: Option<u16>,

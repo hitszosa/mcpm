@@ -55,7 +55,7 @@ mcpm --ssh 'ssh user@host' node launch /srv/velocity -D -w done
 - **临时覆盖不落盘**：`-j`、`-m`、`-G`、`-p`、`-E` 与 `-O` 仅作用于本次启动，不改写 `node.toml` 或 `velocity.toml`。
 - **命令通道**：Velocity 代理始终通过 Java `stdin` 发送命令（不启用 RCON）。
 - **集群递归编排**：当 `node.toml` 配置了 `[cluster]` 且未传入 `--no-cluster` 时，`launch` 先校验本节点状态与端口，再单层递归校验并拉起直接 `[cluster.servers]` 子服（支持多层嵌套 Velocity 与共享 DAG 子服并自动拦截环路），随后同步 `velocity.toml` 与 `.mcpm/run/cluster-state.json` 并启动当前 Velocity。每个被拉起的子服仍作为完全独立的托管进程运行，并在运行状态中记录 `cluster` 来源。单个子服启动失败时不回滚已启动的兄弟子服，而是在 stderr 输出非致命集群告警；修复后执行 `reload` 即可幂等补齐。
-- **按 `@route` 启动子服**：在集群目录内运行 `mcpm [node] launch @<route>` 会遵循父节点 `[cluster]` 端口策略并同步父节点 `velocity.toml`（即使父节点当前已停止也可执行，仅在父节点处于 `Stopping`/`Killing`/`Restarting` 瞬态时拦截）；未传 `-D` 时自动进入以集群根节点 `Root` 为锚点的全局 `attach` 会话并聚焦该子服。
+- **按 `@route` 启动子服**：在集群目录内运行 `mcpm launch @<route>`（或针对嵌套 Velocity 子节点运行 `mcpm node launch @<subnode>`）会遵循父节点 `[cluster]` 端口策略并同步父节点 `velocity.toml`（即使父节点当前已停止也可执行，仅在父节点处于 `Stopping`/`Killing`/`Restarting` 瞬态时拦截）；未传 `-D` 时自动进入以集群根节点 `Root` 为锚点的全局 `attach` 会话并聚焦该子服。
 - **启动进度**：准备阶段（读取 `node.toml`、检查 Java、编排集群子服、拉起进程）的进度输出到 stderr，不污染 stdout；准备阶段按 `Ctrl+C` 会在启动 Java 前取消。
 
 ---
@@ -83,14 +83,17 @@ mcpm node attach [OPTIONS] [PATH]
 
 ### 内置指令与信号
 
+在 Velocity 集群会话中，**参数留空统一表示当前监视焦点**，显式指定集群根节点使用 `root` 或 `/`（`root` 为 `node.toml` `[cluster.servers]` 保留关键字）：
+
 | 输入 | 行为 |
 | --- | --- |
 | `@detach`、`Ctrl+D`、stdin EOF | 断开当前客户端连接，服务器继续在后台运行。 |
-| `@status [subserver]` | 以带框 `Status` 卡片（Raw 模式输出至 stderr）展示当前监视目标或指定子服的实时状态。 |
-| `@launch <subserver>` | 异步在后台按集群端口与路由策略启动指定子服（仅 Velocity 集群会话可用）。 |
-| `@stop [subserver]` | 无参时向当前监视焦点发送优雅停机（或取消自动重启）；带 `<subserver>` 时异步向该子服发送优雅停机。 |
-| `@kill [subserver]` | 无参时强杀当前监视焦点（或取消自动重启）；带 `<subserver>` 时异步强杀该子服。 |
-| `@switch [subserver]` | 带 `<subserver>` 时热切换监视焦点至指定运行中子服；无参时切回 `Root`（仅 Velocity 集群会话可用）。切回曾浏览过的实例时仅增量补播离开期间的新增日志（最多 `history_lines` 行），零重复刷屏。 |
+| `@status [target]` | 以带框 `Status` 卡片（Raw 模式输出至 stderr）展示当前监视焦点（留空）、`root`/`/` 或指定子服的实时状态。 |
+| `@launch <target>` | 异步在后台启动 `root`/`/` 或指定子服，遵循集群端口与路由策略（仅 Velocity 集群会话可用）。 |
+| `@stop [target]` | 留空时向当前监视焦点发送优雅停机（或取消自动重启）；指定 `root`/`/` 或子服时异步向该目标发送优雅停机。 |
+| `@kill [target]` | 留空时强杀当前监视焦点（或取消自动重启）；指定 `root`/`/` 或子服时异步强杀该目标。 |
+| `@switch <target>` | 热切换监视焦点至 `root`/`/` 或指定运行中子服（仅 Velocity 集群会话可用）。切回曾浏览过的实例时仅增量补播离开期间的新增日志（最多 `history_lines` 行），零重复刷屏。 |
+| `Option+↑/↓`（macOS）/ `Alt+↑/↓`（Windows/Linux） | 在 TUI 集群会话中按 `Root:` 拓扑树顺序快速上下循环切换至其他未关闭的服务器（仅 Velocity 集群会话可用）。 |
 | `@speed` | 在 TUI 中切换精简/完整速率展示；在 Console/Raw 下输出单次快照。 |
 | `@debug <var> <true\|false>` | 切换界面显示调试变量。 |
 | `@@<命令>` | 将内置指令名按原样文本发送到当前监视焦点。 |
@@ -98,16 +101,16 @@ mcpm node attach [OPTIONS] [PATH]
 
 支持多客户端同时连接；命令按序执行，其他客户端触发的回执会标注 `Executed by another Listener`。
 
-在 Inline TUI 模式下，Velocity 集群 `attach` 会在实时日志与输入框之间默认展示**带边框的动态状态面板**（自上而下顺序：**日志 → 动态状态面板 → 输入框**）：
+在 Inline TUI 模式下，Velocity 集群 `attach` 会在实时日志与输入框之间默认展示**带边框的动态状态面板**（自上而下顺序：**日志 → 重启倒计时（如存在） → 动态状态面板 → 输入框**）：
 
 - 面板按内容自然伸展（不设人为半屏上限，仅受终端实际可用高度约束；超长集群自动围绕高亮监视行滚动）。
-- 上半部分详情块跟随当前监视焦点展示；下半部分 `Root:` 拓扑树高亮当前监视的节点（聚焦子服时，`Root:` 标题行右侧附带根代理紧凑状态摘要）。
+- 上半部分详情块跟随当前监视焦点展示；下半部分 `Root:` 拓扑树以整行高亮背景标注当前监视的节点（聚焦子服时，`Root:` 标题行右侧附带根代理紧凑状态摘要）。
 
 ### 命令提示（Inline TUI）
 
 在 Inline TUI 模式下，输入非空文本时会展示命令补全与语法提示：
 
-- **内置 `@` 指令**：`@detach`、`@status [subserver]`、`@launch <subserver>`、`@stop [subserver]`、`@kill [subserver]`、`@switch [subserver]`、`@speed`、`@debug`，子服路由参数实时从集群状态快照动态补全。
+- **内置 `@` 指令**：`@detach`、`@status [target]`、`@launch <target>`、`@stop [target]`、`@kill [target]`、`@switch <target>`、`@speed`、`@debug`，目标参数（`root`、`/` 及受管子服路由）实时从集群状态快照动态补全。
 - **宿主控制台命令**：随 `@switch` 焦点自动热切换——聚焦 Velocity 节点时提供固定控制台提示（`velocity`、`shutdown`、`glist`、`send`，自动识别并去除前导 `/`），聚焦 Minecraft 子服时自动切换为 Minecraft `help` / `gamerule` 提示。
 
 ---

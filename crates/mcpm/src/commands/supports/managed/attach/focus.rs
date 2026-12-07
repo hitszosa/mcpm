@@ -91,6 +91,35 @@ pub(crate) struct SelectedFocus {
     pub(crate) reference: ShimRef,
 }
 
+/// Collects all open focus targets in `Root:` topology order (`Root` first if open, then every
+/// open managed child in top-to-bottom DFS order, skipping `External`, `Cycle`, `Error`,
+/// `Shared`, and any excluded [`ShimRef`]).
+pub(crate) fn open_focus_candidates(
+    status: &StatusQueryOutput,
+    excluded: &[ShimRef],
+) -> Vec<SelectedFocus> {
+    let mut out = Vec::new();
+    let root = match status {
+        StatusQueryOutput::Single(single) => single,
+        StatusQueryOutput::Cluster(cluster) => &cluster.root,
+    };
+    if let FullStatusOutput::Managed(full) = root
+        && is_open_state(&full.snapshot.state)
+        && !is_excluded(&full.snapshot.reference, excluded)
+    {
+        out.push(SelectedFocus {
+            target: FocusTarget::Root,
+            reference: full.snapshot.reference.clone(),
+        });
+    }
+
+    if let StatusQueryOutput::Cluster(cluster) = status {
+        let mut path = Vec::new();
+        collect_open_children(&cluster.graph.children, excluded, &mut path, &mut out);
+    }
+    out
+}
+
 /// Single source of truth for picking the next open focus target from a cluster status snapshot:
 ///
 /// 1. If `Root` is unclosed (`Running` / `Stopping` / `Killing` / `Restarting`) and not excluded -> `Root`.
@@ -101,32 +130,35 @@ pub(crate) fn select_next_focus(
     status: &StatusQueryOutput,
     excluded: &[ShimRef],
 ) -> Option<SelectedFocus> {
-    let root = match status {
-        StatusQueryOutput::Single(single) => single,
-        StatusQueryOutput::Cluster(cluster) => &cluster.root,
-    };
-    if let FullStatusOutput::Managed(full) = root
-        && is_open_state(&full.snapshot.state)
-        && !is_excluded(&full.snapshot.reference, excluded)
-    {
-        return Some(SelectedFocus {
-            target: FocusTarget::Root,
-            reference: full.snapshot.reference.clone(),
-        });
-    }
-
-    let StatusQueryOutput::Cluster(cluster) = status else {
-        return None;
-    };
-    let mut path = Vec::new();
-    select_first_open_child(&cluster.graph.children, excluded, &mut path)
+    open_focus_candidates(status, excluded).into_iter().next()
 }
 
-fn select_first_open_child(
+/// Cycles to the next (`down = true`) or previous (`down = false`) open focus target in `Root:`
+/// topology order, wrapping around at both ends. Returns `None` when fewer than 2 targets are open.
+pub(super) fn cycle_focus(
+    status: &StatusQueryOutput,
+    current: &FocusTarget,
+    down: bool,
+) -> Option<SelectedFocus> {
+    let open = open_focus_candidates(status, &[]);
+    if open.len() <= 1 {
+        return None;
+    }
+    let next_index = match open.iter().position(|candidate| &candidate.target == current) {
+        Some(idx) if down => (idx + 1) % open.len(),
+        Some(idx) => (idx + open.len() - 1) % open.len(),
+        None if down => 0,
+        None => open.len() - 1,
+    };
+    open.into_iter().nth(next_index)
+}
+
+fn collect_open_children(
     children: &[ClusterGraphNode],
     excluded: &[ShimRef],
     path: &mut Vec<String>,
-) -> Option<SelectedFocus> {
+    out: &mut Vec<SelectedFocus>,
+) {
     for node in children {
         if node.target_kind == ClusterTargetKind::External
             || matches!(
@@ -146,7 +178,7 @@ fn select_first_open_child(
                 run_id: run_id.clone(),
             };
             if !is_excluded(&reference, excluded) {
-                return Some(SelectedFocus {
+                out.push(SelectedFocus {
                     target: FocusTarget::Child {
                         route_path: path.clone(),
                         server,
@@ -156,14 +188,11 @@ fn select_first_open_child(
                 });
             }
         }
-        if !node.children.is_empty()
-            && let Some(found) = select_first_open_child(&node.children, excluded, path)
-        {
-            return Some(found);
+        if !node.children.is_empty() {
+            collect_open_children(&node.children, excluded, path, out);
         }
         path.pop();
     }
-    None
 }
 
 fn is_open_state(state: &State) -> bool {
@@ -415,6 +444,16 @@ mod tests {
         let mut all_excluded = excluded;
         all_excluded.push(picked_second.reference);
         assert!(select_next_focus(&cluster, &all_excluded).is_none());
+
+        // Quick-switch cycling wraps smoothly across [Root, @sub/leaf, @second] in both directions.
+        let down1 = cycle_focus(&cluster, &FocusTarget::Root, true).unwrap();
+        assert_eq!(down1.target.label(), "@sub/leaf");
+        let down2 = cycle_focus(&cluster, &down1.target, true).unwrap();
+        assert_eq!(down2.target.label(), "@second");
+        let down3 = cycle_focus(&cluster, &down2.target, true).unwrap();
+        assert_eq!(down3.target, FocusTarget::Root);
+        let up1 = cycle_focus(&cluster, &FocusTarget::Root, false).unwrap();
+        assert_eq!(up1.target.label(), "@second");
     }
 
     #[test]

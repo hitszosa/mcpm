@@ -56,6 +56,8 @@ pub(crate) struct DynamicStatusContext<'a> {
     pub(crate) remote: Option<&'a RemoteInfo>,
     pub(crate) interval: Duration,
     pub(crate) headers: bool,
+    /// Single-source attachability check injected from the command layer (`select_next_focus`).
+    pub(crate) can_attach: fn(&StatusQueryOutput) -> bool,
 }
 
 /// Outcome returned when the borderless inline dynamic status TUI exits.
@@ -110,8 +112,7 @@ pub(crate) fn framed_panel_content(
     updated_at: &str,
 ) -> FramedStatusPanel {
     let active_route = match &focus {
-        FramedPanelFocus::Root => None,
-        FramedPanelFocus::Child { route, .. } if route.is_empty() => None,
+        FramedPanelFocus::Root | FramedPanelFocus::Child { route: [], .. } => None,
         FramedPanelFocus::Child { route, .. } => Some(*route),
     };
 
@@ -300,7 +301,7 @@ where
                 let Some(event) = maybe_event else {
                     break 'monitor DynamicExitAction::Exit;
                 };
-                match handle_terminal_event(event, &mut view, &mut screen) {
+                match handle_terminal_event(event, &mut view, &mut screen, ctx) {
                     LoopCommand::Continue => false,
                     LoopCommand::Redraw => {
                         screen.draw_view(&mut view, ctx)?;
@@ -327,7 +328,7 @@ where
                     let Some(event) = maybe_event else {
                         break 'monitor DynamicExitAction::Exit;
                     };
-                    match handle_terminal_event(event, &mut view, &mut screen) {
+                    match handle_terminal_event(event, &mut view, &mut screen, ctx) {
                         LoopCommand::Continue | LoopCommand::RefreshNow => {}
                         LoopCommand::Redraw => {
                             screen.draw_view(&mut view, ctx)?;
@@ -828,6 +829,7 @@ fn handle_terminal_event(
     ev: Event,
     view: &mut DynamicViewState,
     screen: &mut InlineScreen,
+    ctx: &DynamicStatusContext<'_>,
 ) -> LoopCommand {
     match ev {
         Event::Resize(_, _) => LoopCommand::Redraw,
@@ -848,7 +850,7 @@ fn handle_terminal_event(
                 }
                 KeyCode::Char('r') | KeyCode::Char('R') => LoopCommand::RefreshNow,
                 KeyCode::Char('a') | KeyCode::Char('A') => {
-                    if has_attachable_target(&view.status) {
+                    if (ctx.can_attach)(&view.status) {
                         LoopCommand::Exit(DynamicExitAction::Attach(Box::new(view.status.clone())))
                     } else {
                         view.notice =
@@ -886,21 +888,6 @@ fn handle_terminal_event(
             }
         }
         _ => LoopCommand::Continue,
-    }
-}
-
-/// Returns `true` when either Root Velocity or any selectable managed child is still open.
-fn has_attachable_target(status: &StatusQueryOutput) -> bool {
-    if let FullStatusOutput::Managed(full) = root_status(status)
-        && !full.snapshot.state.is_exited()
-    {
-        return true;
-    }
-    match status {
-        StatusQueryOutput::Cluster(cluster) => graph::route_entries(&cluster.graph)
-            .iter()
-            .any(|entry| entry.active),
-        StatusQueryOutput::Single(_) => false,
     }
 }
 
@@ -999,7 +986,7 @@ fn render_inline_frame(
         } else {
             areas[2]
         };
-        render_footer(frame, footer_area, view, scrollable);
+        render_footer(frame, footer_area, view, ctx, scrollable);
     } else {
         view.scroll = 0;
         let footer_rows = if area.height >= 3 { 2u16 } else { 1u16 };
@@ -1020,7 +1007,7 @@ fn render_inline_frame(
         } else {
             areas[1]
         };
-        render_footer(frame, footer_area, view, false);
+        render_footer(frame, footer_area, view, ctx, false);
     }
 }
 
@@ -1044,6 +1031,7 @@ fn render_footer(
     frame: &mut Frame<'_>,
     area: ratatui::layout::Rect,
     view: &DynamicViewState,
+    ctx: &DynamicStatusContext<'_>,
     scrollable: bool,
 ) {
     let muted = tui_style(Role::Muted);
@@ -1056,7 +1044,7 @@ fn render_footer(
         Span::styled("Ctrl+C", key),
         Span::styled(" exit (keep running)", muted),
     ];
-    if has_attachable_target(&view.status) {
+    if (ctx.can_attach)(&view.status) {
         spans.push(Span::styled(" · ", muted));
         spans.push(Span::styled("a", key));
         spans.push(Span::styled(" attach", muted));

@@ -18,6 +18,7 @@ use kacco::{
 use kacco_exec::service::Executor;
 
 use super::{
+    builtin::TargetArg,
     focus::{FocusTarget, SeenCursors},
     watch::ActiveWatch,
 };
@@ -29,23 +30,23 @@ pub(super) enum FocusAction {
     Kill(KillResult),
 }
 
-/// Completed outcome of an asynchronous `@status` / `@launch` / `@stop <sub>` / `@kill <sub>` /
-/// `@switch` operation executed in the session's background `JoinSet`.
+/// Completed outcome of an asynchronous `@status` / `@launch` / `@stop <target>` / `@kill <target>`
+/// / `@switch <target>` operation executed in the session's background tasks.
 pub(super) enum OpOutcome {
     Status {
         label: Option<String>,
         result: Result<StatusQueryOutput>,
     },
     Launch {
-        route: String,
+        label: String,
         result: Result<LaunchSuccess>,
     },
     Stop {
-        route: String,
+        label: String,
         result: Result<TargetedAction>,
     },
     Kill {
-        route: String,
+        label: String,
         result: Result<TargetedAction>,
     },
     Switch {
@@ -54,7 +55,7 @@ pub(super) enum OpOutcome {
     },
 }
 
-/// Successful background `@launch <subserver>` outcome.
+/// Successful background `@launch <target>` outcome.
 pub(super) struct LaunchSuccess {
     pub(super) reference: ShimRef,
     pub(super) initial_cursor: u64,
@@ -62,7 +63,7 @@ pub(super) struct LaunchSuccess {
     pub(super) cluster_issues: Vec<String>,
 }
 
-/// Outcome of `@stop <subserver>` or `@kill <subserver>`.
+/// Outcome of `@stop <target>` or `@kill <target>`.
 pub(super) enum TargetedAction {
     /// Target resolved to the currently monitored workspace; route through the active watch using
     /// this session's `listener_id`.
@@ -93,24 +94,32 @@ pub(super) async fn resolve_cluster_child(
         .await
 }
 
-/// Queries status for either the currently monitored focus (`route = None`) or a cluster child
-/// (`route = Some(segments)`).
+/// Queries status for the currently monitored focus (`target = None`), `Root`, or a cluster child.
 pub(super) async fn run_status(
     executor: Executor,
     root_path: PathBuf,
     root_domain: HostDomain,
     active_focus: FocusTarget,
-    route: Option<Vec<String>>,
+    target: Option<TargetArg>,
 ) -> OpOutcome {
-    match route {
+    match target {
         None => {
             let label = active_focus.status_card_label(root_domain);
-            let target = active_focus.server_path(&root_path).to_path_buf();
+            let server = active_focus.server_path(&root_path).to_path_buf();
             let domain = active_focus.domain(root_domain);
-            let result = shim_support::status_query(&executor, target, Some(domain), false).await;
+            let result = shim_support::status_query(&executor, server, Some(domain), false).await;
             OpOutcome::Status { label, result }
         }
-        Some(segments) => {
+        Some(TargetArg::Root) => {
+            let result =
+                shim_support::status_query(&executor, root_path, Some(HostDomain::Node), false)
+                    .await;
+            OpOutcome::Status {
+                label: Some("Root".to_owned()),
+                result,
+            }
+        }
+        Some(TargetArg::Subserver(segments)) => {
             let fallback_label = format!("@{}", segments.join("/"));
             match resolve_cluster_child(&executor, &root_path, segments).await {
                 Ok(resolved) => {
@@ -133,38 +142,45 @@ pub(super) async fn run_status(
     }
 }
 
-/// Launches a cluster subserver asynchronously using `ResolveChild` + `shim::Launch`.
+/// Launches either `Root` or a cluster subserver asynchronously via `shim::Launch`.
 pub(super) async fn run_launch(
     executor: Executor,
     root_path: PathBuf,
-    segments: Vec<String>,
+    target: TargetArg,
 ) -> OpOutcome {
-    let fallback_route = segments.join("/");
-    let resolved = match resolve_cluster_child(&executor, &root_path, segments).await {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            return OpOutcome::Launch {
-                route: fallback_route,
-                result: Err(error),
+    let (label, server, launch_target, cluster_child) = match target {
+        TargetArg::Root => ("Root".to_owned(), root_path, LaunchTarget::Node, None),
+        TargetArg::Subserver(segments) => {
+            let fallback_label = format!("@{}", segments.join("/"));
+            let resolved = match resolve_cluster_child(&executor, &root_path, segments).await {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return OpOutcome::Launch {
+                        label: fallback_label,
+                        result: Err(error),
+                    };
+                }
             };
+            let label = format!("@{}", resolved.route_path.join("/"));
+            let launch_target = match resolved.domain {
+                HostDomain::Server => LaunchTarget::Server {
+                    options: Default::default(),
+                },
+                HostDomain::Node => LaunchTarget::Node,
+            };
+            let child_ref = resolved.child_ref();
+            (label, resolved.target, launch_target, Some(child_ref))
         }
-    };
-    let route = resolved.route_path.join("/");
-    let target = match resolved.domain {
-        HostDomain::Server => LaunchTarget::Server {
-            options: Default::default(),
-        },
-        HostDomain::Node => LaunchTarget::Node,
     };
     let result = async {
         let mut events = executor
             .call::<shim::Launch>(LaunchInput {
-                server: resolved.target.clone(),
-                target,
+                server,
+                target: launch_target,
                 overrides: LaunchOverrides::default(),
                 launch_request_id: uuid::Uuid::new_v4().to_string(),
                 no_cluster: false,
-                cluster_child: Some(resolved.child_ref()),
+                cluster_child,
             })
             .await?;
         let mut warnings = Vec::new();
@@ -177,10 +193,9 @@ pub(super) async fn run_launch(
                     "`{}` appears before `{}`; Java may let the later option take precedence",
                     warning.earlier_flag, warning.later_flag
                 )),
-                LaunchEvent::ClusterIssue(issue) => cluster_issues.push(format!(
-                    "route `{}`: {}",
-                    issue.route, issue.message
-                )),
+                LaunchEvent::ClusterIssue(issue) => {
+                    cluster_issues.push(format!("route `{}`: {}", issue.route, issue.message))
+                }
                 LaunchEvent::Launched(value) => launched = Some(value),
             }
         }
@@ -193,41 +208,48 @@ pub(super) async fn run_launch(
         })
     }
     .await;
-    OpOutcome::Launch { route, result }
+    OpOutcome::Launch { label, result }
 }
 
-/// Stops a cluster subserver asynchronously; delegates to `active_focus` when targeting the
-/// currently monitored server, otherwise reuses `shim::Stop` with `StopWaitMode::None`.
-pub(super) async fn run_stop_subserver(
+/// Stops `Root` or a cluster subserver asynchronously; delegates to `active_focus` when targeting
+/// the currently monitored server, otherwise reuses `shim::Stop` with `StopWaitMode::None`.
+pub(super) async fn run_stop_target(
     executor: Executor,
     root_path: PathBuf,
     active_server: PathBuf,
-    segments: Vec<String>,
+    target: TargetArg,
 ) -> OpOutcome {
-    let fallback_route = segments.join("/");
-    let resolved = match resolve_cluster_child(&executor, &root_path, segments).await {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            return OpOutcome::Stop {
-                route: fallback_route,
-                result: Err(error),
+    let (label, server, domain) = match target {
+        TargetArg::Root => ("Root".to_owned(), root_path, HostDomain::Node),
+        TargetArg::Subserver(segments) => {
+            let fallback_label = format!("@{}", segments.join("/"));
+            let resolved = match resolve_cluster_child(&executor, &root_path, segments).await {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return OpOutcome::Stop {
+                        label: fallback_label,
+                        result: Err(error),
+                    };
+                }
             };
+            (
+                format!("@{}", resolved.route_path.join("/")),
+                resolved.target,
+                resolved.domain,
+            )
         }
     };
-    let route = resolved.route_path.join("/");
-    if resolved.target == active_server {
+    if server == active_server {
         return OpOutcome::Stop {
-            route,
-            result: Ok(TargetedAction::RouteToFocus {
-                server: resolved.target,
-            }),
+            label,
+            result: Ok(TargetedAction::RouteToFocus { server }),
         };
     }
     let result = async {
         let mut events = executor
             .call::<shim::Stop>(StopInput {
-                server: resolved.target,
-                expected_domain: Some(resolved.domain),
+                server,
+                expected_domain: Some(domain),
                 wait: Some(StopWaitMode::None),
                 timeout_ms: None,
                 kill_on_timeout: false,
@@ -241,102 +263,106 @@ pub(super) async fn run_stop_subserver(
         }
         let outcome = finished.context("stop stream ended without a completion outcome")?;
         let message = match outcome {
-            StopOutcome::AlreadyStopped { .. } => format!("@{route} is already stopped"),
+            StopOutcome::AlreadyStopped { .. } => format!("{label} is already stopped"),
             StopOutcome::Dispatched {
                 cancelled_restart: true,
                 ..
-            } => format!("Cancelled pending auto-restart for @{route}"),
+            } => format!("Cancelled pending auto-restart for {label}"),
             StopOutcome::Dispatched {
                 cancelled_restart: false,
                 ..
-            } => format!("Sent graceful stop to @{route}"),
-            StopOutcome::Exited { .. } => format!("@{route} stopped"),
+            } => format!("Sent graceful stop to {label}"),
+            StopOutcome::Exited { .. } => format!("{label} stopped"),
         };
         Ok(TargetedAction::Notice(message))
     }
     .await;
-    OpOutcome::Stop { route, result }
+    OpOutcome::Stop { label, result }
 }
 
-/// Force-kills a cluster subserver asynchronously; delegates to `active_focus` when targeting the
-/// currently monitored server.
-pub(super) async fn run_kill_subserver(
+/// Force-kills `Root` or a cluster subserver asynchronously; delegates to `active_focus` when
+/// targeting the currently monitored server.
+pub(super) async fn run_kill_target(
     executor: Executor,
     root_path: PathBuf,
     active_server: PathBuf,
     listener_id: String,
-    segments: Vec<String>,
+    target: TargetArg,
 ) -> OpOutcome {
-    let fallback_route = segments.join("/");
-    let resolved = match resolve_cluster_child(&executor, &root_path, segments).await {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            return OpOutcome::Kill {
-                route: fallback_route,
-                result: Err(error),
+    let (label, server, domain) = match target {
+        TargetArg::Root => ("Root".to_owned(), root_path, HostDomain::Node),
+        TargetArg::Subserver(segments) => {
+            let fallback_label = format!("@{}", segments.join("/"));
+            let resolved = match resolve_cluster_child(&executor, &root_path, segments).await {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return OpOutcome::Kill {
+                        label: fallback_label,
+                        result: Err(error),
+                    };
+                }
             };
+            (
+                format!("@{}", resolved.route_path.join("/")),
+                resolved.target,
+                resolved.domain,
+            )
         }
     };
-    let route = resolved.route_path.join("/");
-    if resolved.target == active_server {
+    if server == active_server {
         return OpOutcome::Kill {
-            route,
-            result: Ok(TargetedAction::RouteToFocus {
-                server: resolved.target,
-            }),
+            label,
+            result: Ok(TargetedAction::RouteToFocus { server }),
         };
     }
     let result = async {
-        let status =
-            shim_support::full_status(&executor, resolved.target, Some(resolved.domain)).await?;
+        let status = shim_support::full_status(&executor, server, Some(domain)).await?;
         let FullStatusOutput::Managed(full) = status else {
-            return Ok(TargetedAction::Notice(format!("@{route} is not running")));
+            return Ok(TargetedAction::Notice(format!("{label} is not running")));
         };
         if full.snapshot.state.is_exited() {
-            return Ok(TargetedAction::Notice(format!(
-                "@{route} is already stopped"
-            )));
+            return Ok(TargetedAction::Notice(format!("{label} is already stopped")));
         }
         let kill = shim_support::send_kill(
             &executor,
             &full.snapshot.reference,
-            Some(resolved.domain),
+            Some(domain),
             &listener_id,
             uuid::Uuid::new_v4().to_string(),
         )
         .await?;
         let message = match kill {
-            KillResult::AlreadyExited => format!("@{route} has already exited"),
-            KillResult::Accepted => format!("Force-killed @{route}"),
+            KillResult::AlreadyExited => format!("{label} has already exited"),
+            KillResult::Accepted => format!("Force-killed {label}"),
         };
         Ok(TargetedAction::Notice(message))
     }
     .await;
-    OpOutcome::Kill { route, result }
+    OpOutcome::Kill { label, result }
 }
 
-/// Resolves and opens a replacement [`ActiveWatch`] for `@switch [subserver]` without disturbing
-/// the currently active watch until handshakes succeed.
+/// Resolves and opens a replacement [`ActiveWatch`] for `@switch <target>` without disturbing
+/// the currently active watch until handshakes succeed and the target is confirmed still open.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_switch(
     seq: u64,
     watch_id: u64,
     executor: Executor,
     root_path: PathBuf,
-    route: Option<Vec<String>>,
+    target: TargetArg,
     seen_cursors: SeenCursors,
     history_lines: usize,
 ) -> OpOutcome {
     let result = async {
-        let (focus, server, domain, label, launch_hint) = match route {
-            None => (
+        let (focus, server, domain, label, launch_arg) = match target {
+            TargetArg::Root => (
                 FocusTarget::Root,
                 root_path.clone(),
                 HostDomain::Node,
                 "Root".to_owned(),
-                None,
+                "root".to_owned(),
             ),
-            Some(segments) => {
+            TargetArg::Subserver(segments) => {
                 let resolved = resolve_cluster_child(&executor, &root_path, segments).await?;
                 let route_str = resolved.route_path.join("/");
                 let focus = FocusTarget::Child {
@@ -349,32 +375,32 @@ pub(super) async fn run_switch(
                     resolved.target,
                     resolved.domain,
                     format!("@{route_str}"),
-                    Some(route_str),
+                    route_str,
                 )
             }
         };
 
         let status = shim_support::full_status(&executor, server, Some(domain)).await?;
         let FullStatusOutput::Managed(full) = status else {
-            if let Some(route_str) = launch_hint {
-                bail!("{label} is not running; use `@launch {route_str}` to start it");
-            }
-            bail!("Root is not running");
+            bail!("{label} is not running; use `@launch {launch_arg}` to start it");
         };
         if let State::Exited { reason } = &full.snapshot.state {
-            if let Some(route_str) = launch_hint {
-                bail!(
-                    "{label} has exited ({}); use `@launch {route_str}` to start a new instance",
-                    format_exit(reason)
-                );
-            }
-            bail!("Root has exited ({})", format_exit(reason));
+            bail!(
+                "{label} has exited ({}); use `@launch {launch_arg}` to start a new instance",
+                format_exit(reason)
+            );
         }
 
         let reference = full.snapshot.reference;
         let log_mode = seen_cursors.log_open_mode(&reference, history_lines);
         let (watch, initial_snapshot) =
             ActiveWatch::open(watch_id, &executor, focus, reference, domain, log_mode).await?;
+        if let State::Exited { reason } = &initial_snapshot.state {
+            bail!(
+                "{label} exited while switching ({}); use `@launch {launch_arg}` to start a new instance",
+                format_exit(reason)
+            );
+        }
         Ok(SwitchReady {
             watch,
             initial_snapshot,

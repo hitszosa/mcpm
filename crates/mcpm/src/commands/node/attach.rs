@@ -24,7 +24,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height.
+            - [Inline TUI](primary) (terminal default): keeps logs above, a framed dynamic status panel in the middle, and the inline input area at the bottom; `{modifier}+Up/Down` quick-switches between open cluster servers.
             - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
             - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
             "
@@ -46,11 +46,11 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
-            - `@status [subserver]`: show status of the currently monitored server or a cluster subserver.
-            - `@launch <subserver>`: launch a cluster subserver asynchronously in the background.
-            - `@stop [subserver]`: send graceful stop to the current focus, or asynchronously to a cluster subserver, without escalating to force-kill.
-            - `@kill [subserver]`: force-kill the current focus or a cluster subserver (or cancel a pending auto-restart).
-            - `@switch [subserver]`: switch monitored focus to an open cluster subserver, or back to `Root` with no argument.
+            - `@status [target]`: show status of the current focus (no argument), `root` / `/`, or a cluster subserver.
+            - `@launch <target>`: launch `root` / `/` or a cluster subserver asynchronously in the background.
+            - `@stop [target]`: send graceful stop to the current focus (no argument), or asynchronously to `root` / `/` or a cluster subserver, without escalating to force-kill.
+            - `@kill [target]`: force-kill the current focus (no argument), `root` / `/`, or a cluster subserver (or cancel a pending auto-restart).
+            - `@switch <target>`: switch monitored focus to `root` / `/` or an open cluster subserver.
             - `@speed`: toggle traffic rate display; `@debug <var> <true|false>`: toggle display debug variables.
             - `@@<command>`: send a built-in command name literally to the active focus.
             - `Ctrl+C`: sends graceful stop to the active focus (or cancels its pending auto-restart); another `Ctrl+C` while stopping force-kills it.

@@ -118,17 +118,6 @@ impl Screen {
         self.height = self.height.min(size.height.max(1));
         Ok(())
     }
-    pub fn resize(&mut self, grow: bool) -> io::Result<()> {
-        let size = self.terminal.size()?;
-        self.height = if grow {
-            self.height.saturating_add(1)
-        } else {
-            self.height.saturating_sub(1)
-        }
-        .max(3)
-        .min(size.height.max(1));
-        Ok(())
-    }
     fn with_sync_frame(
         &mut self,
         render: impl FnOnce(&mut Self) -> io::Result<()>,

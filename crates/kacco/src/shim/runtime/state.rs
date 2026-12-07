@@ -216,6 +216,9 @@ impl<P: Clone> StateMachine<P> {
             // A dispatch can prepare its history ticket while Java is being reaped.
             Phase::Draining(draining) if draining.reaped.generation_id == generation => {
                 draining.reaped.stop_requested = true;
+                if let Some(cancellation) = &mut draining.cancellation {
+                    cancellation.cancel_by_stop();
+                }
                 return Transition::silent(());
             }
             _ => return Transition::silent(()),
@@ -291,6 +294,7 @@ impl<P: Clone> StateMachine<P> {
             unreachable!("only live Java can be reaped");
         };
         let killing = matches!(presentation.activity, Activity::Killing { .. });
+        let stop_requested = presentation.activity.stop_requested();
         let reaped = Reaped {
             generation_id: generation.id,
             exit,
@@ -301,7 +305,7 @@ impl<P: Clone> StateMachine<P> {
                     ..
                 }
             ),
-            stop_requested: presentation.activity.stop_requested(),
+            stop_requested,
             exited_at,
             started_at: generation.started_at,
         };
@@ -309,7 +313,9 @@ impl<P: Clone> StateMachine<P> {
             reaped,
             activity: presentation.activity.visible(),
             domain: presentation.domain.disconnected(),
-            cancellation: (has_restart_rules && !killing).then_some(RestartCancellation::Pending),
+            // Explicit stop or kill suppresses any scheduled auto-restart for this generation.
+            cancellation: (has_restart_rules && !killing && !stop_requested)
+                .then_some(RestartCancellation::Pending),
         });
         Transition::silent(())
     }
@@ -1233,5 +1239,55 @@ mod tests {
                 "draining cancel_mode={cancel_mode}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_stop_suppresses_auto_restart_before_reap_and_during_drain() {
+        let now = Instant::now();
+        let crash_reason = ExitReason::Crashed {
+            code: 1,
+            crash_reports: vec![],
+        };
+
+        // 1. Server already in State::Stopping (via @stop / mcpm stop / console stop) exits cleanly
+        //    or crashes during shutdown -> never enters Restarting even if a rule would match.
+        for (exit, reason, expected_graceful) in [
+            (LaunchExit::Code(0), ExitReason::Exited, true),
+            (LaunchExit::Code(1), crash_reason.clone(), false),
+        ] {
+            let mut m = server_machine(server_generation(0, now, 25565), true);
+            assert!(m.begin_stop(0).changed);
+            m.reap(exit, now, true);
+            assert!(
+                !m.finish_drain(reason.clone(), restart(), now).action,
+                "explicit stop must suppress auto-restart"
+            );
+            assert_eq!(
+                m.project(now),
+                (State::Exited { reason }, Channel::Stdin)
+            );
+            assert_eq!(m.graceful_shutdown_triggered(), expected_graceful);
+        }
+
+        // 2. Late stop arriving while Draining cancels any pending restart before finish_drain.
+        let mut draining = server_machine(server_generation(0, now, 25565), true);
+        draining.reap(LaunchExit::Code(1), now, true);
+        draining.begin_stop(0);
+        assert!(
+            !draining
+                .finish_drain(crash_reason.clone(), restart(), now)
+                .action,
+            "stop arriving during drain must cancel pending auto-restart"
+        );
+        assert_eq!(
+            draining.project(now),
+            (
+                State::Exited {
+                    reason: crash_reason,
+                },
+                Channel::Stdin
+            )
+        );
+        assert!(draining.graceful_shutdown_triggered());
     }
 }

@@ -51,11 +51,11 @@ pub(crate) enum BuiltinSyntax {
     NoArgs,
     /// Frontend `@debug` syntax backed by [`debug::VARIABLES`].
     Debug,
-    /// Optional cluster subserver route (`@status [subserver]`, `@stop [subserver]`,
-    /// `@kill [subserver]`, `@switch [subserver]`).
-    OptionalSubserver(RoutePreference),
-    /// Required cluster subserver route (`@launch <subserver>`).
-    RequiredSubserver(RoutePreference),
+    /// Optional cluster target (`root`, `/`, or subserver): `@status [target]`, `@stop [target]`,
+    /// `@kill [target]`.
+    OptionalTarget(RoutePreference),
+    /// Required cluster target (`root`, `/`, or subserver): `@launch <target>`, `@switch <target>`.
+    RequiredTarget(RoutePreference),
 }
 
 /// Hint registration descriptor for one frontend `@` built-in command.
@@ -357,12 +357,10 @@ impl Display {
         root_status: StatusQueryOutput,
         focused_status: Option<FullStatusOutput>,
     ) {
-        let routes = match &root_status {
-            StatusQueryOutput::Cluster(cluster) => {
-                crate::display::node::graph::route_entries(&cluster.graph)
-            }
-            StatusQueryOutput::Single(_) => Vec::new(),
-        };
+        let mut routes = root_route_entries(&root_status);
+        if let StatusQueryOutput::Cluster(cluster) = &root_status {
+            routes.extend(crate::display::node::graph::route_entries(&cluster.graph));
+        }
         *self
             .cluster_routes
             .write()
@@ -423,12 +421,6 @@ impl Display {
     pub fn is_raw(&self) -> bool {
         self.raw
     }
-    pub fn resize_input(&mut self, grow: bool) -> Result<()> {
-        if let Some(screen) = &mut self.screen {
-            screen.resize(grow)?;
-        }
-        Ok(())
-    }
     pub fn has_terminal_resized(&self) -> bool {
         self.screen
             .as_ref()
@@ -447,14 +439,14 @@ impl Display {
                 let syntax = match hint.syntax {
                     BuiltinSyntax::NoArgs => suggestions::Syntax::no_args(),
                     BuiltinSyntax::Debug => debug::syntax(),
-                    BuiltinSyntax::OptionalSubserver(preference) => {
-                        suggestions::cluster::optional_subserver(
+                    BuiltinSyntax::OptionalTarget(preference) => {
+                        suggestions::cluster::optional_target(
                             Arc::clone(&cluster_routes),
                             preference,
                         )
                     }
-                    BuiltinSyntax::RequiredSubserver(preference) => {
-                        suggestions::cluster::required_subserver(
+                    BuiltinSyntax::RequiredTarget(preference) => {
+                        suggestions::cluster::required_target(
                             Arc::clone(&cluster_routes),
                             preference,
                         )
@@ -1486,6 +1478,52 @@ fn emit(
         output.flush()?;
     }
     Ok(())
+}
+
+fn root_route_entries(
+    status: &StatusQueryOutput,
+) -> Vec<crate::display::node::graph::ClusterRouteEntry> {
+    let root = match status {
+        StatusQueryOutput::Single(single) => single,
+        StatusQueryOutput::Cluster(cluster) => &cluster.root,
+    };
+    let (active, state_desc) = match root {
+        FullStatusOutput::NoManagedRun { .. } => (false, "No managed run".to_owned()),
+        FullStatusOutput::Managed(full) => {
+            let state = &full.snapshot.state;
+            let active = !state.is_exited();
+            let desc = match state {
+                State::Running {
+                    runtime: RuntimeState::Node { stage },
+                }
+                | State::Stopping {
+                    runtime: RuntimeState::Node { stage },
+                } => {
+                    let stage_label = match stage {
+                        NodeStage::Starting => "Starting",
+                        NodeStage::Done => "Done",
+                        NodeStage::Stopping => "Stopping",
+                        NodeStage::Exited => "Exited",
+                    };
+                    format!("{} · {stage_label}", state.label())
+                }
+                _ => state.label().to_owned(),
+            };
+            (active, desc)
+        }
+    };
+    vec![
+        crate::display::node::graph::ClusterRouteEntry {
+            route: "root".to_owned(),
+            description: format!("[Velocity] {state_desc} (alias: /)"),
+            active,
+        },
+        crate::display::node::graph::ClusterRouteEntry {
+            route: "/".to_owned(),
+            description: format!("Root · [Velocity] {state_desc}"),
+            active,
+        },
+    ]
 }
 
 fn styled_error_line(source: &str, raw_line: &str) -> Line<'static> {

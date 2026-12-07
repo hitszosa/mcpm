@@ -254,10 +254,11 @@ When the input is nonempty, the interface shows command hints:
 | Command | Behavior |
 | --- | --- |
 | `@detach`, Ctrl+D, stdin EOF | Disconnect the current interface; the server keeps running. |
+| `@status` | Render a framed `Status` card (or Raw TSV on stderr in Raw mode) for the current server. |
 | `@stop` | Send a normal stop. |
 | `@kill` | Force-stop Java immediately. |
 | `@speed` | Toggle the compact and full rate displays. |
-| `@@detach`, `@@stop`, `@@kill`, `@@speed` | Send the corresponding command to the server as literal text. |
+| `@@detach`, `@@status`, `@@stop`, `@@kill`, `@@speed` | Send the corresponding command to the server as literal text. |
 
 When disconnecting, mcpm waits for submitted command results to finish before closing the current client.
 

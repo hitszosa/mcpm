@@ -1193,8 +1193,8 @@ mod tests {
             CommandSpec {
                 name: Cow::Borrowed("@stop"),
                 display_prefix: "",
-                description: Some("gracefully stop current focus or subserver"),
-                syntax: cluster::optional_subserver(
+                description: Some("gracefully stop current focus, root, or subserver"),
+                syntax: cluster::optional_target(
                     Arc::clone(&routes),
                     cluster::RoutePreference::ActiveFirst,
                 ),
@@ -1204,8 +1204,8 @@ mod tests {
             CommandSpec {
                 name: Cow::Borrowed("@launch"),
                 display_prefix: "",
-                description: Some("launch a cluster subserver"),
-                syntax: cluster::required_subserver(
+                description: Some("launch root or a cluster subserver"),
+                syntax: cluster::required_target(
                     Arc::clone(&routes),
                     cluster::RoutePreference::InactiveFirst,
                 ),
@@ -1214,7 +1214,7 @@ mod tests {
             },
         ]);
 
-        // OptionalSubserver does NOT append space on head completion; RequiredSubserver DOES.
+        // OptionalTarget does NOT append space on head completion; RequiredTarget DOES.
         let mut stop_head = "@st".to_owned();
         let cursor = accept_end(&mut engine, &mut stop_head, NODE_DONE).unwrap();
         assert_eq!(stop_head, "@stop");

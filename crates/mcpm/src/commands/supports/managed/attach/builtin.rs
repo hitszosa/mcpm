@@ -4,15 +4,37 @@ use kacco::{operations::cluster::parse_route_segments, workspace::HostDomain};
 
 use crate::display::attach::{BuiltinHint, BuiltinSyntax, RoutePreference, ValidityPolicy};
 
+/// Explicit target selector for cluster-aware attach commands (`root`, `/`, or a subserver route).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TargetArg {
+    /// The cluster root Velocity Node (`/` or reserved keyword `root`, ASCII case-insensitive).
+    Root,
+    /// A managed cluster child route path relative to `Root` (e.g. `lobby`, `minigames/bed`).
+    Subserver(Vec<String>),
+}
+
+impl TargetArg {
+    /// Human-readable label used in notices before Host resolution (`"Root"` or `"@route/..."`).
+    pub(super) fn display_label(&self) -> String {
+        match self {
+            Self::Root => "Root".to_owned(),
+            Self::Subserver(segments) => format!("@{}", segments.join("/")),
+        }
+    }
+}
+
 /// Parsed frontend `@` built-in command ready for execution.
+///
+/// Leaving the optional target empty on `@status`, `@stop`, or `@kill` always targets the
+/// currently monitored focus; targeting `Root` explicitly uses `root` or `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Builtin<'a> {
     Detach,
-    Status(Option<Vec<String>>),
-    Launch(Vec<String>),
-    Stop(Option<Vec<String>>),
-    Kill(Option<Vec<String>>),
-    Switch(Option<Vec<String>>),
+    Status(Option<TargetArg>),
+    Launch(TargetArg),
+    Stop(Option<TargetArg>),
+    Kill(Option<TargetArg>),
+    Switch(TargetArg),
     Speed,
     Debug(&'a str),
 }
@@ -21,7 +43,8 @@ impl Builtin<'_> {
     /// Lifecycle readiness policy derived from the authoritative [`SPECS`] registry.
     pub fn validity(&self) -> ValidityPolicy {
         match self {
-            // Targeting another subserver must never be gated by the currently focused instance.
+            // Targeting an explicit server (`root`, `/`, or subserver) must never be gated by the
+            // currently focused instance's readiness.
             Self::Stop(Some(_)) => ValidityPolicy::Always,
             Self::Stop(None) => ValidityPolicy::RequiresDoneOrRestarting,
             Self::Detach
@@ -129,9 +152,9 @@ pub(super) fn dispatch<'a>(text: &'a str, root_domain: HostDomain) -> Dispatch<'
                     }
                 })
             } else {
-                let message = if matches!(spec.node_syntax, BuiltinSyntax::OptionalSubserver(_)) {
+                let message = if matches!(spec.node_syntax, BuiltinSyntax::OptionalTarget(_)) {
                     format!(
-                        "{} does not accept a subserver argument in a standalone Server session; usage: {}",
+                        "{} does not accept a target argument in a standalone Server session; usage: {}",
                         spec.name, spec.name
                     )
                 } else {
@@ -144,55 +167,53 @@ pub(super) fn dispatch<'a>(text: &'a str, root_domain: HostDomain) -> Dispatch<'
             }
         }
         BuiltinSyntax::Debug => Dispatch::Builtin(Builtin::Debug(trimmed)),
-        BuiltinSyntax::OptionalSubserver(_) => {
-            let route = if trimmed.is_empty() {
+        BuiltinSyntax::OptionalTarget(_) => {
+            let target = if trimmed.is_empty() {
                 None
             } else {
-                match parse_single_route(trimmed, spec) {
-                    Ok(segments) => Some(segments),
+                match parse_single_target(trimmed, spec) {
+                    Ok(target) => Some(target),
                     Err(invalid) => return invalid,
                 }
             };
             Dispatch::Builtin(match spec.kind {
-                BuiltinKind::Status => Builtin::Status(route),
-                BuiltinKind::Stop => Builtin::Stop(route),
-                BuiltinKind::Kill => Builtin::Kill(route),
-                BuiltinKind::Switch => Builtin::Switch(route),
+                BuiltinKind::Status => Builtin::Status(target),
+                BuiltinKind::Stop => Builtin::Stop(target),
+                BuiltinKind::Kill => Builtin::Kill(target),
                 BuiltinKind::Detach
                 | BuiltinKind::Launch
+                | BuiltinKind::Switch
                 | BuiltinKind::Speed
                 | BuiltinKind::Debug => unreachable!(),
             })
         }
-        BuiltinSyntax::RequiredSubserver(_) => {
+        BuiltinSyntax::RequiredTarget(_) => {
             if trimmed.is_empty() {
                 return Dispatch::Invalid {
                     source: spec.source,
-                    message: format!("missing subserver route; usage: {} <subserver>", spec.name),
+                    message: format!("missing target; usage: {} <root|/|subserver>", spec.name),
                 };
             }
-            let segments = match parse_single_route(trimmed, spec) {
-                Ok(segments) => segments,
+            let target = match parse_single_target(trimmed, spec) {
+                Ok(target) => target,
                 Err(invalid) => return invalid,
             };
             Dispatch::Builtin(match spec.kind {
-                BuiltinKind::Launch => Builtin::Launch(segments),
+                BuiltinKind::Launch => Builtin::Launch(target),
+                BuiltinKind::Switch => Builtin::Switch(target),
                 _ => unreachable!(),
             })
         }
     }
 }
 
-fn parse_single_route<'a>(
-    trimmed: &str,
-    spec: &BuiltinSpec,
-) -> Result<Vec<String>, Dispatch<'a>> {
+fn parse_single_target<'a>(trimmed: &str, spec: &BuiltinSpec) -> Result<TargetArg, Dispatch<'a>> {
     let mut parts = trimmed.split_whitespace();
-    let route = parts.next().unwrap_or_default();
+    let token = parts.next().unwrap_or_default();
     if let Some(extra) = parts.next() {
         let usage = match spec.node_syntax {
-            BuiltinSyntax::RequiredSubserver(_) => format!("{} <subserver>", spec.name),
-            BuiltinSyntax::OptionalSubserver(_) => format!("{} [subserver]", spec.name),
+            BuiltinSyntax::RequiredTarget(_) => format!("{} <root|/|subserver>", spec.name),
+            BuiltinSyntax::OptionalTarget(_) => format!("{} [root|/|subserver]", spec.name),
             _ => spec.name.to_owned(),
         };
         return Err(Dispatch::Invalid {
@@ -200,10 +221,15 @@ fn parse_single_route<'a>(
             message: format!("unexpected argument {extra:?}; usage: {usage}"),
         });
     }
-    parse_route_segments(route).map_err(|error| Dispatch::Invalid {
-        source: spec.source,
-        message: error.to_string(),
-    })
+    if token == "/" || token.eq_ignore_ascii_case("root") {
+        return Ok(TargetArg::Root);
+    }
+    parse_route_segments(token)
+        .map(TargetArg::Subserver)
+        .map_err(|error| Dispatch::Invalid {
+            source: spec.source,
+            message: error.to_string(),
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -248,10 +274,10 @@ const SPECS: &[BuiltinSpec] = &[
         source: "status",
         node_only: false,
         server_desc: "show current server status",
-        node_desc: "show current focus or subserver status",
+        node_desc: "show current focus, root (/), or subserver status",
         validity: ValidityPolicy::Always,
         server_syntax: BuiltinSyntax::NoArgs,
-        node_syntax: BuiltinSyntax::OptionalSubserver(RoutePreference::Any),
+        node_syntax: BuiltinSyntax::OptionalTarget(RoutePreference::Any),
     },
     BuiltinSpec {
         kind: BuiltinKind::Launch,
@@ -259,10 +285,10 @@ const SPECS: &[BuiltinSpec] = &[
         source: "launch",
         node_only: true,
         server_desc: "",
-        node_desc: "launch a cluster subserver in background",
+        node_desc: "launch root (/) or a cluster subserver in background",
         validity: ValidityPolicy::Always,
         server_syntax: BuiltinSyntax::NoArgs,
-        node_syntax: BuiltinSyntax::RequiredSubserver(RoutePreference::InactiveFirst),
+        node_syntax: BuiltinSyntax::RequiredTarget(RoutePreference::InactiveFirst),
     },
     BuiltinSpec {
         kind: BuiltinKind::Stop,
@@ -270,10 +296,10 @@ const SPECS: &[BuiltinSpec] = &[
         source: "stop",
         node_only: false,
         server_desc: "send stop; never force-kill",
-        node_desc: "gracefully stop current focus or subserver",
+        node_desc: "gracefully stop current focus, root (/), or subserver",
         validity: ValidityPolicy::RequiresDoneOrRestarting,
         server_syntax: BuiltinSyntax::NoArgs,
-        node_syntax: BuiltinSyntax::OptionalSubserver(RoutePreference::ActiveFirst),
+        node_syntax: BuiltinSyntax::OptionalTarget(RoutePreference::ActiveFirst),
     },
     BuiltinSpec {
         kind: BuiltinKind::Kill,
@@ -281,10 +307,10 @@ const SPECS: &[BuiltinSpec] = &[
         source: "kill",
         node_only: false,
         server_desc: "force-kill Java",
-        node_desc: "force-kill current focus or subserver",
+        node_desc: "force-kill current focus, root (/), or subserver",
         validity: ValidityPolicy::Always,
         server_syntax: BuiltinSyntax::NoArgs,
-        node_syntax: BuiltinSyntax::OptionalSubserver(RoutePreference::ActiveFirst),
+        node_syntax: BuiltinSyntax::OptionalTarget(RoutePreference::ActiveFirst),
     },
     BuiltinSpec {
         kind: BuiltinKind::Switch,
@@ -292,10 +318,10 @@ const SPECS: &[BuiltinSpec] = &[
         source: "switch",
         node_only: true,
         server_desc: "",
-        node_desc: "switch active focus to a subserver or back to Root",
+        node_desc: "switch active focus to root (/) or a subserver",
         validity: ValidityPolicy::Always,
         server_syntax: BuiltinSyntax::NoArgs,
-        node_syntax: BuiltinSyntax::OptionalSubserver(RoutePreference::ActiveFirst),
+        node_syntax: BuiltinSyntax::RequiredTarget(RoutePreference::ActiveFirst),
     },
     BuiltinSpec {
         kind: BuiltinKind::Speed,
@@ -326,7 +352,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dispatches_by_domain_validates_routes_and_unescapes_double_at() {
+    fn dispatches_by_domain_parses_root_and_routes_and_enforces_required_targets() {
+        // Standalone Server rejects Node-only commands and target arguments.
         assert_eq!(
             dispatch("@status", HostDomain::Server),
             Dispatch::Builtin(Builtin::Status(None))
@@ -339,35 +366,61 @@ mod tests {
             }
         ));
         assert!(matches!(
-            dispatch("@launch lobby", HostDomain::Server),
+            dispatch("@launch root", HostDomain::Server),
             Dispatch::Invalid {
                 source: "launch",
                 ..
             }
         ));
         assert!(matches!(
-            dispatch("@switch", HostDomain::Server),
+            dispatch("@switch /", HostDomain::Server),
             Dispatch::Invalid {
                 source: "switch",
                 ..
             }
         ));
 
+        // `/` and `root` (case-insensitive) both address TargetArg::Root.
+        assert_eq!(
+            dispatch("@status /", HostDomain::Node),
+            Dispatch::Builtin(Builtin::Status(Some(TargetArg::Root)))
+        );
+        assert_eq!(
+            dispatch("@stop ROOT", HostDomain::Node),
+            Dispatch::Builtin(Builtin::Stop(Some(TargetArg::Root)))
+        );
+        assert_eq!(
+            dispatch("@kill root", HostDomain::Node),
+            Dispatch::Builtin(Builtin::Kill(Some(TargetArg::Root)))
+        );
+        assert_eq!(
+            dispatch("@launch /", HostDomain::Node),
+            Dispatch::Builtin(Builtin::Launch(TargetArg::Root))
+        );
+        assert_eq!(
+            dispatch("@switch root", HostDomain::Node),
+            Dispatch::Builtin(Builtin::Switch(TargetArg::Root))
+        );
         assert_eq!(
             dispatch("@status minigames/bed", HostDomain::Node),
-            Dispatch::Builtin(Builtin::Status(Some(vec![
+            Dispatch::Builtin(Builtin::Status(Some(TargetArg::Subserver(vec![
                 "minigames".into(),
                 "bed".into()
-            ])))
+            ]))))
         );
-        assert_eq!(
-            dispatch("@launch lobby", HostDomain::Node),
-            Dispatch::Builtin(Builtin::Launch(vec!["lobby".into()]))
-        );
+
+        // `@launch` and `@switch` require an explicit target (no ambiguous blank = Root).
         assert!(matches!(
             dispatch("@launch", HostDomain::Node),
             Dispatch::Invalid {
                 source: "launch",
+                ..
+            }
+        ));
+        assert!(matches!(
+            dispatch("@switch", HostDomain::Node),
+            Dispatch::Invalid {
+                source: "switch",
                 ..
             }
         ));
@@ -386,10 +439,19 @@ mod tests {
             }
         ));
 
-        let stop_self = dispatch("@stop", HostDomain::Node);
-        let stop_child = dispatch("@stop lobby", HostDomain::Node);
-        assert_eq!(stop_self.validity(), ValidityPolicy::RequiresDoneOrRestarting);
-        assert_eq!(stop_child.validity(), ValidityPolicy::Always);
+        // Confirmation policy: blank `@stop` checks active focus; targeted `@stop` is Always.
+        assert_eq!(
+            dispatch("@stop", HostDomain::Node).validity(),
+            ValidityPolicy::RequiresDoneOrRestarting
+        );
+        assert_eq!(
+            dispatch("@stop /", HostDomain::Node).validity(),
+            ValidityPolicy::Always
+        );
+        assert_eq!(
+            dispatch("@stop lobby", HostDomain::Node).validity(),
+            ValidityPolicy::Always
+        );
 
         assert_eq!(
             dispatch("@@stop", HostDomain::Node),
