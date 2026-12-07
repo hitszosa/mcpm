@@ -27,7 +27,7 @@ use crate::{
 
 /// Builds launch routing, modes, process lifecycle, built-in commands, hints, and input rules.
 fn after_help() -> clap::builder::StyledStr {
-    let modifier = crate::display::server::attach::modifier_name();
+    let modifier = crate::display::attach::modifier_name();
     let node = &crate::program::roots().node;
     let mut help = Help::new();
     help.section(
@@ -44,7 +44,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (Velocity Node workspaces also display a framed dynamic status panel between logs and input); `{modifier}+Up/Down` adjusts input height. Timestamps and log bodies through `WARN` are muted; level markers are colored.
+            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (Velocity Node workspaces also display a framed dynamic status panel between logs and input, and `{modifier}+Up/Down` quick-switches between open cluster servers). Timestamps and log bodies through `WARN` are muted; level markers are colored.
             - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
             - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
             "
@@ -54,7 +54,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Process",
         &rich!(
             "
-            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with no automatic kill timeout; `launch` attaches to its console by default.
+            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with no automatic kill timeout; `launch` attaches to its console by default (launching a cluster child via `@route[/subroute...]` without `-D` opens the global cluster `attach` session pre-focused on that child).
             - `-D`/`--detach`: return once Java starts and print its run ID; combine with `-w`/`--wait [done|rcon]` to wait before returning (`rcon` is Minecraft Server only). Java keeps running.
             - Minecraft Server defaults to `backend/server.toml` communication policy (`auto`, `rcon`, or `stdin`); Velocity always uses `stdin`.
             - Pressing `Ctrl+C` during startup preparation cancels before Java launches.
@@ -67,12 +67,15 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - Every attached client can send commands and receive live results; replies from another client are labeled `Executed by another Listener`.
             - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
-            - `@stop`: send graceful `stop` (Server) or `shutdown` (Velocity) without escalating to force-kill.
-            - `@kill`: force-kill Java (or cancel a pending auto-restart).
+            - `@status [target]`: show status of the current focus (no argument), `root` / `/`, or a cluster subserver (target argument in Velocity Node sessions only).
+            - `@launch <target>`: start `root` / `/` or a cluster subserver asynchronously (Velocity Node sessions only).
+            - `@stop [target]`: send graceful `stop` / `shutdown` to the current focus (no argument), `root` / `/`, or a cluster subserver without escalating to force-kill.
+            - `@kill [target]`: force-kill the current focus (no argument), `root` / `/`, or a cluster subserver (or cancel a pending auto-restart).
+            - `@switch <target>`: switch monitored focus to `root` / `/` or an open cluster subserver (Velocity Node sessions only).
             - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
             - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
-            - `@@<command>`: send a built-in command name literally to the process.
-            - `Ctrl+C`: sends graceful `stop` / `shutdown` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
+            - `@@<command>`: send a built-in command name literally to the active focus.
+            - `Ctrl+C`: sends graceful `stop` / `shutdown` to the currently monitored server (or cancels its pending auto-restart); another `Ctrl+C` while stopping force-kills it.
             "
         ),
     );

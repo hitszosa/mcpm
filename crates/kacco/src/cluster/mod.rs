@@ -9,11 +9,13 @@ pub(crate) mod graph;
 pub(crate) mod launch;
 pub(crate) mod port;
 pub(crate) mod resolve;
+pub(crate) mod stop;
 
 pub use graph::{ClusterGraphNode, ClusterStatusGraph, ClusterTargetKind, GraphNodeFlag};
 pub use launch::{ReloadOutput, ReloadRouteAction, ReloadRouteOutcome};
 pub use resolve::{
     ClusterChildRef, ClusterSelector, ResolvedClusterChild, parse_child_selector,
+    parse_route_segments,
 };
 
 /// Non-fatal child-level issue recorded during cluster launch or reload.

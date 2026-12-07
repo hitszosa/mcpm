@@ -1,7 +1,6 @@
 //! Stash CLI routing and execution-location resolution; each leaf owns its arguments and presentation.
 
 use std::{
-    fmt::Write as _,
     io::{self, Write},
     path::PathBuf,
 };
@@ -55,28 +54,11 @@ pub(super) fn run(args: StashArgs, ssh: SshArgs) -> Result<()> {
 }
 
 /// Canonical categorized subcommand layout for `stash`.
-pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+const HELP_GROUPS: help::SubcommandGroups = &[
     ("Snapshots", &["create", "switch", "rename", "delete"]),
     ("Inspection", &["status", "list", "info", "verify"]),
     ("Other", &["help"]),
 ];
-
-pub(super) fn configure(command: clap::Command) -> clap::Command {
-    let styles = crate::theme::get().clap_styles();
-    let grouped = help::grouped_subcommands(command.styles(styles.clone()), HELP_GROUPS);
-    let sections = grouped.get_after_help().cloned().unwrap_or_default();
-    let placeholder = styles.get_placeholder();
-    let mut template = StyledStr::new();
-    let _ = write!(
-        template,
-        "{{before-help}}{{about-with-newline}}\n{{usage-heading}} {{usage}} {}<COMMAND>{}\n\n",
-        placeholder.render(),
-        placeholder.render_reset()
-    );
-    let _ = write!(template, "{}", sections.ansi());
-    template.push_str("\n\n{all-args}{after-help}");
-    grouped.after_help(after_help()).help_template(template)
-}
 
 fn after_help() -> StyledStr {
     let mut help = Help::new();
@@ -111,7 +93,7 @@ fn after_help() -> StyledStr {
 }
 
 #[derive(Debug, Args)]
-#[command(defer(configure))]
+#[command(defer(|cmd| help::Layout::new().subcommands(HELP_GROUPS).footer(after_help()).apply(cmd)))]
 pub(super) struct StashArgs {
     /// Server directory on the owning host, or a registered Remote workspace.
     #[arg(

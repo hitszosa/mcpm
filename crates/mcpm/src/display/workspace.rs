@@ -12,16 +12,17 @@ use kacco::operations::{
     info::StartCommand,
     shim::{
         DetectedCrashReport, ExitReason, LaunchExit, LaunchOrigin, NodePortSource,
-        ServerPortSource,
+        ServerPortSource, State,
     },
 };
-use kacco_rich::rich;
+use kacco_rich::{Role, rich};
 
 use crate::{
     display::{
         console::ConsoleWriter,
         rich::block,
         style::{OutputStyle, text},
+        styled::{StyledLine, StyledSegment},
     },
     server::RemoteInfo,
     terminal,
@@ -96,17 +97,35 @@ pub(crate) const fn node_port_source(source: NodePortSource) -> &'static str {
     }
 }
 
-/// Formats a run's [`LaunchOrigin`] for Console status output.
-pub(crate) fn console_origin(style: &OutputStyle, origin: &LaunchOrigin) -> String {
+/// Maps a managed shim lifecycle [`State`] to its semantic foreground [`Role`].
+pub(crate) const fn state_role(state: &State) -> Role {
+    match state {
+        State::Running { .. } => Role::Success,
+        State::Stopping { .. } | State::Restarting { .. } => Role::Warning,
+        State::Killing => Role::Danger,
+        State::Exited {
+            reason: ExitReason::Exited,
+        } => Role::Muted,
+        State::Exited { .. } => Role::Danger,
+    }
+}
+
+/// Appends semantic styled segments describing a run's [`LaunchOrigin`] to `line`.
+pub(crate) fn push_origin_segments(line: &mut StyledLine, origin: &LaunchOrigin) {
     match origin {
-        LaunchOrigin::Direct => style.muted("direct"),
-        LaunchOrigin::Cluster { parent, route, .. } => format!(
-            "{} {} {} {}",
-            style.normal("cluster"),
-            style.muted("·"),
-            style.normal(text(route)),
-            style.muted(format_args!("({})", text(&parent.to_string_lossy()))),
-        ),
+        LaunchOrigin::Direct => line.push(StyledSegment::role(Role::Muted, "direct")),
+        LaunchOrigin::Cluster { parent, route, .. } => {
+            line.push(StyledSegment::role(Role::Normal, "cluster"));
+            line.push(StyledSegment::plain(" "));
+            line.push(StyledSegment::role(Role::Muted, "·"));
+            line.push(StyledSegment::plain(" "));
+            line.push(StyledSegment::role(Role::Normal, text(route)));
+            line.push(StyledSegment::plain(" "));
+            line.push(StyledSegment::role(
+                Role::Muted,
+                format!("({})", text(&parent.to_string_lossy())),
+            ));
+        }
     }
 }
 
@@ -141,15 +160,6 @@ pub(crate) fn sockets<'a>(addresses: &'a [SocketAddr], separator: &'a str) -> im
         }
         Ok(())
     })
-}
-
-/// Formats a Console TCP listening status phrase.
-pub(crate) fn listening(style: &OutputStyle, addresses: &[SocketAddr]) -> String {
-    if addresses.is_empty() {
-        style.muted("not listening")
-    } else {
-        style.normal(format_args!("listening {}", sockets(addresses, ", ")))
-    }
 }
 
 /// Formats a process uptime duration in milliseconds as `Xs`, `Xm Ys`, or `Xh Ym Zs`.

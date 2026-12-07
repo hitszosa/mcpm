@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | `node launch` | 启动托管 Velocity 代理（配置 `[cluster]` 时递归编排子服，可传 `--no-cluster` 跳过）；默认进入交互控制台（TUI 下在日志与输入框间展示带框动态状态面板），`-D` 后台返回，`-D -w done` 等待就绪。 | [日常运维](operations.md#mcpm-node-launch) |
 | `node attach` | 连接到运行中的 Velocity 代理，查看实时日志、状态并交互输入命令。 | [日常运维](operations.md#mcpm-node-attach) |
-| `node status` | 只读查询生命周期状态、PID、代理端口监听、Java TCP 监听与 `[cluster]` 实时拓扑图（`-d`/`--dynamic` 开启半屏动态监控，`--no-graph` 仅看根节点）。 | [日常运维](operations.md#mcpm-node-status) |
+| `node status` | 只读查询生命周期状态、PID、代理端口监听、Java TCP 监听与 `[cluster]` 实时拓扑图（`-d`/`--dynamic` 开启内联动态监控，`--no-graph` 仅看根节点）。 | [日常运维](operations.md#mcpm-node-status) |
 | `node reload` | 单层对齐直接 `[cluster.servers]` 子服、同步 `velocity.toml` 并在代理运行时发送 `velocity reload`（传 `--no-start` 不拉起新子服）。 | [日常运维](operations.md#mcpm-node-reload) |
 | `node logs` | 只读查看或 `-f` 跟随节点日志，支持最近一次已退出运行的留存日志与游标续读。 | [日常运维](operations.md#mcpm-node-logs) |
 | `node exec` | 通过 stdin 非交互执行 Velocity 控制台命令，默认要求节点已到达 `Done`。 | [日常运维](operations.md#mcpm-node-exec) |
@@ -99,7 +99,7 @@ mcpm stop ./proxy                      # 优雅停止 Velocity 并按 onStop 回
 
 ## 目标选择与工作区布局
 
-省略目标路径时，所有命令默认使用当前目录 `.`。显式传入 `--ssh` 时路径按远端主机解释；未传 `--ssh` 且目标为 Remote workspace 时，自动沿用已保存的远端连接。在运行中的集群节点目录内，可使用 `@route[/subroute...]` 直接操作受管子服/子节点（访问名称以 `@` 开头的本地目录请使用 `./@name`）。
+省略目标路径时，所有命令默认使用当前目录 `.`。显式传入 `--ssh` 时路径按远端主机解释；未传 `--ssh` 且目标为 Remote workspace 时，自动沿用已保存的远端连接。在集群节点目录内，可使用 `@route[/subroute...]` 按静态拓扑直接操作受管子服/子节点（不要求父级 Velocity 正在运行；访问名称以 `@` 开头的本地目录请使用 `./@name`）。
 
 | 目标传入方式 | 适用命令 |
 | --- | --- |

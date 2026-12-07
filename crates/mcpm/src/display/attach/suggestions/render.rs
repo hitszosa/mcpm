@@ -55,6 +55,7 @@ pub(in super::super) fn input<'a>(
 ) -> RenderedInput<'a> {
     let title = render_input_title(
         frame.input_heading,
+        frame.input_context,
         frame.is_builtin,
         &frame.diagnostics,
         confirmation,
@@ -242,9 +243,9 @@ fn render_arguments<'a>(panel: &ArgumentsPanel<'a>) -> RenderedPanel<'a> {
                 spans.push(Span::styled(candidate.text.clone(), output));
             }
         }
-        if let Some(desc) = candidate.description {
+        if let Some(desc) = &candidate.description {
             spans.push(Span::styled(" ", muted));
-            spans.push(Span::styled(desc, muted));
+            spans.push(Span::styled(desc.clone(), muted));
         }
         rows.push(Line::from(spans));
     }
@@ -259,6 +260,7 @@ fn render_arguments<'a>(panel: &ArgumentsPanel<'a>) -> RenderedPanel<'a> {
 
 fn render_input_title(
     heading: &'static str,
+    input_context: Option<&str>,
     is_builtin: bool,
     diagnostics: &[Diagnostic],
     confirmation: Option<&ConfirmationInfo<'_>>,
@@ -273,6 +275,11 @@ fn render_input_title(
             style(Role::Warning),
         );
     }
+
+    let heading_label = match input_context.filter(|ctx| !ctx.is_empty()) {
+        Some(ctx) => format!("{heading} · {ctx}"),
+        None => heading.to_owned(),
+    };
 
     let first_danger = diagnostics
         .iter()
@@ -292,7 +299,7 @@ fn render_input_title(
             .unwrap_or_default();
         return Line::styled(
             format!(
-                " {heading} · {}{send_note}{warning_suffix} ",
+                " {heading_label} · {}{send_note}{warning_suffix} ",
                 danger.message
             ),
             style(Role::Danger),
@@ -301,12 +308,16 @@ fn render_input_title(
 
     if let Some(warning) = first_warning {
         return Line::styled(
-            format!(" {heading} · {} ", warning.message),
+            format!(" {heading_label} · {} ", warning.message),
             style(Role::Warning),
         );
     }
 
-    Line::from(format!(" {heading} · {modifier}+↑/↓ height "))
+    if input_context.is_some_and(|ctx| !ctx.is_empty()) {
+        Line::from(format!(" {heading_label} · {modifier}+↑/↓ switch "))
+    } else {
+        Line::from(format!(" {heading_label} "))
+    }
 }
 
 fn render_input_content<'a>(draft: &'a str, diagnostics: &[Diagnostic]) -> Line<'a> {

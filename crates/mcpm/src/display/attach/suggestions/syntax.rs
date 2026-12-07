@@ -52,7 +52,7 @@ pub(crate) enum Emphasis {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choice<'a> {
     pub text: Cow<'a, str>,
-    pub description: Option<&'a str>,
+    pub description: Option<Cow<'a, str>>,
     pub emphasis: Emphasis,
     /// Whether accepting this candidate at end-of-line appends a trailing space.
     pub append_space: bool,
@@ -72,8 +72,9 @@ impl<'a> Choice<'a> {
         Self::new(text, Emphasis::Primary)
     }
 
-    pub fn desc(mut self, description: &'a str) -> Self {
-        self.description = (!description.is_empty()).then_some(description);
+    pub fn desc(mut self, description: impl Into<Cow<'a, str>>) -> Self {
+        let desc = description.into();
+        self.description = (!desc.is_empty()).then_some(desc);
         self
     }
 
@@ -86,7 +87,7 @@ impl<'a> Choice<'a> {
     pub(super) fn borrowed(&self) -> Choice<'_> {
         Choice {
             text: Cow::Borrowed(self.text.as_ref()),
-            description: self.description,
+            description: self.description.as_deref().map(Cow::Borrowed),
             emphasis: self.emphasis,
             append_space: self.append_space,
         }
@@ -123,6 +124,13 @@ pub(crate) trait TailParser: Send + Sync {
     /// Whether completing the command head at end-of-line appends a space to enter the tail.
     fn space_after_head(&self) -> bool {
         true
+    }
+
+    /// Whether the command's [`super::ValidityPolicy`] applies only when no argument token is
+    /// provided (e.g. `@stop [subserver]` checks current focus without args, but targets another
+    /// subserver when an argument is typed).
+    fn focus_validity_only_without_args(&self) -> bool {
+        false
     }
 
     /// Evaluates the raw command tail and optional cursor position within it.
@@ -172,6 +180,10 @@ impl Syntax {
         self.0.space_after_head()
     }
 
+    pub(super) fn focus_validity_only_without_args(&self) -> bool {
+        self.0.focus_validity_only_without_args()
+    }
+
     pub(super) fn parse<'a>(&'a self, input: TailInput<'a>) -> TailOutput<'a> {
         self.0.parse(input)
     }
@@ -179,6 +191,14 @@ impl Syntax {
 
 /// Grammar evaluated over whitespace-tokenized positional arguments by [`StructuredTail`].
 pub(crate) trait ArgGrammar: Send + Sync {
+    fn space_after_head(&self) -> bool {
+        true
+    }
+
+    fn focus_validity_only_without_args(&self) -> bool {
+        false
+    }
+
     fn evaluate<'a>(&'a self, ctx: &mut ArgContext<'a>);
 }
 
@@ -380,6 +400,14 @@ struct StructuredTail<G> {
 impl<G: ArgGrammar> TailParser for StructuredTail<G> {
     fn summary(&self) -> &str {
         self.summary.as_ref()
+    }
+
+    fn space_after_head(&self) -> bool {
+        self.grammar.space_after_head()
+    }
+
+    fn focus_validity_only_without_args(&self) -> bool {
+        self.grammar.focus_validity_only_without_args()
     }
 
     fn parse<'a>(&'a self, input: TailInput<'a>) -> TailOutput<'a> {

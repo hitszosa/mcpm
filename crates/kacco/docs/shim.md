@@ -33,6 +33,7 @@ Non-launch shim operations accept `expected_domain: Option<HostDomain>` (`None` 
 | `shim.command` | `CommandInput { reference, expected_domain, listener_id, visibility, command_id, payload, require_rcon }` | `CommandResult` |
 | `shim.logs` | `LogsInput { reference, expected_domain, cursor, tail, max_bytes, max_items }` | `StreamingOutput<LogBatch>` |
 | `shim.commands` | `CommandsInput { reference, expected_domain }` | `StreamingOutput<CommandEvent>` |
+| `shim.stop` | `StopInput { server, expected_domain, wait, timeout_ms, kill_on_timeout }` | `StreamingOutput<StopEvent>` |
 | `shim.kill` | `ControlInput { reference, expected_domain, listener_id, command_id }` | `KillResult::{Accepted, AlreadyExited}` |
 
 ### Launch targeting (`LaunchTarget` & `ServerLaunchOptions`)
@@ -85,8 +86,8 @@ Durable exit receipts are written as **version 3** (`Receipt { version: 3, snaps
 ### Pre-assigned `run_id` & cluster child shutdown (`cluster-state.json`)
 
 - **`PreparedLaunch::run_id`**: optional caller-supplied run identifier (`1..=128` ASCII `[A-Za-z0-9_-]`) used directly as `Record.reference.run_id` when present; otherwise `shim::spawn_prepared` generates a UUID v4. Before starting a new run, `spawn_prepared` removes any stale `<meta_dir>/run/cluster-state.json` whose `run_id` does not match the new run.
-- **`cluster-state.json` v1 (`kacco::shim::cluster_state`)**: single codec for `<meta_dir>/run/cluster-state.json` recording `{ version: 1, run_id, children: [{ path, action }] }` with per-child `ChildStopAction::{Keep, Owned { spawned_run_id }, Always}`.
-- **Parent `Node` graceful-shutdown teardown**: when a `Node` shim exits due to a graceful shutdown (`stop_requested` clean exit, or pending `Restarting` / `Draining` cancelled by `@stop` / `GracefulStop` — strictly excluding `KilledByKacco`, `KilledByUser`, and unrequested crashes), after publishing `finished.json` and dropping its IPC listener, it reads its own `cluster-state.json` (never `node.toml`) and concurrently dispatches bounded non-blocking `CommandPayload::GracefulStop` IPC commands (`Keep`: skipped; `Owned`: targeted by `spawned_run_id`; `Always`: queried via `full_status` and stopped when `Running` or `Restarting`).
+- **`cluster-state.json` v1 (`kacco::shim::cluster_state`)**: single codec for `<meta_dir>/run/cluster-state.json` recording `{ version: 1, run_id, children: [{ path, routes, action }], shutdown?: { triggered, dispatched, failures } }` with per-child `ChildStopAction::{Keep, Owned { spawned_run_id }, Always}`.
+- **Parent `Node` graceful-shutdown teardown**: when a `Node` shim exits, after publishing `finished.json` and dropping its IPC listener, it runs `finalize_shutdown`: if the exit was triggered by graceful shutdown (`stop_requested` clean exit, or pending `Restarting` / `Draining` cancelled by `@stop` / `GracefulStop` — strictly excluding `KilledByKacco`, `KilledByUser`, and unrequested crashes), it reads its own `cluster-state.json` (never `node.toml`), concurrently dispatches bounded non-blocking `CommandPayload::GracefulStop` IPC commands (`Keep`: skipped; `Owned`: targeted by `spawned_run_id`; `Always`: queried via `full_status` and stopped when `Running` or `Restarting`), atomically writes back `ClusterShutdownReceipt`, and signals `teardown_done` before emitting the final `Exited` snapshot to active `SubscribeStatus` streams.
 
 ### First-boot lazy port refresh
 

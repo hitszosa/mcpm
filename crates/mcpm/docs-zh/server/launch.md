@@ -254,10 +254,11 @@ TUI 要求 stdout 和 stderr 都是终端。Java stdout 作为游戏日志；std
 | 命令 | 行为 |
 | --- | --- |
 | `@detach`、Ctrl+D、stdin EOF | 断开当前界面，服务端继续运行。 |
+| `@status` | 以带框 `Status` 卡片（Raw 模式输出至 stderr）展示当前服务端状态。 |
 | `@stop` | 发送普通 stop。 |
 | `@kill` | 立即强制终止 Java。 |
 | `@speed` | 切换速率显示的简洁模式和完整模式。 |
-| `@@detach`、`@@stop`、`@@kill`、`@@speed` | 把对应命令原样发送给服务端。 |
+| `@@detach`、`@@status`、`@@stop`、`@@kill`、`@@speed` | 把对应命令原样发送给服务端。 |
 
 断开界面时，mcpm 会等待已提交命令的结果输出完毕，再结束当前客户端。
 

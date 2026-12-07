@@ -78,6 +78,7 @@ pub(crate) fn run(request: StatusRequest, ssh: SshArgs) -> Result<CommandOutcome
             remote: remote.as_ref(),
             interval: request.interval.unwrap_or(DEFAULT_DYNAMIC_INTERVAL),
             headers: request.headers,
+            can_attach: |status| attach::focus::select_next_focus(status, &[]).is_some(),
         };
         let no_graph = request.no_graph;
         let fetch = || {
@@ -108,15 +109,14 @@ pub(crate) fn run(request: StatusRequest, ssh: SshArgs) -> Result<CommandOutcome
 
         match dynamic_status::run_inline_tui(initial, &ctx, fetch).await? {
             DynamicExitAction::Exit => Ok(CommandOutcome::Completed),
-            DynamicExitAction::Attach(reference) => {
+            DynamicExitAction::Attach(status) => {
                 let history_lines =
-                    Some(crossterm::terminal::size().map_or(24, |(_, height)| height as usize));
-                attach::flow(
+                    crossterm::terminal::size().map_or(24, |(_, height)| height as usize);
+                attach::flow_from_cluster_status(
                     executor,
-                    reference,
+                    server,
                     remote,
-                    Some(HostDomain::Node),
-                    None,
+                    *status,
                     history_lines,
                     false,
                     request.input_height,

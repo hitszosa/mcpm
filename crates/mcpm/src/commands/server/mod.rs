@@ -12,15 +12,16 @@ mod kill;
 mod launch;
 mod loader_spec;
 mod logs;
-pub(crate) mod mods;
+mod mods;
 mod new;
 mod reload;
-pub(crate) mod stash;
+mod stash;
 mod status;
 mod stop;
 mod wait;
 
 #[derive(Args, Debug)]
+#[command(defer(|cmd| crate::help::Layout::new().subcommands(HELP_GROUPS).apply(cmd)))]
 pub(crate) struct ServerArgs {
     #[command(subcommand)]
     command: ServerCommand,
@@ -67,7 +68,7 @@ enum ServerCommand {
 }
 
 /// Canonical categorized subcommand layout shared by `mcpm`, `mcpm-server`, and `mcpm-tools server`.
-pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+const HELP_GROUPS: crate::help::SubcommandGroups = &[
     ("Setup & Inspection", &["new", "init", "info"]),
     ("Configuration", &["add-loader"]),
     (
@@ -81,6 +82,7 @@ pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Other", &["crash-report", "debug", "help"]),
 ];
 
+/// Registers dynamic `launch` shortcut flags that depend on inherited global options.
 pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap::Command {
     let mut globals = inherited.to_vec();
     globals.extend(
@@ -89,15 +91,13 @@ pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap
             .filter(|arg| arg.is_global_set())
             .cloned(),
     );
-    let command = command
+    command
         .mut_subcommand("launch", |launch| {
             launch::configure_shortcuts(launch, &globals)
         })
         .mut_subcommand("node", |node| {
             crate::commands::node::configure(node, &globals)
         })
-        .mut_subcommand("mods", mods::configure);
-    crate::help::grouped_subcommands(command, HELP_GROUPS)
 }
 
 pub(crate) fn run(

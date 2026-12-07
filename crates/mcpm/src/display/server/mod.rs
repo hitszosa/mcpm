@@ -1,6 +1,5 @@
 //! Console and Raw presentation for server output.
 
-pub(crate) mod attach;
 pub(crate) mod control;
 pub(crate) mod exec;
 pub(crate) mod launch;

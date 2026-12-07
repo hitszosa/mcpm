@@ -32,6 +32,7 @@ pub fn registry() -> Result<Registry> {
     registry.register::<shim::Command>()?;
     registry.register::<shim::SubscribeLogs>()?;
     registry.register::<shim::SubscribeCommands>()?;
+    registry.register::<shim::Stop>()?;
     registry.register::<shim::Kill>()?;
     registry.register::<server::info::Info>()?;
     registry.register::<server::upgrade::PrepareUpgrade>()?;

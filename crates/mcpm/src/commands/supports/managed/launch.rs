@@ -52,6 +52,7 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
         let executor = resolved.executor;
         let server = resolved.path;
         let remote = resolved.remote;
+        let cluster_selection = resolved.cluster_selection;
         let mut events = executor
             .call::<shim::Launch>(shim::LaunchInput {
                 server: server.clone(),
@@ -59,7 +60,9 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
                 overrides: request.overrides,
                 launch_request_id: uuid::Uuid::new_v4().to_string(),
                 no_cluster: request.no_cluster,
-                cluster_child: resolved.cluster_child,
+                cluster_child: cluster_selection
+                    .as_ref()
+                    .map(|selection| selection.direct_child.clone()),
             })
             .await?;
         let mut progress = crate::display::server::launch::LaunchProgress::default();
@@ -118,6 +121,20 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
             }
             println!("{}", launched.reference.run_id);
             return Ok(CommandOutcome::Completed);
+        }
+        if let Some(selection) = cluster_selection {
+            return attach::flow_cluster(
+                executor,
+                selection.root,
+                selection.root_remote,
+                selection.route_path,
+                launched.reference,
+                launched.domain,
+                launched.initial_cursor,
+                request.no_ui,
+                request.input_height,
+            )
+            .await;
         }
         attach::flow(
             executor,

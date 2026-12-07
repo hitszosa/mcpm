@@ -18,13 +18,13 @@ use crate::{
 
 /// Builds attachment behavior, built-in commands, hints, input rules, and mode notes.
 fn after_help() -> clap::builder::StyledStr {
-    let modifier = crate::display::server::attach::modifier_name();
+    let modifier = crate::display::attach::modifier_name();
     let mut help = Help::new();
     help.section(
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output; `{modifier}+Up/Down` adjusts its height.
+            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (in Velocity Node cluster sessions, `{modifier}+Up/Down` quick-switches between open cluster servers).
             - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
             - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
             "
@@ -35,6 +35,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - Automatically attaches to an existing managed [Minecraft Server](primary) or [Velocity Node](primary) without starting a new one.
+            - Addressing a cluster child via `@route[/subroute...]` opens the global cluster `attach` session anchored at `Root` and pre-focused on that child.
+            - In a Velocity cluster, if `Root` has exited while managed children are still open, `attach` connects to the first open child in `Root:` tree order; whenever the monitored server exits, focus falls back to `Root`, then the next open child, and exits once all servers have closed.
             - Replays retained log lines on connect (default: one terminal screen, or `24` lines when unavailable); `--history-lines` changes the limit and `0` disables replay.
             - Re-attaching does not replay past command results.
             - Every attached client can send commands and see live results; replies from another client are labeled `Executed by another Listener`.
@@ -46,12 +48,15 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
-            - `@stop`: send graceful `stop` (Server) or `shutdown` (Velocity) without escalating to force-kill.
-            - `@kill`: force-kill Java (or cancel a pending auto-restart).
+            - `@status [target]`: show status of the current focus (no argument), `root` / `/`, or a cluster subserver (target argument in Velocity Node sessions only).
+            - `@launch <target>`: start `root` / `/` or a cluster subserver asynchronously (Velocity Node sessions only).
+            - `@stop [target]`: send graceful `stop` / `shutdown` to the current focus (no argument), `root` / `/`, or a cluster subserver without escalating to force-kill.
+            - `@kill [target]`: force-kill the current focus (no argument), `root` / `/`, or a cluster subserver (or cancel a pending auto-restart).
+            - `@switch <target>`: switch monitored focus to `root` / `/` or an open cluster subserver (Velocity Node sessions only).
             - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
             - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
             - `@@<command>`: send a built-in command name literally to the process.
-            - `Ctrl+C`: sends graceful `stop` / `shutdown` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
+            - `Ctrl+C`: sends graceful `stop` / `shutdown` to the currently monitored server (or cancels its pending auto-restart); another `Ctrl+C` while stopping force-kills it.
             "
         ),
     );

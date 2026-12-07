@@ -1,8 +1,8 @@
-//! `@route[/subroute...]` cluster child selector parsing and Host-side topology resolution.
+//! `@route[/subroute...]` cluster child selector parsing and Host-side static topology resolution.
 //!
-//! Enforces that every ancestor Velocity node along the route chain is registered, declares
-//! `[cluster]`, and is currently `State::Running` before returning the canonical target path
-//! and its direct cluster parent reference.
+//! Traverses registered current-version `Kind::Node` workspaces declaring `[cluster]` along the
+//! route chain without requiring ancestor Velocity nodes to be running, returning the canonical
+//! cluster root, canonical route path, validated target domain, and direct parent reference.
 
 use std::path::{Path, PathBuf};
 
@@ -17,11 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::launch::resolve_child_path;
-use crate::{
-    operations::shim::{FullStatusInput, FullStatusOutput, State},
-    shim,
-    workspace::{self, HostDomain, Kind},
-};
+use crate::workspace::{self, HostDomain, Kind};
 
 /// Direct parent Velocity node and matched route key identifying a cluster child.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,12 +27,22 @@ pub struct ClusterChildRef {
     pub route: String,
 }
 
-/// Host-resolved target workspace path together with its direct cluster parent reference.
+/// Host-resolved target workspace together with its cluster root, canonical route path,
+/// validated domain, and direct parent reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedClusterChild {
+    /// Canonical cluster root Velocity node path where resolution started.
+    pub root: PathBuf,
+    /// Canonical matched route keys from `root` to `target` (e.g. `["sub", "leaf"]`).
+    pub route_path: Vec<String>,
+    /// Canonical target child workspace path.
     pub target: PathBuf,
+    /// Resolved and schema-validated domain of `target` (`Server` or `Node`).
+    pub domain: HostDomain,
+    /// Direct parent Velocity node canonical path.
     pub parent: PathBuf,
+    /// Canonical route key in the direct parent's `[cluster.servers]`.
     pub route: String,
 }
 
@@ -59,6 +65,31 @@ pub struct ClusterSelector {
     pub segments: Vec<String>,
 }
 
+/// Parses a `route[/subroute...]` cluster route path (without a leading `@`) into non-empty
+/// segments.
+///
+/// Shared single source of truth used by both [`parse_child_selector`] (after stripping `@`)
+/// and interactive `attach` subserver commands.
+pub fn parse_route_segments(raw: &str) -> Result<Vec<String>> {
+    if raw.is_empty() {
+        return Err(ClusterResolveError::InvalidSelector {
+            raw: raw.to_owned(),
+        }
+        .into());
+    }
+    let segments: Vec<String> = raw.split('/').map(str::to_owned).collect();
+    if segments
+        .iter()
+        .any(|segment| !is_valid_route_segment(segment))
+    {
+        return Err(ClusterResolveError::InvalidSelector {
+            raw: raw.to_owned(),
+        }
+        .into());
+    }
+    Ok(segments)
+}
+
 /// Parses a leading-`@` path into a [`ClusterSelector`]; returns `Ok(None)` for ordinary paths.
 ///
 /// Any literal starting with `@` is always interpreted as a cluster child selector and never
@@ -77,31 +108,38 @@ pub fn parse_child_selector(path: &Path) -> Result<Option<ClusterSelector>> {
         }
         return Ok(None);
     };
-    if !raw.starts_with('@') {
+    let Some(body) = raw.strip_prefix('@') else {
         return Ok(None);
-    }
-    let segments = parse_selector_segments(raw)?;
+    };
+    let segments = parse_route_segments(body).map_err(|_| {
+        attach_selector_tip(
+            ClusterResolveError::InvalidSelector {
+                raw: raw.to_owned(),
+            },
+            raw,
+        )
+    })?;
     Ok(Some(ClusterSelector {
         raw: raw.to_owned(),
         segments,
     }))
 }
 
-/// Resolves `segments` under `root` on the owning Host, checking that every parent Velocity node
-/// along the chain is registered, configures `[cluster]`, and is currently `State::Running`.
+/// Resolves `segments` under `root` on the owning Host using static `[cluster.servers]` topology.
+///
+/// Validates that every ancestor along the route chain is a registered current-version Velocity
+/// node declaring `[cluster]`, matches routes case-insensitively to canonical keys, rejects
+/// external routes, cycles, and `Kind::Remote` workspaces, and schema-validates the resolved
+/// target domain. Does not require ancestor Velocity nodes to be running.
 pub(crate) async fn resolve_child(
     root: PathBuf,
     raw: String,
     segments: Vec<String>,
 ) -> Result<ResolvedClusterChild> {
     if segments.is_empty()
-        || segments.iter().any(|segment| {
-            segment.is_empty()
-                || segment.contains('/')
-                || segment.contains('\\')
-                || segment.contains('\0')
-                || segment.chars().any(char::is_whitespace)
-        })
+        || segments
+            .iter()
+            .any(|segment| !is_valid_route_segment(segment))
     {
         return Err(attach_selector_tip(
             ClusterResolveError::InvalidSelector { raw: raw.clone() },
@@ -112,11 +150,12 @@ pub(crate) async fn resolve_child(
     let root_canonical = std::fs::canonicalize(&root)
         .with_context(|| format!("failed to resolve cluster root workspace {}", root.display()))?;
 
-    let mut current = root_canonical;
+    let mut current = root_canonical.clone();
     let mut current_label = root.display().to_string();
     let mut ancestors = vec![current.clone()];
     let mut direct_parent = PathBuf::new();
     let mut matched_route = String::new();
+    let mut route_path = Vec::with_capacity(segments.len());
 
     for (index, segment) in segments.iter().enumerate() {
         match workspace::kind(&current) {
@@ -190,8 +229,6 @@ pub(crate) async fn resolve_child(
             ));
         };
 
-        ensure_parent_running(&current, &current_label, &raw).await?;
-
         match entry {
             ClusterServerEntry::External(external) => {
                 return Err(ClusterResolveError::ExternalChild {
@@ -218,84 +255,39 @@ pub(crate) async fn resolve_child(
                 }
                 direct_parent = current;
                 matched_route = route_key.clone();
+                route_path.push(route_key.clone());
                 current = child_canonical;
                 ancestors.push(current.clone());
-                current_label = format!("@{}", segments[..=index].join("/"));
+                current_label = format!("@{}", route_path.join("/"));
             }
         }
     }
 
-    if matches!(workspace::kind(&current), Ok(Kind::Remote)) {
-        return Err(workspace::WorkspaceError::RemoteTargetNotLocal {
-            path: current,
-            expected: None,
-        }
-        .into());
-    }
+    let domain = workspace::resolve_host_domain(&current, None)?;
+    workspace::require_current_for_domain(&current, domain)?;
 
     Ok(ResolvedClusterChild {
+        root: root_canonical,
+        route_path,
         target: current,
+        domain,
         parent: direct_parent,
         route: matched_route,
     })
 }
 
-async fn ensure_parent_running(parent: &Path, parent_label: &str, target_raw: &str) -> Result<()> {
-    let status = shim::full_status(FullStatusInput {
-        server: parent.to_path_buf(),
-        expected_domain: Some(HostDomain::Node),
-    })
-    .await?;
-    match status {
-        FullStatusOutput::Managed(full)
-            if matches!(full.snapshot.state, State::Running { .. }) && full.live.is_some() =>
-        {
-            Ok(())
-        }
-        FullStatusOutput::Managed(full) => Err(ClusterResolveError::ParentNotRunning {
-            parent: parent_label.to_owned(),
-            state: full.snapshot.state.label().to_ascii_lowercase(),
-            target: target_raw.to_owned(),
-        }
-        .into()),
-        FullStatusOutput::NoManagedRun { .. } => Err(ClusterResolveError::ParentNotRunning {
-            parent: parent_label.to_owned(),
-            state: "stopped (no managed run)".to_owned(),
-            target: target_raw.to_owned(),
-        }
-        .into()),
-    }
-}
-
-fn parse_selector_segments(raw: &str) -> Result<Vec<String>> {
-    let body = raw
-        .strip_prefix('@')
-        .expect("caller checked leading '@' prefix");
-    if body.is_empty()
-        || body.contains('\\')
-        || body.contains('\0')
-        || body.chars().any(char::is_whitespace)
-    {
-        return Err(attach_selector_tip(
-            ClusterResolveError::InvalidSelector {
-                raw: raw.to_owned(),
-            },
-            raw,
-        ));
-    }
-    let segments: Vec<String> = body.split('/').map(str::to_owned).collect();
-    if segments.iter().any(String::is_empty) {
-        return Err(attach_selector_tip(
-            ClusterResolveError::InvalidSelector {
-                raw: raw.to_owned(),
-            },
-            raw,
-        ));
-    }
-    Ok(segments)
+fn is_valid_route_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.contains('/')
+        && !segment.contains('\\')
+        && !segment.contains('\0')
+        && !segment.chars().any(char::is_whitespace)
 }
 
 fn attach_selector_tip(error: ClusterResolveError, raw: &str) -> anyhow::Error {
+    if !raw.starts_with('@') {
+        return error.into();
+    }
     let local_escape = if raw == "@" || raw.contains('/') || raw.contains('\\') {
         "./@server".to_owned()
     } else {
@@ -330,14 +322,6 @@ pub(crate) enum ClusterResolveError {
         segment: String,
         parent: String,
         available: String,
-    },
-    #[error(
-        "parent node {parent:?} is not running (current state: {state}); cluster child {target:?} can only be operated while its parent node is running"
-    )]
-    ParentNotRunning {
-        parent: String,
-        state: String,
-        target: String,
     },
     #[error("cluster route {parent:?} is a Minecraft Server, not a Velocity node, so it has no child {child:?}")]
     IntermediateNotNode { parent: String, child: String },

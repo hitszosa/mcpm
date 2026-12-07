@@ -5,6 +5,10 @@ pub(crate) mod graph;
 pub(crate) mod reload;
 pub(crate) mod status;
 
+pub(super) use crate::display::styled::{
+    StyledLine, StyledSegment, to_tui_line, to_tui_lines, write_styled_lines,
+};
+
 use std::io::{self, Write};
 
 use kacco::operations::node::{
@@ -523,99 +527,3 @@ const fn secret_status_raw(status: ForwardingSecretStatus) -> &'static str {
         ForwardingSecretStatus::OutsideWorkspace => "outside_workspace",
     }
 }
-
-// region: Shared Console/TUI styled lines
-
-/// Semantic styling tone for shared Velocity status/topology lines rendered to both
-/// Console (`OutputStyle`) and inline TUI (`ratatui::text::Line`).
-pub(super) enum NodeTone {
-    Plain,
-    Role(kacco_rich::Role),
-    Loader(String),
-}
-
-pub(super) struct StyledSegment {
-    pub(super) text: String,
-    pub(super) tone: NodeTone,
-}
-
-impl StyledSegment {
-    pub(super) fn plain(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            tone: NodeTone::Plain,
-        }
-    }
-
-    pub(super) fn role(role: kacco_rich::Role, text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            tone: NodeTone::Role(role),
-        }
-    }
-
-    pub(super) fn loader(id: impl Into<String>, text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            tone: NodeTone::Loader(id.into()),
-        }
-    }
-}
-
-pub(super) type StyledLine = Vec<StyledSegment>;
-
-pub(super) fn write_styled_lines(
-    output: &mut ConsoleWriter<'_>,
-    style: &OutputStyle,
-    lines: &[StyledLine],
-) -> io::Result<()> {
-    use kacco_rich::Role;
-
-    for line in lines {
-        for seg in line {
-            match &seg.tone {
-                NodeTone::Plain => write!(output, "{}", seg.text)?,
-                NodeTone::Role(role) => {
-                    let rendered = match role {
-                        Role::Normal => style.normal(&seg.text),
-                        Role::Primary => style.primary(&seg.text),
-                        Role::Secondary => style.secondary(&seg.text),
-                        Role::Muted => style.muted(&seg.text),
-                        Role::Important => style.important(&seg.text),
-                        Role::Success => style.success(&seg.text),
-                        Role::Warning => style.warning(&seg.text),
-                        Role::Danger => style.danger(&seg.text),
-                        Role::Code => style.code(&seg.text),
-                    };
-                    write!(output, "{rendered}")?;
-                }
-                NodeTone::Loader(id) => write!(output, "{}", style.loader(id, &seg.text))?,
-            }
-        }
-        writeln!(output)?;
-    }
-    Ok(())
-}
-
-pub(super) fn to_tui_lines(lines: Vec<StyledLine>) -> Vec<ratatui::text::Line<'static>> {
-    use ratatui::text::{Line, Span};
-
-    use crate::theme::widgets::{loader as tui_loader, style as tui_style};
-
-    lines
-        .into_iter()
-        .map(|line| {
-            let spans: Vec<Span<'static>> = line
-                .into_iter()
-                .map(|seg| match seg.tone {
-                    NodeTone::Plain => Span::raw(seg.text),
-                    NodeTone::Role(role) => Span::styled(seg.text, tui_style(role)),
-                    NodeTone::Loader(id) => Span::styled(seg.text, tui_loader(&id)),
-                })
-                .collect();
-            Line::from(spans)
-        })
-        .collect()
-}
-
-// endregion

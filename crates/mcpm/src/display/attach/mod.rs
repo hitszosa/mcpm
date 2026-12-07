@@ -1,6 +1,7 @@
 //! Inline/Console/Raw attach output; Minecraft prefix coloring is exclusively frontend presentation.
 
 use crate::{
+    display::console::ConsoleWriter,
     logging,
     server::RemoteInfo,
     terminal,
@@ -13,8 +14,8 @@ use kacco::{
     operations::{
         shim::{
             Channel, CommandOutcome, CommandResult, CrashReportType, DetectedCrashReport,
-            ExitReason, LaunchExit, NodeStage, RconStatus, RuntimeChannel, RuntimeState,
-            ServerStage, Source, State,
+            ExitReason, FullStatusOutput, LaunchExit, NodeStage, RconStatus, RuntimeChannel,
+            RuntimeState, ServerStage, Source, State,
         },
         status::StatusQueryOutput,
     },
@@ -26,12 +27,14 @@ use ratatui::text::{Line, Span};
 use std::{
     borrow::Cow,
     io::{self, Write},
+    sync::{Arc, RwLock},
     time::Instant,
 };
 
-use super::{format_exit, log, text};
+use crate::display::server::{format_exit, log, text};
 use text::sanitize_field;
 
+mod cards;
 mod debug;
 mod inline;
 mod speed;
@@ -39,13 +42,20 @@ mod suggestions;
 pub(crate) use inline::modifier_name;
 pub(crate) use suggestions::{MAX_INPUT_BYTES, ValidityPolicy, help_page_count};
 
+pub(crate) use suggestions::cluster::RoutePreference;
+
 /// Argument syntax flavor attached to a registered `@` built-in command hint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinSyntax {
-    /// Strict zero-argument built-in command (`@detach`, `@stop`, `@kill`, `@speed`).
+    /// Strict zero-argument built-in command (`@detach`, `@stop`, `@kill`, `@speed`, server `@status`).
     NoArgs,
     /// Frontend `@debug` syntax backed by [`debug::VARIABLES`].
     Debug,
+    /// Optional cluster target (`root`, `/`, or subserver): `@status [target]`, `@stop [target]`,
+    /// `@kill [target]`.
+    OptionalTarget(RoutePreference),
+    /// Required cluster target (`root`, `/`, or subserver): `@launch <target>`, `@switch <target>`.
+    RequiredTarget(RoutePreference),
 }
 
 /// Hint registration descriptor for one frontend `@` built-in command.
@@ -169,10 +179,10 @@ impl SendConfirmGuard {
         &mut self,
         text: &str,
         policy: ValidityPolicy,
-        runtime: RuntimeState,
+        readiness: suggestions::RuntimeReadiness,
         now: Instant,
     ) -> SendDecision {
-        match policy.evaluate(runtime) {
+        match policy.evaluate(readiness) {
             suggestions::Recommendation::Valid => {
                 self.pending = None;
                 SendDecision::Send
@@ -208,7 +218,7 @@ impl SendConfirmGuard {
         self.pending = None;
     }
 
-    fn refresh(&mut self, now: Instant, runtime: RuntimeState) {
+    fn refresh(&mut self, now: Instant, readiness: suggestions::RuntimeReadiness) {
         let Some(pending) = &mut self.pending else {
             return;
         };
@@ -216,7 +226,7 @@ impl SendConfirmGuard {
             self.pending = None;
             return;
         }
-        match pending.policy.evaluate(runtime) {
+        match pending.policy.evaluate(readiness) {
             suggestions::Recommendation::Valid => self.pending = None,
             suggestions::Recommendation::Invalid { reason } => pending.reason = reason,
         }
@@ -242,6 +252,12 @@ struct PendingConfirmation {
     deadline: Instant,
 }
 
+struct ClusterStatusSnapshot {
+    root: StatusQueryOutput,
+    focused: Option<FullStatusOutput>,
+    updated_at: String,
+}
+
 /// One inline terminal owner; all asynchronous terminal diagnostics are routed through its Channel.
 pub(crate) struct Display {
     screen: Option<inline::Screen>,
@@ -254,7 +270,10 @@ pub(crate) struct Display {
     pub state: State,
     pub channel: RuntimeChannel,
     remote: Option<RemoteInfo>,
-    node_status: Option<(StatusQueryOutput, String)>,
+    cluster_status: Option<ClusterStatusSnapshot>,
+    active_route: Option<Vec<String>>,
+    cluster_session: bool,
+    cluster_routes: suggestions::cluster::ClusterRoutes,
     restart_countdown: Option<RestartCountdown>,
     suggestions: suggestions::SuggestionEngine,
     confirm: SendConfirmGuard,
@@ -298,7 +317,10 @@ impl Display {
             state,
             channel,
             remote,
-            node_status: None,
+            cluster_status: None,
+            active_route: None,
+            cluster_session: false,
+            cluster_routes: Arc::new(RwLock::new(Vec::new())),
             suggestions: match channel.domain() {
                 HostDomain::Server => {
                     suggestions::SuggestionEngine::new(suggestions::minecraft::MinecraftDialect)
@@ -317,6 +339,12 @@ impl Display {
     fn effective_runtime(&self) -> RuntimeState {
         effective_runtime(&self.state, self.channel.domain())
     }
+    fn effective_readiness(&self) -> suggestions::RuntimeReadiness {
+        suggestions::RuntimeReadiness::new(
+            self.effective_runtime(),
+            matches!(self.state, State::Restarting { .. }),
+        )
+    }
     pub fn set_state(&mut self, state: State) {
         if !matches!(state, State::Restarting { .. }) {
             self.restart_countdown = None;
@@ -324,21 +352,74 @@ impl Display {
         self.state = state;
         self.expire_confirmation();
     }
-    pub fn set_node_status(&mut self, status: StatusQueryOutput) {
+    pub fn set_cluster_status(
+        &mut self,
+        root_status: StatusQueryOutput,
+        focused_status: Option<FullStatusOutput>,
+    ) {
+        let mut routes = root_route_entries(&root_status);
+        if let StatusQueryOutput::Cluster(cluster) = &root_status {
+            routes.extend(crate::display::node::graph::route_entries(&cluster.graph));
+        }
+        *self
+            .cluster_routes
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = routes;
         let updated_at = Local::now().format("%H:%M:%S").to_string();
-        self.node_status = Some((status, updated_at));
+        self.cluster_status = Some(ClusterStatusSnapshot {
+            root: root_status,
+            focused: focused_status,
+            updated_at,
+        });
+    }
+    pub fn set_focus(
+        &mut self,
+        state: State,
+        channel: RuntimeChannel,
+        route_path: Option<Vec<String>>,
+        is_cluster_session: bool,
+    ) -> Result<()> {
+        self.finish_source(Source::Stdout)?;
+        self.finish_source(Source::Stderr)?;
+        self.streams[0] = Default::default();
+        self.streams[1] = Default::default();
+        self.formatting[0] = Default::default();
+        self.formatting[1] = Default::default();
+        self.restart_countdown = None;
+        self.confirm.clear();
+        self.state = state;
+        self.channel = channel;
+        self.active_route = route_path;
+        self.cluster_session = is_cluster_session;
+        if let Some(snapshot) = &mut self.cluster_status {
+            snapshot.focused = None;
+        }
+        match channel.domain() {
+            HostDomain::Server => {
+                self.suggestions
+                    .set_dialect(suggestions::minecraft::MinecraftDialect);
+            }
+            HostDomain::Node => {
+                self.suggestions
+                    .set_dialect(suggestions::velocity::VelocityDialect);
+            }
+        }
+        let input_context = if is_cluster_session {
+            Some(match &self.active_route {
+                Some(path) if !path.is_empty() => format!("@{}", path.join("/")),
+                _ => "Root".to_owned(),
+            })
+        } else {
+            None
+        };
+        self.suggestions.set_input_context(input_context);
+        Ok(())
     }
     pub fn is_tui(&self) -> bool {
         self.screen.is_some()
     }
     pub fn is_raw(&self) -> bool {
         self.raw
-    }
-    pub fn resize_input(&mut self, grow: bool) -> Result<()> {
-        if let Some(screen) = &mut self.screen {
-            screen.resize(grow)?;
-        }
-        Ok(())
     }
     pub fn has_terminal_resized(&self) -> bool {
         self.screen
@@ -352,11 +433,24 @@ impl Display {
         Ok(())
     }
     pub fn builtin_hints(&mut self, definitions: impl IntoIterator<Item = BuiltinHint>) {
+        let cluster_routes = Arc::clone(&self.cluster_routes);
         self.suggestions
-            .register_builtins(definitions.into_iter().map(|hint| {
+            .register_builtins(definitions.into_iter().map(move |hint| {
                 let syntax = match hint.syntax {
                     BuiltinSyntax::NoArgs => suggestions::Syntax::no_args(),
                     BuiltinSyntax::Debug => debug::syntax(),
+                    BuiltinSyntax::OptionalTarget(preference) => {
+                        suggestions::cluster::optional_target(
+                            Arc::clone(&cluster_routes),
+                            preference,
+                        )
+                    }
+                    BuiltinSyntax::RequiredTarget(preference) => {
+                        suggestions::cluster::required_target(
+                            Arc::clone(&cluster_routes),
+                            preference,
+                        )
+                    }
                 };
                 suggestions::CommandSpec {
                     name: Cow::Borrowed(hint.name),
@@ -373,15 +467,15 @@ impl Display {
         text: &str,
         policy: ValidityPolicy,
     ) -> SendDecision {
-        let runtime = self.effective_runtime();
-        self.confirm.evaluate(text, policy, runtime, Instant::now())
+        let readiness = self.effective_readiness();
+        self.confirm.evaluate(text, policy, readiness, Instant::now())
     }
     pub fn clear_confirmation(&mut self) {
         self.confirm.clear();
     }
     pub fn expire_confirmation(&mut self) {
         self.confirm
-            .refresh(Instant::now(), self.effective_runtime());
+            .refresh(Instant::now(), self.effective_readiness());
     }
     pub fn help_result(&mut self, pages: Option<&[String]>) {
         if self.is_tui() && self.channel.domain() == HostDomain::Server {
@@ -454,13 +548,16 @@ impl Display {
         }
     }
     pub fn move_suggestion(&mut self, down: bool) {
-        let runtime = self.effective_runtime();
+        let readiness = self.effective_readiness();
         self.suggestions
-            .navigate(&self.draft, self.cursor, runtime, down);
+            .navigate(&self.draft, self.cursor, readiness, down);
     }
     pub fn accept_suggestion(&mut self) {
-        let runtime = self.effective_runtime();
-        if let Some(cursor) = self.suggestions.accept(&mut self.draft, self.cursor, runtime) {
+        let readiness = self.effective_readiness();
+        if let Some(cursor) = self
+            .suggestions
+            .accept(&mut self.draft, self.cursor, readiness)
+        {
             self.cursor = cursor;
         }
     }
@@ -469,9 +566,97 @@ impl Display {
             screen.divider()?;
         } else if !self.raw {
             self.suspend_console_bar(|| {
-                inline::console_divider(&mut io::stdout().lock(), terminal_width())
+                cards::console_divider(&mut io::stdout().lock(), terminal_width())
             })?;
         }
+        Ok(())
+    }
+    pub fn switch_divider(&mut self, label: &str) -> Result<()> {
+        if let Some(screen) = &mut self.screen {
+            screen.switch_divider(label)?;
+        } else if !self.raw {
+            self.suspend_console_bar(|| {
+                cards::console_switch_divider(
+                    &mut io::stdout().lock(),
+                    label,
+                    terminal_width(),
+                    terminal::stdout_color_enabled(),
+                )
+            })?;
+        } else {
+            self.notice("switch", label)?;
+        }
+        Ok(())
+    }
+    pub fn status_output(&mut self, label: Option<&str>, status: &StatusQueryOutput) -> Result<()> {
+        if self.raw {
+            let raw = cards::status_raw_text(status)?;
+            let source = match label.filter(|value| !value.is_empty()) {
+                Some(value) => format!("status: {}", sanitize_field(value)),
+                None => "status".to_owned(),
+            };
+            return self.notice(&source, &raw);
+        }
+        let lines = cards::status_card_lines(status, self.remote.as_ref());
+        if let Some(screen) = &mut self.screen {
+            screen.status_card(label, lines)?;
+        } else {
+            let mut stderr_start = self.stderr_start;
+            self.suspend_console_bar(|| -> io::Result<()> {
+                let mut output = io::stderr().lock();
+                if !stderr_start {
+                    writeln!(output)?;
+                    stderr_start = true;
+                }
+                cards::console_status_card(
+                    &mut output,
+                    label,
+                    lines,
+                    terminal_width(),
+                    terminal::stderr_color_enabled(),
+                )?;
+                output.flush()
+            })?;
+            self.stderr_start = stderr_start;
+        }
+        Ok(())
+    }
+    pub fn error(&mut self, source: &str, error: &anyhow::Error) -> Result<()> {
+        let (report, error_remote) = crate::diagnostics::capture(error);
+        let remote = error_remote || self.remote.is_some();
+        let mut lines = crate::display::error::lines(&report, remote);
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        if let Some(screen) = &mut self.screen {
+            for raw_line in lines {
+                if raw_line.trim().is_empty() {
+                    screen.line(Line::default())?;
+                } else {
+                    screen.line(styled_error_line(source, &raw_line))?;
+                }
+            }
+            return Ok(());
+        }
+        if self.raw {
+            for raw_line in lines {
+                if !raw_line.trim().is_empty() {
+                    self.notice(source, &raw_line)?;
+                }
+            }
+            return Ok(());
+        }
+        let mut stderr_start = self.stderr_start;
+        self.suspend_console_bar(|| -> io::Result<()> {
+            let mut output = io::stderr().lock();
+            if !stderr_start {
+                writeln!(output)?;
+                stderr_start = true;
+            }
+            crate::display::error::diagnostic(&mut ConsoleWriter::new(&mut output), error, remote)?;
+            output.flush()
+        })?;
+        self.stderr_start = stderr_start;
         Ok(())
     }
     pub fn logs(&mut self, source: Source, bytes: &[u8]) -> Result<()> {
@@ -664,7 +849,7 @@ impl Display {
                 writeln!(output)?;
                 self.stderr_start = true;
             }
-            inline::console_restart_report(
+            cards::console_restart_report(
                 &mut output,
                 attempt,
                 lines,
@@ -710,7 +895,7 @@ impl Display {
                 writeln!(output)?;
                 self.stderr_start = true;
             }
-            inline::console_exit_report(
+            cards::console_exit_report(
                 &mut output,
                 title,
                 role,
@@ -780,7 +965,7 @@ impl Display {
                     screen.rcon(label, &name, &origin, &output[start..end], first, last)?;
                 } else {
                     self.suspend_console_bar(|| {
-                        inline::console_response(
+                        cards::console_response(
                             &mut io::stderr().lock(),
                             label,
                             &name,
@@ -821,8 +1006,8 @@ impl Display {
     }
     pub fn draw(&mut self, traffic: Option<SessionTrafficStats>) -> Result<()> {
         let now = Instant::now();
-        let runtime = self.effective_runtime();
-        self.confirm.refresh(now, runtime);
+        let readiness = self.effective_readiness();
+        self.confirm.refresh(now, readiness);
         let Some(screen) = &mut self.screen else {
             if let Some(countdown) = &self.restart_countdown {
                 countdown.update_console_bar();
@@ -844,7 +1029,7 @@ impl Display {
             .find(|stream| !stream.partial().is_empty())
             .map_or("", text::Stream::partial);
         let confirmation = self.confirm.view(now);
-        let frame = self.suggestions.frame(&self.draft, self.cursor, runtime);
+        let frame = self.suggestions.frame(&self.draft, self.cursor, readiness);
         let input = suggestions::render::input(
             &self.draft,
             &frame,
@@ -852,14 +1037,26 @@ impl Display {
             inline::modifier_name(),
         );
         let panel = suggestions::render::panel(&frame);
-        let node_status = if self.channel.domain() == HostDomain::Node {
-            self.node_status.as_ref().map(|(status_out, updated_at)| {
-                let (title, lines) = crate::display::node::dynamic_status::framed_panel_content(
-                    status_out,
+        let node_status = if self.cluster_session || self.channel.domain() == HostDomain::Node {
+            self.cluster_status.as_ref().map(|snapshot| {
+                let focus = match self.active_route.as_deref() {
+                    Some(route) if !route.is_empty() => {
+                        let details = snapshot.focused.as_ref().map(|focused| {
+                            cards::full_status_styled_lines(focused, self.remote.as_ref())
+                        });
+                        crate::display::node::dynamic_status::FramedPanelFocus::Child {
+                            route,
+                            details,
+                        }
+                    }
+                    _ => crate::display::node::dynamic_status::FramedPanelFocus::Root,
+                };
+                crate::display::node::dynamic_status::framed_panel_content(
+                    &snapshot.root,
+                    focus,
                     self.remote.as_ref(),
-                    updated_at,
-                );
-                inline::NodeStatusView { title, lines }
+                    &snapshot.updated_at,
+                )
             })
         } else {
             None
@@ -1283,6 +1480,82 @@ fn emit(
     Ok(())
 }
 
+fn root_route_entries(
+    status: &StatusQueryOutput,
+) -> Vec<crate::display::node::graph::ClusterRouteEntry> {
+    let root = match status {
+        StatusQueryOutput::Single(single) => single,
+        StatusQueryOutput::Cluster(cluster) => &cluster.root,
+    };
+    let (active, state_desc) = match root {
+        FullStatusOutput::NoManagedRun { .. } => (false, "No managed run".to_owned()),
+        FullStatusOutput::Managed(full) => {
+            let state = &full.snapshot.state;
+            let active = !state.is_exited();
+            let desc = match state {
+                State::Running {
+                    runtime: RuntimeState::Node { stage },
+                }
+                | State::Stopping {
+                    runtime: RuntimeState::Node { stage },
+                } => {
+                    let stage_label = match stage {
+                        NodeStage::Starting => "Starting",
+                        NodeStage::Done => "Done",
+                        NodeStage::Stopping => "Stopping",
+                        NodeStage::Exited => "Exited",
+                    };
+                    format!("{} · {stage_label}", state.label())
+                }
+                _ => state.label().to_owned(),
+            };
+            (active, desc)
+        }
+    };
+    vec![
+        crate::display::node::graph::ClusterRouteEntry {
+            route: "root".to_owned(),
+            description: format!("[Velocity] {state_desc} (alias: /)"),
+            active,
+        },
+        crate::display::node::graph::ClusterRouteEntry {
+            route: "/".to_owned(),
+            description: format!("Root · [Velocity] {state_desc}"),
+            active,
+        },
+    ]
+}
+
+fn styled_error_line(source: &str, raw_line: &str) -> Line<'static> {
+    let clean = text::clean(raw_line);
+    let trimmed = clean.trim_start_matches(' ');
+    let indent_len = clean.len() - trimmed.len();
+    let mut spans = vec![Span::styled(format!("[{source}] "), style(Role::Muted))];
+    if indent_len > 0 {
+        spans.push(Span::raw(clean[..indent_len].to_owned()));
+    }
+    for label in ["remote error:", "error:", "caused by:", "and:"] {
+        if let Some(rest) = trimmed.strip_prefix(label) {
+            spans.push(Span::styled(label, style(Role::Danger)));
+            if !rest.is_empty() {
+                spans.push(Span::raw(rest.to_owned()));
+            }
+            return Line::from(spans);
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("Tip:") {
+        spans.push(Span::styled("Tip:", style(Role::Primary)));
+        if !rest.is_empty() {
+            spans.push(Span::raw(rest.to_owned()));
+        }
+        return Line::from(spans);
+    }
+    if !trimmed.is_empty() {
+        spans.push(Span::raw(trimmed.to_owned()));
+    }
+    Line::from(spans)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1290,13 +1563,18 @@ mod tests {
 
     #[test]
     fn confirm_guard_requires_uninterrupted_double_submit_within_window() {
-        let server_runtime = |stage: ServerStage| RuntimeState::Server {
-            stage,
-            rcon: RconStatus::Unknown,
+        let server_readiness = |stage: ServerStage, restarting: bool| {
+            suggestions::RuntimeReadiness::new(
+                RuntimeState::Server {
+                    stage,
+                    rcon: RconStatus::Unknown,
+                },
+                restarting,
+            )
         };
         let mut guard = SendConfirmGuard::default();
         let t0 = Instant::now();
-        let starting = server_runtime(ServerStage::StartingOrUnknown);
+        let starting = server_readiness(ServerStage::StartingOrUnknown, false);
 
         // First attempt holds submission and exposes a countdown view.
         assert!(matches!(
@@ -1323,19 +1601,31 @@ mod tests {
 
         // Expiration past 3s resets to a fresh first attempt.
         assert!(matches!(
-            guard.evaluate("@stop", ValidityPolicy::RequiresDone, starting, t0),
+            guard.evaluate("@stop", ValidityPolicy::RequiresDoneOrRestarting, starting, t0),
             SendDecision::NeedsConfirmation { .. }
         ));
         assert!(guard.view(t0 + Duration::from_secs(3)).is_none());
         assert!(matches!(
             guard.evaluate(
                 "@stop",
-                ValidityPolicy::RequiresDone,
+                ValidityPolicy::RequiresDoneOrRestarting,
                 starting,
                 t0 + Duration::from_secs(3)
             ),
             SendDecision::NeedsConfirmation { .. }
         ));
+
+        // During State::Restarting, @stop (RequiresDoneOrRestarting) sends without confirmation.
+        let restarting = server_readiness(ServerStage::Exited, true);
+        assert_eq!(
+            guard.evaluate(
+                "@stop",
+                ValidityPolicy::RequiresDoneOrRestarting,
+                restarting,
+                t0 + Duration::from_secs(3)
+            ),
+            SendDecision::Send
+        );
 
         // Other input clears the pending confirmation immediately.
         guard.clear();
@@ -1348,7 +1638,7 @@ mod tests {
         ));
         guard.refresh(
             t0 + Duration::from_secs(1),
-            server_runtime(ServerStage::GeneratingChunks(55)),
+            server_readiness(ServerStage::GeneratingChunks(55), false),
         );
         assert!(
             guard
@@ -1359,14 +1649,14 @@ mod tests {
         );
         guard.refresh(
             t0 + Duration::from_secs(1),
-            server_runtime(ServerStage::Done),
+            server_readiness(ServerStage::Done, false),
         );
         assert!(guard.view(t0 + Duration::from_secs(1)).is_none());
         assert_eq!(
             guard.evaluate(
                 "say hi",
                 ValidityPolicy::RequiresDone,
-                server_runtime(ServerStage::Done),
+                server_readiness(ServerStage::Done, false),
                 t0 + Duration::from_secs(1),
             ),
             SendDecision::Send

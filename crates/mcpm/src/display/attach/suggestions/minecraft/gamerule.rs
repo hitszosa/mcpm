@@ -184,7 +184,7 @@ impl ValueType {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::server::attach::suggestions::syntax::TailInput;
+    use crate::display::attach::suggestions::syntax::TailInput;
 
     fn query<'a>(syntax: &'a Syntax, tail: &'a str) -> super::super::super::syntax::TailOutput<'a> {
         syntax.parse(TailInput {

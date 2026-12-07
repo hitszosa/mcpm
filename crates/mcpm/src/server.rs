@@ -1,6 +1,7 @@
 //! Presentation-only connection details supplied by server command routing.
 
 /// Remote connection fields supplied by command routing; rendering never reads workspace files.
+#[derive(Debug, Clone)]
 pub(crate) struct RemoteInfo {
     pub path: String,
     pub ssh: String,

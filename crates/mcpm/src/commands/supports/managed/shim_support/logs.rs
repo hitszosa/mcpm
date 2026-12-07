@@ -38,6 +38,7 @@ pub(crate) struct Opened {
     pub(crate) pending: Option<LogBatch>,
     pub(crate) history: VecDeque<(Source, Vec<u8>)>,
     pub(crate) history_gap: Option<Gap>,
+    pub(crate) omitted_history_lines: usize,
     pub(crate) history_cursor: u64,
     pub(crate) finished: bool,
 }
@@ -65,6 +66,10 @@ pub(crate) async fn open(
 }
 
 /// Same as [`open`], but applies `filter` when counting retained logical lines in `Tail`.
+///
+/// When both `cursor` (`since_cursor`) and `lines` (`> 0`) are provided, historical replay is
+/// bounded to the unseen range `cursor.min(range.latest)..range.latest`, keeping at most `lines`
+/// trailing logical lines and reporting any truncated line count in [`Opened::omitted_history_lines`].
 pub(crate) async fn open_filtered(
     executor: &Executor,
     reference: &ShimRef,
@@ -76,7 +81,7 @@ pub(crate) async fn open_filtered(
 ) -> Result<Opened> {
     let start = match lines {
         Some(0) => Some(range.latest),
-        Some(_) => Some(range.oldest),
+        Some(_) => Some(cursor.map_or(range.oldest, |floor| floor.min(range.latest))),
         None => cursor,
     };
     let mut channel = executor
@@ -162,6 +167,7 @@ pub(crate) async fn open_filtered(
         pending,
         history: tail.lines,
         history_gap,
+        omitted_history_lines: tail.omitted_lines,
         history_cursor: position.min(range.latest),
         finished,
     })
@@ -190,6 +196,7 @@ struct Tail {
     partial: [Vec<u8>; 2],
     last_partial: Option<Source>,
     limit: usize,
+    omitted_lines: usize,
     filter: SourceFilter,
 }
 
@@ -200,6 +207,7 @@ impl Tail {
             partial: [Vec::new(), Vec::new()],
             last_partial: None,
             limit,
+            omitted_lines: 0,
             filter,
         }
     }
@@ -228,6 +236,7 @@ impl Tail {
         self.lines.push_back((source, line));
         while self.lines.len() > self.limit {
             self.lines.pop_front();
+            self.omitted_lines += 1;
         }
         if self.last_partial == Some(source) {
             self.last_partial = None;

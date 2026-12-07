@@ -4,7 +4,7 @@
 //! colors on interactive terminals and strip them cleanly in `--raw`, `NO_COLOR`, redirected
 //! output, and `debug all-help` without adding backticks around [`Role::Code`].
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use clap::builder::StyledStr;
 use kacco_rich::{Block, Rich, Role, Span};
@@ -35,15 +35,9 @@ impl Help {
             self.rendered.push_str("\n\n");
         }
         self.has_sections = true;
-        let styles = theme::get().clap_styles();
-        let header = styles.get_header();
-        let heading = heading.trim_end_matches(':');
-        let _ = writeln!(
-            self.rendered,
-            "{}{heading}:{}",
-            header.render(),
-            header.render_reset()
-        );
+        let styles = super::styles();
+        super::write_heading(&mut self.rendered, &styles, heading);
+        self.rendered.push_str("\n");
         append_blocks(&mut self.rendered, body, "  ");
         self
     }

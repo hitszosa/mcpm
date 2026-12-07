@@ -11,11 +11,15 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use super::{
-    Request, is_valid_run_id, publish, read_optional as read_json_optional, run_directory,
+    Request, is_running, is_valid_run_id, publish, read_optional as read_json_optional,
+    run_dir_path, run_directory,
 };
-use crate::operations::shim::{
-    CommandInput, CommandPayload, CommandResult, CommandVisibility, FullStatusInput,
-    FullStatusOutput, ShimRef, State,
+use crate::{
+    operations::shim::{
+        CommandInput, CommandPayload, CommandResult, CommandVisibility, FullStatusInput,
+        FullStatusOutput, ShimRef, State,
+    },
+    workspace::HostDomain,
 };
 
 pub(crate) const CLUSTER_STATE_VERSION: u32 = 1;
@@ -23,6 +27,11 @@ pub(crate) const CLUSTER_STATE_FILE: &str = "cluster-state.json";
 
 /// Bounded timeout for delivering one non-blocking graceful stop command to a child shim.
 const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Bounded wait when inspecting a node right in the millisecond window between `finished.json`
+/// publication and `cluster-state.json` teardown persistence.
+const FINALIZE_WAIT_LIMIT: Duration = Duration::from_secs(4);
+const FINALIZE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Direct managed child shutdown ledger stored at `<meta_dir>/run/cluster-state.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +41,8 @@ pub(crate) struct ClusterRunState {
     pub run_id: String,
     #[serde(default)]
     pub children: Vec<ManagedChildStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutdown: Option<ClusterShutdownReceipt>,
 }
 
 impl ClusterRunState {
@@ -40,6 +51,7 @@ impl ClusterRunState {
             version: CLUSTER_STATE_VERSION,
             run_id,
             children,
+            shutdown: None,
         }
     }
 }
@@ -50,6 +62,9 @@ impl ClusterRunState {
 pub(crate) struct ManagedChildStop {
     /// Canonical absolute path to the direct child workspace root.
     pub path: PathBuf,
+    /// Declared `[cluster.servers]` route keys pointing to `path` at launch/reload time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<String>,
     pub action: ChildStopAction,
 }
 
@@ -60,6 +75,41 @@ pub(crate) enum ChildStopAction {
     Keep,
     Owned { spawned_run_id: String },
     Always,
+}
+
+/// Finalized direct-child shutdown outcome persisted by the parent Velocity Node shim on exit.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClusterShutdownReceipt {
+    /// `true` when the parent exited via graceful stop or stop-cancelled auto-restart.
+    pub triggered: bool,
+    /// Direct children that were actively stopping or received `GracefulStop` during teardown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dispatched: Vec<DispatchedChildStop>,
+    /// Direct children whose graceful stop inspection or delivery failed during teardown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<FailedChildStop>,
+}
+
+/// One direct child instance targeted by parent graceful shutdown teardown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DispatchedChildStop {
+    pub path: PathBuf,
+    pub run_id: String,
+    pub domain: HostDomain,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<String>,
+}
+
+/// One direct child whose graceful stop delivery failed during parent teardown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FailedChildStop {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<String>,
+    pub error: String,
 }
 
 /// Atomically writes `<meta_dir>/run/cluster-state.json` for `server_root`.
@@ -146,24 +196,73 @@ pub(crate) fn remove_stale(run_dir: &Path, active_run_id: &str) -> Result<()> {
     }
 }
 
-/// Concurrently delivers bounded, non-blocking `GracefulStop` IPC commands to direct children
-/// listed in `<run_dir>/cluster-state.json` for `run_id`.
+/// Reads the finalized [`ClusterShutdownReceipt`] for `server_root` and `expected_run_id`.
 ///
-/// Errors are logged and swallowed so parent shim teardown and receipt publication never fail.
-pub(super) async fn shutdown_children(run_dir: &Path, run_id: &str) {
-    let state = match read_for_run(run_dir, run_id) {
+/// If a matching `cluster-state.json` exists without `shutdown` while the parent shim's
+/// running lock is still held (i.e. inside the brief teardown window after `finished.json`
+/// publication), waits up to [`FINALIZE_WAIT_LIMIT`] for teardown persistence to finish.
+pub(crate) async fn read_finalized_shutdown(
+    server_root: &Path,
+    expected_run_id: &str,
+) -> Result<Option<ClusterShutdownReceipt>> {
+    let deadline = tokio::time::Instant::now() + FINALIZE_WAIT_LIMIT;
+    loop {
+        let Some(state) = read_for_workspace(server_root, expected_run_id)? else {
+            return Ok(None);
+        };
+        if let Some(receipt) = state.shutdown {
+            return Ok(Some(receipt));
+        }
+        let run_dir = run_dir_path(server_root);
+        if !is_running(&run_dir)? || tokio::time::Instant::now() >= deadline {
+            return Ok(
+                read_for_workspace(server_root, expected_run_id)?.and_then(|latest| latest.shutdown)
+            );
+        }
+        tokio::time::sleep(FINALIZE_POLL_INTERVAL).await;
+    }
+}
+
+/// Evaluates `<run_dir>/cluster-state.json` on parent Velocity Node exit, concurrently delivers
+/// bounded non-blocking `GracefulStop` IPC commands when `graceful_shutdown_triggered` is `true`,
+/// and atomically persists the resulting [`ClusterShutdownReceipt`].
+///
+/// Errors are logged and recorded without failing parent shim teardown.
+pub(super) async fn finalize_shutdown(
+    run_dir: &Path,
+    run_id: &str,
+    graceful_shutdown_triggered: bool,
+) {
+    let mut state = match read_for_run(run_dir, run_id) {
         Ok(Some(state)) => state,
         Ok(None) => return,
         Err(error) => {
             tracing::warn!(
-                "failed to read {CLUSTER_STATE_FILE} during graceful shutdown: {error:#}"
+                "failed to read {CLUSTER_STATE_FILE} during shim teardown: {error:#}"
             );
             return;
         }
     };
 
+    let receipt = if graceful_shutdown_triggered {
+        dispatch_children(&state.children).await
+    } else {
+        ClusterShutdownReceipt {
+            triggered: false,
+            dispatched: Vec::new(),
+            failures: Vec::new(),
+        }
+    };
+
+    state.shutdown = Some(receipt);
+    if let Err(error) = publish(&run_dir.join(CLUSTER_STATE_FILE), &state) {
+        tracing::warn!("failed to persist shutdown receipt in {CLUSTER_STATE_FILE}: {error:#}");
+    }
+}
+
+async fn dispatch_children(children: &[ManagedChildStop]) -> ClusterShutdownReceipt {
     let mut tasks = JoinSet::new();
-    for child in state.children {
+    for (index, child) in children.iter().cloned().enumerate() {
         if matches!(child.action, ChildStopAction::Keep) {
             continue;
         }
@@ -174,49 +273,93 @@ pub(super) async fn shutdown_children(run_dir: &Path, run_id: &str) {
             );
             continue;
         }
-        tasks.spawn(stop_child(child));
+        tasks.spawn(async move { (index, stop_child(child).await) });
     }
 
+    let mut outcomes = Vec::new();
     while let Some(result) = tasks.join_next().await {
-        if let Err(error) = result {
-            tracing::warn!("cluster child shutdown task failed: {error}");
+        match result {
+            Ok(item) => outcomes.push(item),
+            Err(error) => tracing::warn!("cluster child shutdown task failed: {error}"),
         }
+    }
+    outcomes.sort_by_key(|(index, _)| *index);
+
+    let mut dispatched = Vec::new();
+    let mut failures = Vec::new();
+    for (_, outcome) in outcomes {
+        match outcome {
+            ChildStopOutcome::Skipped => {}
+            ChildStopOutcome::Dispatched(entry) => dispatched.push(entry),
+            ChildStopOutcome::Failed(failure) => failures.push(failure),
+        }
+    }
+
+    ClusterShutdownReceipt {
+        triggered: true,
+        dispatched,
+        failures,
     }
 }
 
-async fn stop_child(child: ManagedChildStop) {
+enum ChildStopOutcome {
+    Skipped,
+    Dispatched(DispatchedChildStop),
+    Failed(FailedChildStop),
+}
+
+async fn stop_child(child: ManagedChildStop) -> ChildStopOutcome {
     let path = child.path;
+    let routes = child.routes;
+    let action = child.action;
     let outcome = tokio::time::timeout(CHILD_STOP_TIMEOUT, async {
-        match child.action {
-            ChildStopAction::Keep => Ok(()),
-            ChildStopAction::Owned { spawned_run_id } => {
-                send_graceful_stop(path.clone(), spawned_run_id).await
-            }
-            ChildStopAction::Always => {
-                let status = super::full_status(FullStatusInput {
-                    server: path.clone(),
-                    expected_domain: None,
-                })
-                .await?;
-                let FullStatusOutput::Managed(full) = status else {
-                    return Ok(());
-                };
-                if matches!(
-                    full.snapshot.state,
-                    State::Running { .. } | State::Restarting { .. }
-                ) {
-                    send_graceful_stop(path.clone(), full.snapshot.reference.run_id).await?;
-                }
-                Ok(())
-            }
+        let expected_run_id = match &action {
+            ChildStopAction::Keep => return Ok(ChildStopOutcome::Skipped),
+            ChildStopAction::Owned { spawned_run_id } => Some(spawned_run_id.as_str()),
+            ChildStopAction::Always => None,
+        };
+        let status = super::full_status(FullStatusInput {
+            server: path.clone(),
+            expected_domain: None,
+        })
+        .await?;
+        let FullStatusOutput::Managed(full) = status else {
+            return Ok(ChildStopOutcome::Skipped);
+        };
+        let domain = full.snapshot.domain();
+        let active_run_id = full.snapshot.reference.run_id;
+        if let Some(expected) = expected_run_id
+            && active_run_id != expected
+        {
+            return Ok(ChildStopOutcome::Skipped);
         }
+        if full.snapshot.state.is_exited() && full.live.is_none() {
+            return Ok(ChildStopOutcome::Skipped);
+        }
+        if matches!(
+            full.snapshot.state,
+            State::Running { .. } | State::Restarting { .. }
+        ) {
+            send_graceful_stop(path.clone(), active_run_id.clone()).await?;
+        }
+        Ok::<_, anyhow::Error>(ChildStopOutcome::Dispatched(DispatchedChildStop {
+            path: path.clone(),
+            run_id: active_run_id,
+            domain,
+            routes: routes.clone(),
+        }))
     })
     .await;
 
     match outcome {
-        Ok(Ok(())) => {}
+        Ok(Ok(outcome)) => outcome,
         Ok(Err(error)) => {
-            tracing::debug!(path = ?path, "skipped cluster child graceful stop: {error:#}");
+            tracing::warn!(path = ?path, "cluster child graceful stop failed: {error:#}");
+            ChildStopOutcome::Failed(FailedChildStop {
+                path,
+                routes,
+                error: format!("{error:#}"),
+            })
         }
         Err(_) => {
             tracing::warn!(
@@ -224,6 +367,14 @@ async fn stop_child(child: ManagedChildStop) {
                 timeout_ms = CHILD_STOP_TIMEOUT.as_millis() as u64,
                 "timed out delivering graceful stop to cluster child"
             );
+            ChildStopOutcome::Failed(FailedChildStop {
+                path,
+                routes,
+                error: format!(
+                    "timed out after {}s delivering graceful stop",
+                    CHILD_STOP_TIMEOUT.as_secs()
+                ),
+            })
         }
     }
 }
@@ -257,16 +408,19 @@ mod tests {
             vec![
                 ManagedChildStop {
                     path: PathBuf::from("/srv/lobby"),
+                    routes: vec!["lobby".into()],
                     action: ChildStopAction::Keep,
                 },
                 ManagedChildStop {
                     path: PathBuf::from("/srv/survival"),
+                    routes: vec!["survival".into()],
                     action: ChildStopAction::Owned {
                         spawned_run_id: "child-run-1".into(),
                     },
                 },
                 ManagedChildStop {
                     path: PathBuf::from("/srv/event"),
+                    routes: Vec::new(),
                     action: ChildStopAction::Always,
                 },
             ],
@@ -706,6 +860,7 @@ exit 0
                     "stale-previous-run".into(),
                     vec![ManagedChildStop {
                         path: child_keep.clone(),
+                        routes: vec!["keep".into()],
                         action: ChildStopAction::Always,
                     }],
                 ),
@@ -736,26 +891,31 @@ exit 0
                     vec![
                         ManagedChildStop {
                             path: child_keep.clone(),
+                            routes: vec!["keep".into()],
                             action: ChildStopAction::Keep,
                         },
                         ManagedChildStop {
                             path: child_owned_match.clone(),
+                            routes: vec!["survival".into()],
                             action: ChildStopAction::Owned {
                                 spawned_run_id: l_owned_match.reference.run_id.clone(),
                             },
                         },
                         ManagedChildStop {
                             path: child_owned_mismatch.clone(),
+                            routes: vec!["mismatch".into()],
                             action: ChildStopAction::Owned {
                                 spawned_run_id: "different-older-run-id".into(),
                             },
                         },
                         ManagedChildStop {
                             path: child_always_running.clone(),
+                            routes: vec!["always_run".into()],
                             action: ChildStopAction::Always,
                         },
                         ManagedChildStop {
                             path: child_always_restarting.clone(),
+                            routes: vec!["always_restart".into()],
                             action: ChildStopAction::Always,
                         },
                     ],
@@ -768,6 +928,24 @@ exit 0
             stop_workspace(&parent, &parent_run_id).await;
             wait_status(&parent, |full| full.live.is_none() && full.snapshot.state.is_exited())
                 .await;
+            let parent_receipt = read_finalized_shutdown(&parent, &parent_run_id)
+                .await
+                .unwrap()
+                .expect("graceful stop must persist shutdown receipt");
+            assert!(parent_receipt.triggered);
+            assert!(parent_receipt.failures.is_empty());
+            assert_eq!(
+                parent_receipt
+                    .dispatched
+                    .iter()
+                    .map(|entry| (&entry.path, entry.routes.as_slice()))
+                    .collect::<Vec<_>>(),
+                vec![
+                    (&child_owned_match, &["survival".to_owned()][..]),
+                    (&child_always_running, &["always_run".to_owned()][..]),
+                    (&child_always_restarting, &["always_restart".to_owned()][..]),
+                ]
+            );
             wait_status(&child_owned_match, |full| full.snapshot.state.is_exited()).await;
             wait_status(&child_always_running, |full| full.snapshot.state.is_exited()).await;
             wait_status(&child_always_restarting, |full| full.snapshot.state.is_exited()).await;
@@ -804,12 +982,14 @@ exit 0
                     vec![
                         ManagedChildStop {
                             path: child_keep.clone(),
+                            routes: vec!["keep".into()],
                             action: ChildStopAction::Owned {
                                 spawned_run_id: l_keep.reference.run_id.clone(),
                             },
                         },
                         ManagedChildStop {
                             path: child_owned_mismatch.clone(),
+                            routes: vec!["mismatch".into()],
                             action: ChildStopAction::Always,
                         },
                     ],
@@ -821,6 +1001,13 @@ exit 0
                 full.live.is_none() && full.snapshot.state.is_exited()
             })
             .await;
+            let kill_receipt =
+                read_finalized_shutdown(&parent_kill, &l_parent_kill.reference.run_id)
+                    .await
+                    .unwrap()
+                    .expect("force-killed parent must persist untriggered shutdown receipt");
+            assert!(!kill_receipt.triggered);
+            assert!(kill_receipt.dispatched.is_empty());
 
             // --- Scenario C: Parent Node unrequested crash must NOT stop children ---
             let parent_crash = make_node(
@@ -843,12 +1030,14 @@ exit 0
                     vec![
                         ManagedChildStop {
                             path: child_keep.clone(),
+                            routes: vec!["keep".into()],
                             action: ChildStopAction::Owned {
                                 spawned_run_id: l_keep.reference.run_id.clone(),
                             },
                         },
                         ManagedChildStop {
                             path: child_owned_mismatch.clone(),
+                            routes: vec!["mismatch".into()],
                             action: ChildStopAction::Always,
                         },
                     ],
@@ -860,6 +1049,13 @@ exit 0
                 full.live.is_none() && full.snapshot.state.is_exited()
             })
             .await;
+            let crash_receipt =
+                read_finalized_shutdown(&parent_crash, &l_parent_crash.reference.run_id)
+                    .await
+                    .unwrap()
+                    .expect("crashed parent must persist untriggered shutdown receipt");
+            assert!(!crash_receipt.triggered);
+            assert!(crash_receipt.dispatched.is_empty());
 
             tokio::time::sleep(Duration::from_millis(150)).await;
             assert!(matches!(

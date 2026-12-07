@@ -19,16 +19,18 @@ mcpm stop [OPTIONS] [PATH]
 | 选项 | 说明 |
 | --- | --- |
 | `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
-| `-W`, `--no-wait` | 发送停止请求后立即返回，不等待 Java 退出。 |
-| `-t`, `--timeout <DURATION>` | 等待退出的最长时间（如 `30s`、`2m`、`1m30s`、`500ms` 或纯秒数 `30`）。 |
-| `--kill-on-timeout` | 超过 `--timeout` 仍未退出时升级为强制终止；要求同时指定 `-t`。 |
+| `-w`, `--wait <MODE>` | 等待模式：`self`（仅等待当前目标进程退出，Minecraft 服务端默认）、`none`（派发停止请求后立即返回）或 `all`（等待 Velocity 节点及按 `onStop` 策略被级联关停的所有集群子节点退出，Velocity 节点默认；仅限 Velocity 节点，对 Minecraft 服务端报错拒绝）。 |
+| `-W`, `--no-wait` | `--wait none` 的简写：发送停止请求后立即返回，不等待进程退出；与 `-w`、`-t`、`--kill-on-timeout` 互斥。 |
+| `-t`, `--timeout <DURATION>` | 等待退出的全局最长时间（如 `30s`、`2m`、`1m30s`、`500ms` 或纯秒数 `30`）；与 `-W` 及 `-w none` 互斥。 |
+| `--kill-on-timeout` | 超过 `--timeout` 仍未退出时，对尚未退出的目标升级为强制终止；要求同时指定 `-t`。 |
 
 ### 行为
 
-- 默认等待至 Java 退出（`Exited`）后返回 `0`，返回后可安全执行备份或 `stash` 切换。
-- **幂等**：若服务端已经停止或尚无托管运行记录，命令以退出码 `0` 返回。
-- 超时默认仅报错退出，不会擅自强杀，除非显式传入 `--kill-on-timeout`。
-- 等待期间按 Ctrl+C 仅中止等待（退出码 `130`），不升级强杀。
+- 默认在 Minecraft 服务端上等待自身退出（`self`），在 Velocity 节点上等待自身及所有级联关停子节点退出（`all`），返回 `0` 后可安全执行备份或 `stash` 切换。
+- 等待期间在终端 stderr 实时展示当前正在等待退出的服务器；全部退出后自动清除等待提示，在 stdout 输出简洁汇总结果。
+- **幂等**：若目标（以及 `all` 模式下被级联关停的子节点）已经停止或尚无托管运行记录，命令以退出码 `0` 返回。
+- 超过 `--timeout` 时，默认以非零状态失败并在 stderr 逐条列出所有尚未退出的服务器，不会擅自强杀；显式传入 `--kill-on-timeout` 时，在 stderr 列出超时目标并升级为强制终止。
+- 等待期间按 `Ctrl+C` 仅停止等待（退出码 `130`），后台停机流程继续完成，不升级强杀。
 
 ## `mcpm kill`
 
@@ -91,11 +93,11 @@ mcpm stop ./server -t 60s --kill-on-timeout
 
 | 命令 | `action` | `state` | 说明 |
 | --- | --- | --- | --- |
-| `stop` | `already_stopped` | `no_managed_run` 或 `exited` | 服务端已处于停止状态 |
-| `stop` | `stop_sent` | `stopping` | 已发送停止请求（`-W`） |
+| `stop` | `already_stopped` | `no_managed_run` 或 `exited` | 目标（及 `all` 模式下的级联子节点）已处于停止状态 |
+| `stop` | `stop_sent` | `stopping` | 已发送停止请求（`-w none` / `-W`） |
 | `stop` | `cancelled_restart` | `exiting` 或 `exited` | 已取消待执行的自动重启 |
-| `stop` | `stopped` | `exited` | 服务端已正常或异常退出 |
-| `stop` | `killed` | `exited` | 超时后通过 `--kill-on-timeout` 强制终止 |
+| `stop` | `stopped` | `exited` | 目标（及 `all` 模式下的级联子节点）已正常或异常退出 |
+| `stop` | `killed` | `exited` | 目标或任一级联子节点在超时后通过 `--kill-on-timeout` 强制终止 |
 | `kill` | `already_exited` | `no_managed_run` 或 `exited` | 服务端已退出 |
 | `kill` | `kill_sent` | `killing` | 已发送强杀请求（`-W`） |
 | `kill` | `killed` | `exited` | 服务端已被强制终止并完成收尾 |

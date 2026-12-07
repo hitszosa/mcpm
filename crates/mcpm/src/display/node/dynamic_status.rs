@@ -2,8 +2,8 @@
 //! builder for dynamic Velocity status.
 //!
 //! - `mcpm [node] status -d` renders the exact borderless `mcpm status` layout refreshed
-//!   in-place inside an auto-sized inline viewport (capped at half screen with scrolling when
-//!   the cluster tree overflows, never entering the alternate screen).
+//!   in-place inside an auto-sized inline viewport (bounded only by terminal height with
+//!   scrolling when the cluster tree overflows, never entering the alternate screen).
 //! - Velocity `mcpm [node] attach` (and default Velocity `launch`) reuses
 //!   [`framed_panel_content`] to render a bordered dynamic status panel between live logs and
 //!   the command input box.
@@ -27,8 +27,8 @@ use crossterm::{
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use kacco::operations::{
-    shim::{FullStatusOutput, ShimRef, State},
-    status::StatusQueryOutput,
+    shim::{FullStatusOutput, LiveEndpoints, RuntimeState, State},
+    status::{ClusterStatusOutput, StatusQueryOutput},
 };
 use kacco_rich::Role;
 use ratatui::{
@@ -41,11 +41,14 @@ use ratatui::{
 };
 use tokio::sync::mpsc;
 
-use super::{graph, status, to_tui_lines};
+use super::{StyledLine, StyledSegment, graph, status, to_tui_line, to_tui_lines};
 use crate::{
-    display::style::{OutputStyle, text},
+    display::{
+        style::{OutputStyle, text},
+        workspace::state_role,
+    },
     server::RemoteInfo,
-    theme::widgets::style as tui_style,
+    theme::widgets::{selection as tui_selection, style as tui_style},
 };
 
 /// Shared configuration passed to dynamic Velocity status renderers.
@@ -53,50 +56,211 @@ pub(crate) struct DynamicStatusContext<'a> {
     pub(crate) remote: Option<&'a RemoteInfo>,
     pub(crate) interval: Duration,
     pub(crate) headers: bool,
+    /// Single-source attachability check injected from the command layer (`select_next_focus`).
+    pub(crate) can_attach: fn(&StatusQueryOutput) -> bool,
 }
 
 /// Outcome returned when the borderless inline dynamic status TUI exits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum DynamicExitAction {
     /// Exit monitoring while keeping Velocity running in the background.
     Exit,
-    /// Transition directly into interactive `attach` for the active Velocity run.
-    Attach(ShimRef),
+    /// Transition directly into interactive cluster `attach` using the latest observed status.
+    Attach(Box<StatusQueryOutput>),
 }
 
-/// Builds `(title, body_lines)` for the bordered dynamic status panel embedded in Velocity
-/// `attach` TUI (positioned between logs and the input box).
+/// Highlighted `Root:` cluster topology tree rendered inside the bordered `attach` status panel.
+pub(crate) struct FramedClusterTree {
+    /// Pinned `Root:` header line (highlighted when monitoring `Root`; includes Root's compact
+    /// status badge when monitoring a child server).
+    pub(crate) root_header: Line<'static>,
+    /// `true` when `Root` itself is the currently monitored focus (entire `Root:` row highlighted).
+    pub(crate) root_active: bool,
+    /// Cluster topology lines beneath `Root:` (active child row styled with `Primary` + full-row selection).
+    pub(crate) rows: Vec<Line<'static>>,
+    /// Zero-based index into `rows` for the currently monitored child, or `None` when monitoring `Root`.
+    pub(crate) active_row: Option<usize>,
+}
+
+/// Structured bordered status panel content built for `attach` Inline TUI.
+pub(crate) struct FramedStatusPanel {
+    pub(crate) title: Line<'static>,
+    pub(crate) detail_lines: Vec<Line<'static>>,
+    pub(crate) tree: Option<FramedClusterTree>,
+}
+
+/// Monitored target specification for [`framed_panel_content`], structurally preventing
+/// mismatched root details and child tree highlights.
+pub(crate) enum FramedPanelFocus<'a> {
+    /// Monitoring the attached Root Velocity node itself.
+    Root,
+    /// Monitoring a cluster child at `route` relative to Root.
+    Child {
+        route: &'a [String],
+        /// Pre-rendered semantic lines for the focused child, or `None` while the first
+        /// focused status snapshot is still loading.
+        details: Option<Vec<StyledLine>>,
+    },
+}
+
+/// Builds structured `(title, detail_lines, optional Root: tree)` for the bordered dynamic status
+/// panel embedded in Node `attach` TUI (positioned between logs and the command input box).
 pub(crate) fn framed_panel_content(
     status_output: &StatusQueryOutput,
+    focus: FramedPanelFocus<'_>,
     remote: Option<&RemoteInfo>,
     updated_at: &str,
-) -> (Line<'static>, Vec<Line<'static>>) {
-    let root = root_status(status_output);
-    let mut root_lines = to_tui_lines(status::styled_lines(root, remote));
-    let mut title = if root_lines.is_empty() {
-        Line::from(Span::styled("Velocity", tui_style(Role::Important)))
-    } else {
-        root_lines.remove(0)
+) -> FramedStatusPanel {
+    let active_route = match &focus {
+        FramedPanelFocus::Root | FramedPanelFocus::Child { route: [], .. } => None,
+        FramedPanelFocus::Child { route, .. } => Some(*route),
     };
-    title.spans.push(Span::styled(
-        format!(" · {updated_at}"),
-        tui_style(Role::Muted),
-    ));
 
-    let mut body = root_lines;
-    if let StatusQueryOutput::Cluster(cluster) = status_output {
-        body.push(Line::default());
-        body.push(Line::from(Span::styled(
-            "Cluster:",
-            tui_style(Role::Important),
-        )));
-        body.extend(to_tui_lines(graph::styled_tree_lines(&cluster.graph)));
+    let (title, detail_lines) = match focus {
+        FramedPanelFocus::Child {
+            route,
+            details: Some(styled),
+        } if !route.is_empty() => {
+            let mut lines = to_tui_lines(styled);
+            let route_label = text(&route.join("/"));
+            let mut title = if lines.is_empty() {
+                Line::from(Span::styled(
+                    format!("@{route_label}"),
+                    tui_style(Role::Important),
+                ))
+            } else {
+                lines.remove(0)
+            };
+            title.spans.push(Span::styled(
+                format!(" · @{route_label} · {updated_at}"),
+                tui_style(Role::Muted),
+            ));
+            (title, lines)
+        }
+        FramedPanelFocus::Child {
+            route,
+            details: None,
+        } if !route.is_empty() => {
+            let route_label = text(&route.join("/"));
+            let title = Line::from(vec![
+                Span::styled(format!("@{route_label}"), tui_style(Role::Primary)),
+                Span::styled(format!(" · {updated_at}"), tui_style(Role::Muted)),
+            ]);
+            let lines = vec![Line::from(Span::styled(
+                "Loading status...",
+                tui_style(Role::Muted),
+            ))];
+            (title, lines)
+        }
+        _ => {
+            let mut lines = to_tui_lines(status::styled_lines(root_status(status_output), remote));
+            let suffix = match status_output {
+                StatusQueryOutput::Cluster(_) => format!(" · Root · {updated_at}"),
+                StatusQueryOutput::Single(_) => format!(" · {updated_at}"),
+            };
+            let mut title = if lines.is_empty() {
+                Line::from(Span::styled("Velocity", tui_style(Role::Important)))
+            } else {
+                lines.remove(0)
+            };
+            title.spans.push(Span::styled(suffix, tui_style(Role::Muted)));
+            (title, lines)
+        }
+    };
+
+    let tree = match status_output {
+        StatusQueryOutput::Cluster(cluster) => {
+            let (styled_rows, active_row) =
+                graph::styled_tree_lines_with_focus(&cluster.graph, active_route);
+            let mut rows = to_tui_lines(styled_rows);
+            if let Some(index) = active_row
+                && let Some(row) = rows.get_mut(index)
+            {
+                *row = std::mem::take(row).patch_style(tui_selection());
+            }
+            let root_active = active_route.is_none();
+            let root_header = if root_active {
+                Line::from(Span::styled("Root:", tui_style(Role::Primary)))
+                    .patch_style(tui_selection())
+            } else {
+                build_root_summary_header(cluster)
+            };
+            Some(FramedClusterTree {
+                root_header,
+                root_active,
+                rows,
+                active_row,
+            })
+        }
+        StatusQueryOutput::Single(_) => None,
+    };
+
+    FramedStatusPanel {
+        title,
+        detail_lines,
+        tree,
     }
-    (title, body)
 }
 
-/// Runs the auto-sized, borderless inline Ratatui monitor (`Viewport::Inline`), capped at half
-/// screen and never entering the alternate screen.
+fn build_root_summary_header(cluster: &ClusterStatusOutput) -> Line<'static> {
+    let mut segments = vec![
+        StyledSegment::role(Role::Important, "Root:"),
+        StyledSegment::plain("  "),
+        StyledSegment::role(Role::Muted, "["),
+    ];
+    match cluster.graph.root_loader.as_str() {
+        "velocity" => segments.push(StyledSegment::loader("velocity", "Velocity")),
+        "unrecognized" => segments.push(StyledSegment::role(Role::Muted, "Unrecognized")),
+        other => {
+            let escaped = text(other);
+            segments.push(StyledSegment::loader(other, escaped));
+        }
+    }
+    segments.push(StyledSegment::role(Role::Muted, "]"));
+    segments.push(StyledSegment::plain("  "));
+
+    match &cluster.root {
+        FullStatusOutput::NoManagedRun { .. } => {
+            segments.push(StyledSegment::role(Role::Muted, "No managed run"));
+        }
+        FullStatusOutput::Managed(full) => {
+            let state = &full.snapshot.state;
+            segments.push(StyledSegment::role(state_role(state), state.label()));
+            if let State::Running {
+                runtime: RuntimeState::Node { stage },
+            }
+            | State::Stopping {
+                runtime: RuntimeState::Node { stage },
+            } = state
+            {
+                let (stage_label, stage_role) = status::node_stage_display(*stage);
+                segments.push(StyledSegment::plain(" "));
+                segments.push(StyledSegment::role(Role::Muted, "·"));
+                segments.push(StyledSegment::plain(" "));
+                segments.push(StyledSegment::role(stage_role, stage_label));
+            }
+            if let Some(port) = full
+                .live
+                .as_ref()
+                .and_then(|live| live.process.as_ref())
+                .and_then(|process| match &process.endpoints {
+                    LiveEndpoints::Node { proxy_port, .. } => {
+                        proxy_port.map(|planned| planned.port)
+                    }
+                    LiveEndpoints::Server { .. } => None,
+                })
+            {
+                segments.push(StyledSegment::plain("  "));
+                segments.push(StyledSegment::role(Role::Normal, format!(":{port}")));
+            }
+        }
+    }
+
+    to_tui_line(segments)
+}
+
+/// Runs the auto-sized, borderless inline Ratatui monitor (`Viewport::Inline`), bounded only
+/// by terminal height and never entering the alternate screen.
 pub(crate) async fn run_inline_tui<F, Fut>(
     initial: StatusQueryOutput,
     ctx: &DynamicStatusContext<'_>,
@@ -137,7 +301,7 @@ where
                 let Some(event) = maybe_event else {
                     break 'monitor DynamicExitAction::Exit;
                 };
-                match handle_terminal_event(event, &mut view, &mut screen) {
+                match handle_terminal_event(event, &mut view, &mut screen, ctx) {
                     LoopCommand::Continue => false,
                     LoopCommand::Redraw => {
                         screen.draw_view(&mut view, ctx)?;
@@ -164,7 +328,7 @@ where
                     let Some(event) = maybe_event else {
                         break 'monitor DynamicExitAction::Exit;
                     };
-                    match handle_terminal_event(event, &mut view, &mut screen) {
+                    match handle_terminal_event(event, &mut view, &mut screen, ctx) {
                         LoopCommand::Continue | LoopCommand::RefreshNow => {}
                         LoopCommand::Redraw => {
                             screen.draw_view(&mut view, ctx)?;
@@ -452,7 +616,7 @@ impl Backend for InlineBackend {
     }
 }
 
-/// Auto-sized inline Ratatui viewport capped at half screen (never enters alternate screen).
+/// Auto-sized inline Ratatui viewport bounded only by terminal height (never enters alternate screen).
 struct InlineScreen {
     terminal: Terminal<InlineBackend>,
     frame: SyncStdout,
@@ -566,11 +730,6 @@ fn terminal_size() -> (u16, u16) {
     (cols.max(20), rows.max(4))
 }
 
-fn half_screen_height(terminal_rows: u16) -> u16 {
-    let half = (terminal_rows / 2).max(10);
-    half.min(terminal_rows.max(1))
-}
-
 fn desired_inline_height(
     view: &DynamicViewState,
     ctx: &DynamicStatusContext<'_>,
@@ -587,7 +746,7 @@ fn desired_inline_height(
 
     let cluster_rows = match &view.status {
         StatusQueryOutput::Cluster(cluster) => {
-            // Blank separator line + `Cluster:` header + tree lines.
+            // Blank separator line + `Root:` header + tree lines.
             let tree_rows = graph::styled_tree_lines(&cluster.graph).len().max(1) as u16;
             tree_rows.saturating_add(2)
         }
@@ -601,8 +760,7 @@ fn desired_inline_height(
         .saturating_add(cluster_rows)
         .saturating_add(alert_rows)
         .saturating_add(footer_rows);
-    let max_height = half_screen_height(rows);
-    desired.min(max_height).max(3).min(rows.max(1))
+    desired.max(3).min(rows.max(1))
 }
 
 // endregion
@@ -671,6 +829,7 @@ fn handle_terminal_event(
     ev: Event,
     view: &mut DynamicViewState,
     screen: &mut InlineScreen,
+    ctx: &DynamicStatusContext<'_>,
 ) -> LoopCommand {
     match ev {
         Event::Resize(_, _) => LoopCommand::Redraw,
@@ -691,10 +850,11 @@ fn handle_terminal_event(
                 }
                 KeyCode::Char('r') | KeyCode::Char('R') => LoopCommand::RefreshNow,
                 KeyCode::Char('a') | KeyCode::Char('A') => {
-                    if let Some(reference) = active_attach_reference(&view.status) {
-                        LoopCommand::Exit(DynamicExitAction::Attach(reference))
+                    if (ctx.can_attach)(&view.status) {
+                        LoopCommand::Exit(DynamicExitAction::Attach(Box::new(view.status.clone())))
                     } else {
-                        view.notice = Some("No active Velocity run available to attach".to_owned());
+                        view.notice =
+                            Some("No active server or node available to attach".to_owned());
                         LoopCommand::Redraw
                     }
                 }
@@ -729,17 +889,6 @@ fn handle_terminal_event(
         }
         _ => LoopCommand::Continue,
     }
-}
-
-/// Returns the active root [`ShimRef`] if Velocity is currently attachable (non-exited).
-fn active_attach_reference(status: &StatusQueryOutput) -> Option<ShimRef> {
-    let FullStatusOutput::Managed(full) = root_status(status) else {
-        return None;
-    };
-    if matches!(full.snapshot.state, State::Exited { .. }) {
-        return None;
-    }
-    Some(full.snapshot.reference.clone())
 }
 
 // endregion
@@ -810,7 +959,7 @@ fn render_inline_frame(
         let effective_scroll = (view.scroll as usize).min(max_scroll) as u16;
         view.scroll = effective_scroll;
 
-        let mut header_spans = vec![Span::styled("Cluster:", tui_style(Role::Important))];
+        let mut header_spans = vec![Span::styled("Root:", tui_style(Role::Important))];
         if max_scroll > 0 {
             header_spans.push(Span::styled(
                 format!(" ({} routes · scroll {}/{})", cluster.graph.children.len(), effective_scroll, max_scroll),
@@ -837,7 +986,7 @@ fn render_inline_frame(
         } else {
             areas[2]
         };
-        render_footer(frame, footer_area, view, scrollable);
+        render_footer(frame, footer_area, view, ctx, scrollable);
     } else {
         view.scroll = 0;
         let footer_rows = if area.height >= 3 { 2u16 } else { 1u16 };
@@ -858,7 +1007,7 @@ fn render_inline_frame(
         } else {
             areas[1]
         };
-        render_footer(frame, footer_area, view, false);
+        render_footer(frame, footer_area, view, ctx, false);
     }
 }
 
@@ -882,6 +1031,7 @@ fn render_footer(
     frame: &mut Frame<'_>,
     area: ratatui::layout::Rect,
     view: &DynamicViewState,
+    ctx: &DynamicStatusContext<'_>,
     scrollable: bool,
 ) {
     let muted = tui_style(Role::Muted);
@@ -894,7 +1044,7 @@ fn render_footer(
         Span::styled("Ctrl+C", key),
         Span::styled(" exit (keep running)", muted),
     ];
-    if active_attach_reference(&view.status).is_some() {
+    if (ctx.can_attach)(&view.status) {
         spans.push(Span::styled(" · ", muted));
         spans.push(Span::styled("a", key));
         spans.push(Span::styled(" attach", muted));
@@ -1003,3 +1153,185 @@ fn format_interval(duration: Duration) -> String {
 }
 
 // endregion
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        num::NonZeroU16,
+        path::PathBuf,
+    };
+
+    use kacco::{
+        operations::{
+            shim::{
+                CursorRange, FullStatusSnapshot, LaunchOrigin, LiveProcessStatus,
+                LiveRuntimeStatus, NetworkStatus, NodeObservedEndpoints, NodePortSource, NodeStage,
+                PlannedPort, RconStatus, RuntimeChannel, ServerStage, ShimRef, Snapshot,
+            },
+            status::{ClusterGraphNode, ClusterStatusGraph, ClusterTargetKind, GraphNodeFlag},
+        },
+        workspace::HostDomain,
+    };
+
+    use super::*;
+
+    fn managed_node_status(stage: NodeStage, port: u16) -> FullStatusOutput {
+        FullStatusOutput::Managed(FullStatusSnapshot {
+            snapshot: Snapshot {
+                reference: ShimRef {
+                    server: PathBuf::from("/cluster"),
+                    run_id: "root-run".to_owned(),
+                },
+                state: State::Running {
+                    runtime: RuntimeState::Node { stage },
+                },
+                channel: RuntimeChannel::Node,
+                logs: CursorRange {
+                    oldest: 0,
+                    latest: 0,
+                },
+                origin: LaunchOrigin::Direct,
+            },
+            live: Some(LiveRuntimeStatus {
+                listeners: 1,
+                process: Some(LiveProcessStatus {
+                    pid: 100,
+                    uptime_ms: 5_000,
+                    endpoints: LiveEndpoints::Node {
+                        proxy_port: Some(PlannedPort {
+                            port: NonZeroU16::new(port).unwrap(),
+                            source: NodePortSource::VelocityToml,
+                        }),
+                        network: NetworkStatus::Observed {
+                            endpoints: NodeObservedEndpoints {
+                                proxy_listen: Vec::new(),
+                            },
+                            java_listen: Vec::new(),
+                        },
+                    },
+                }),
+            }),
+        })
+    }
+
+    fn sample_cluster(child_count: usize) -> StatusQueryOutput {
+        let children = (0..child_count)
+            .map(|idx| ClusterGraphNode {
+                parent_path: PathBuf::from("/cluster"),
+                route: if idx == 0 {
+                    "lobby".to_owned()
+                } else {
+                    format!("srv-{idx}")
+                },
+                target_kind: ClusterTargetKind::Managed,
+                target: format!("/cluster/srv-{idx}"),
+                domain: Some(HostDomain::Server),
+                loader: Some("paper".to_owned()),
+                state: Some(State::Running {
+                    runtime: RuntimeState::Server {
+                        stage: ServerStage::Done,
+                        rcon: RconStatus::Connected,
+                    },
+                }),
+                stage: Some("done".to_owned()),
+                run_id: None,
+                pid: None,
+                uptime_ms: None,
+                planned_port: None,
+                planned_addr: None,
+                routed_addr: None,
+                listening: None,
+                port_policy: None,
+                on_stop: None,
+                spawned_by_parent: true,
+                origin: None,
+                flag: GraphNodeFlag::Ok,
+                drift_detail: None,
+                error: None,
+                children: Vec::new(),
+            })
+            .collect();
+        StatusQueryOutput::Cluster(ClusterStatusOutput {
+            root: managed_node_status(NodeStage::Done, 25577),
+            graph: ClusterStatusGraph {
+                root_path: PathBuf::from("/cluster"),
+                root_loader: "velocity".to_owned(),
+                root_routes: BTreeMap::new(),
+                children,
+                shared_targets: BTreeSet::new(),
+            },
+        })
+    }
+
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn framed_panel_switches_detail_block_loading_placeholder_root_badge_and_selection_highlight() {
+        let cluster = sample_cluster(2);
+        let sel = tui_selection();
+
+        let root_panel =
+            framed_panel_content(&cluster, FramedPanelFocus::Root, None, "12:00:00");
+        assert!(line_text(&root_panel.title).ends_with(" · Root · 12:00:00"));
+        let root_tree = root_panel.tree.expect("cluster should produce a tree");
+        assert!(root_tree.root_active);
+        assert_eq!(root_tree.active_row, None);
+        assert_eq!(line_text(&root_tree.root_header), "Root:");
+        assert_eq!(root_tree.root_header.style, sel);
+
+        let active_route = vec!["lobby".to_owned()];
+        let loading_panel = framed_panel_content(
+            &cluster,
+            FramedPanelFocus::Child {
+                route: &active_route,
+                details: None,
+            },
+            None,
+            "12:00:03",
+        );
+        assert_eq!(line_text(&loading_panel.title), "@lobby · 12:00:03");
+        assert_eq!(line_text(&loading_panel.detail_lines[0]), "Loading status...");
+        let loading_tree = loading_panel.tree.expect("cluster should produce a tree");
+        assert_eq!(loading_tree.active_row, Some(0));
+        assert_eq!(
+            line_text(&loading_tree.root_header),
+            "Root:  [Velocity]  Running · Done  :25577"
+        );
+        assert_eq!(loading_tree.rows[0].style, sel);
+
+        let focused_details = vec![
+            vec![
+                StyledSegment::role(Role::Success, "Running"),
+                StyledSegment::plain(" "),
+                StyledSegment::role(Role::Muted, "·"),
+                StyledSegment::plain(" "),
+                StyledSegment::role(Role::Normal, "Done"),
+            ],
+            vec![
+                StyledSegment::role(Role::Muted, "Server:    "),
+                StyledSegment::role(Role::Normal, "/tmp/lobby"),
+            ],
+        ];
+        let child_panel = framed_panel_content(
+            &cluster,
+            FramedPanelFocus::Child {
+                route: &active_route,
+                details: Some(focused_details),
+            },
+            None,
+            "12:00:05",
+        );
+        assert_eq!(
+            line_text(&child_panel.title),
+            "Running · Done · @lobby · 12:00:05"
+        );
+        assert_eq!(line_text(&child_panel.detail_lines[0]), "Server:    /tmp/lobby");
+        let child_tree = child_panel.tree.expect("cluster should produce a tree");
+        assert_eq!(child_tree.active_row, Some(0));
+        assert_eq!(child_tree.rows[0].style, sel);
+        assert_ne!(child_tree.rows[1].style, sel);
+    }
+}

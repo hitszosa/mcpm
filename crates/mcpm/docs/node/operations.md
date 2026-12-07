@@ -5,9 +5,9 @@ Operational commands for running, inspecting, reloading, and automating a manage
 Every command on this page works in two equivalent ways:
 
 - **Explicit (`mcpm node <cmd>`)**: strictly requires the target to be a Velocity Node workspace and exposes only Node-compatible options.
-- **Auto-routed (`mcpm <cmd>`)**: detects whether the target on the Host is a Minecraft Server or a Velocity Node automatically; passing Minecraft-only options (such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, `--mirror-timeout`, `-r`/`--require-rcon`, or `-u rcon`) against a Velocity Node returns an explicit error, while Velocity-only commands/flags (`reload`, `--no-cluster`, `--no-graph`, `status -d`/`--dynamic`) return an explicit error on a Minecraft Server.
+- **Auto-routed (`mcpm <cmd>`)**: detects whether the target on the Host is a Minecraft Server or a Velocity Node automatically; passing Minecraft-only options (such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, `--mirror-timeout`, `-r`/`--require-rcon`, or `-u rcon`) against a Velocity Node returns an explicit error, while Velocity-only commands/flags (`reload`, `--no-cluster`, `--no-graph`, `status -d`/`--dynamic`, `stop -w all`) return an explicit error on a Minecraft Server.
 
-Operational commands select the target workspace with positional `[PATH]` (except `exec`, which uses `-s`, `--server <PATH>`; all default to `.`), support `@route[/subroute...]` cluster child selectors when run inside a running cluster node, and inherit common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` (see [README](../README.md#common-options)).
+Operational commands select the target workspace with positional `[PATH]` (except `exec`, which uses `-s`, `--server <PATH>`; all default to `.`), support `@route[/subroute...]` static topology cluster child selectors inside a cluster node directory (without requiring ancestor Velocity nodes to be running), and inherit common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` (see [README](../README.md#common-options)).
 
 [简体中文](../../docs-zh/node/operations.md)
 
@@ -55,51 +55,63 @@ mcpm --ssh 'ssh user@host' node launch /srv/velocity -D -w done
 - **Transient overrides**: `-j`, `-m`, `-G`, `-p`, `-E`, and `-O` apply to the current launch only and never modify `node.toml` or `velocity.toml`.
 - **Command channel**: Velocity proxies always use Java `stdin` (no RCON).
 - **Cluster orchestration**: when `[cluster]` is present in `node.toml` (and `--no-cluster` is not passed), `launch` validates this node first, resolves and starts direct `[cluster.servers]` children recursively (supporting nested Velocity nodes and shared DAG children while intercepting cycles), synchronizes `velocity.toml` and `.mcpm/run/cluster-state.json`, and then launches Velocity. Each started child runs as an independent managed process with its `LaunchOrigin` recorded as `cluster`. If an individual child fails to start, sibling children are not rolled back; a non-fatal cluster warning is printed to stderr and you can fix the child and run `reload`.
+- **Launching a child via `@route`**: `mcpm launch @<route>` (or `mcpm node launch @<subnode>` for nested Velocity sub-nodes) applies the parent node's `[cluster]` port policy and syncs its `velocity.toml` (even when the parent Velocity node is stopped; only transitional parent states `Stopping`/`Killing`/`Restarting` are rejected). Unless `-D`/`--detach` is passed, it enters the global cluster `attach` session anchored at `Root` and pre-focused on `@<route>`.
 - **Startup progress**: preparation steps (reading `node.toml`, checking Java, orchestrating cluster children, starting Java) write to stderr so stdout stays clean. Pressing `Ctrl+C` during preparation cancels before Java spawns.
 
 ---
 
 ## `mcpm node attach`
 
-Connects to an already running Velocity node to view live logs and status and send console commands interactively.
+Connects to an already running Velocity node or cluster to view live logs and status, switch active focus across cluster subservers, and send console commands interactively.
 
 ```text
 mcpm node attach [OPTIONS] [PATH]
 ```
 
-If the node has exited, `attach` returns an error; start a new instance with `launch`.
+- Passing `@route[/subroute...]` opens the global cluster `attach` session anchored at `Root` and pre-focused on that child (use a regular path such as `./lobby` to attach standalone to a single server).
+- Passing the cluster root path connects to `Root` when open, or falls back to the first open managed child in `Root:` tree order if `Root` has exited; fails only when `Root` and all managed children are closed.
+- Whenever the currently monitored server closes (via `Ctrl+C`, `@stop`, `@kill`, crash, or console shutdown), `attach` prints its `Exit` card and automatically falls back to `Root` (if open), then the first open managed child in top-to-bottom DFS order, exiting once all cluster servers have closed.
 
 ### Options
 
 | Option | Description |
 | --- | --- |
 | `[PATH]` | Registered Velocity node directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
-| `-n`, `--history-lines <LINES>` | Number of recent log lines to replay before live output. Defaults to terminal height (or `24`). Pass `0` to disable replay. |
+| `-n`, `--history-lines <LINES>` | Maximum recent log lines to replay on connect or focus switch. Defaults to terminal height (or `24`). Pass `0` to disable replay. |
 | `--no-ui` | Use Console/Raw output instead of the Inline TUI. |
 | `--input-height <LINES>` | Initial TUI input height (minimum `3`, default `4`). |
 
 ### Built-in commands and signals
 
+In Velocity cluster sessions, **omitting an optional target always addresses the currently monitored focus**, while `root` or `/` explicitly addresses the cluster root (`root` is reserved in `node.toml` `[cluster.servers]`):
+
 | Input | Behavior |
 | --- | --- |
-| `@detach`, `Ctrl+D`, stdin EOF | Disconnect this client while keeping Velocity running. |
-| `@stop` | Send `shutdown` to stop Velocity gracefully (or cancel a pending auto-restart). |
-| `@kill` | Force-terminate Java immediately (or cancel a pending auto-restart). |
+| `@detach`, `Ctrl+D`, stdin EOF | Disconnect this client while keeping servers running in the background. |
+| `@status [target]` | Render a framed `Status` card (or Raw TSV on stderr in Raw mode) for the active focus (no arg), `root`/`/`, or a specified subserver. |
+| `@launch <target>` | Launch `root`/`/` or a cluster subserver asynchronously in the background using the cluster's port/route policy (Velocity Node sessions only). |
+| `@stop [target]` | With no argument, gracefully stop the active focus (or cancel its auto-restart); with `root`/`/` or a subserver, dispatch graceful stop asynchronously to that target. |
+| `@kill [target]` | With no argument, force-kill the active focus (or cancel its auto-restart); with `root`/`/` or a subserver, force-kill that target asynchronously. |
+| `@switch <target>` | Switch active monitored focus to `root`/`/` or an open subserver (Velocity Node sessions only). Returning to a previously viewed run replays only unseen lines since leaving (capped to `history_lines`), with zero duplicates. |
+| `Option+↑/↓` (macOS) / `Alt+↑/↓` (Windows/Linux) | Quick-cycle active focus up/down across open cluster servers in `Root:` tree order in TUI mode (Velocity Node sessions only). |
 | `@speed` | Toggle compact/full transfer rate display in TUI, or print a one-off snapshot in Console/Raw. |
 | `@debug <var> <true\|false>` | Toggle display debug variables. |
-| `@@<command>` | Send a built-in command name literally to Velocity stdin. |
-| `Ctrl+C` | First press sends `shutdown` (or cancels a pending auto-restart); pressing `Ctrl+C` again while stopping force-kills Java. |
+| `@@<command>` | Send a built-in command name literally to the active focus. |
+| `Ctrl+C` | First press sends graceful stop to the currently monitored focus (or cancels its pending auto-restart); pressing `Ctrl+C` again while stopping force-kills it. |
 
 Multiple clients can attach simultaneously; commands execute in order and results triggered by another client are labeled `Executed by another Listener`.
 
-In Inline TUI mode, Velocity `attach` also displays a **framed dynamic status panel** between live logs and the input area (top-to-bottom order: **Logs → Framed Dynamic Status → Input Box**), auto-sized to the node/cluster status lines and refreshed in the background.
+In Inline TUI mode, Velocity cluster `attach` displays a **framed dynamic status panel** between live logs and the input area (top-to-bottom order: **Logs → Restart Countdown (if any) → Framed Dynamic Status → Input Box**):
+
+- Expands naturally to fit content up to available terminal height (no artificial half-screen cap; large clusters scroll automatically around the highlighted active row).
+- The top detail block follows the currently monitored server, while the `Root:` tree below highlights the entire monitored row across the panel width (and shows a compact single-line `Root` badge on the `Root:` header when monitoring a child).
 
 ### Command hints (Inline TUI)
 
 In Inline TUI mode, nonblank input shows command completion and syntax hints for:
 
-- **Built-in `@` commands**: `@detach`, `@stop`, `@kill`, `@speed`, and `@debug`.
-- **Fixed Velocity console commands** (no leading `/`): `velocity` (`plugins`, `info`, `reload`, `dump`, `heap`), `shutdown [reason]`, `glist [all]`, and `send <player|all> <server>`. Player-only `server` and internal `velocity:callback` are omitted; plugin-added commands can still be typed and sent directly. Typing a leading `/` displays a warning that Velocity does not support `/`, and `Tab` completion automatically strips it.
+- **Built-in `@` commands**: `@detach`, `@status [target]`, `@launch <target>`, `@stop [target]`, `@kill [target]`, `@switch <target>`, `@speed`, and `@debug`, with live dynamic target completion (`root`, `/`, and managed subserver routes) populated from the cluster status snapshot.
+- **Host console commands**: hot-swapped automatically on `@switch` — Velocity console hints (`velocity`, `shutdown`, `glist`, `send`, flagging and stripping leading `/`) when focused on a Velocity Node, and Minecraft `help` / `gamerule` hints when focused on a Minecraft Server child.
 
 ---
 
@@ -116,9 +128,9 @@ mcpm node status [OPTIONS] [PATH]
 | Option | Description |
 | --- | --- |
 | `[PATH]` | Registered Velocity node directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
-| `-d`, `--dynamic` | Continuously poll and display live Velocity / cluster status in a half-screen inline TUI (or Console/Raw stream) (Velocity Node only; rejected on Minecraft Server workspaces). |
+| `-d`, `--dynamic` | Continuously poll and display live Velocity / cluster status in an inline TUI (or Console/Raw stream) (Velocity Node only; rejected on Minecraft Server workspaces). |
 | `--interval <DURATION>` | Polling delay between completed dynamic status snapshots (default `1s`, minimum `100ms`; requires `-d`/`--dynamic`). |
-| `--no-ui` | Use timestamped Console snapshots instead of the half-screen inline TUI in `-d`/`--dynamic` mode. |
+| `--no-ui` | Use timestamped Console snapshots instead of the inline TUI in `-d`/`--dynamic` mode. |
 | `--no-graph` | Skip `[cluster]` topology traversal and show only this Velocity node's single-instance status (rejected on Minecraft Server workspaces). |
 | `-H`, `--headers` | Include the header row in Raw output (first frame only in `--dynamic` mode); ignored in Console/TUI. |
 
@@ -136,11 +148,11 @@ mcpm --ssh 'ssh user@host' node status /srv/velocity
 
 When `-d`/`--dynamic` is passed, mcpm polls `status.query` with fixed delay `--interval` (default `1s`, minimum `100ms`) after each completed snapshot:
 
-- **TUI mode (default on TTY)**: renders the exact borderless `mcpm status` layout refreshed in-place inside an auto-sized inline viewport (preserving existing terminal scrollback above without switching to the alternate screen, capped at half screen with scrolling when the `[cluster]` tree overflows) and displays the last refresh timestamp on the header line.
+- **TUI mode (default on TTY)**: renders the exact borderless `mcpm status` layout refreshed in-place inside an auto-sized inline viewport (preserving existing terminal scrollback above without switching to the alternate screen, expanding up to full terminal height with scrolling when the `[cluster]` tree overflows) and displays the last refresh timestamp on the header line.
   - `q` / `Esc` / `Ctrl+C`: exit dynamic monitoring while keeping Velocity running in the background (never triggers shutdown).
-  - `a`: cleanly tear down the inline viewport and transition directly into interactive `attach` for the active Velocity run.
+  - `a`: cleanly tear down the inline viewport and transition directly into interactive cluster `attach` (focusing `Root` when open, or the first open managed child).
   - `r`: refresh status immediately.
-  - `Up` / `Down` / `j` / `k` / `PgUp` / `PgDn` / `Home` / `End`: scroll the cluster topology tree when taller than half screen.
+  - `Up` / `Down` / `j` / `k` / `PgUp` / `PgDn` / `Home` / `End`: scroll the cluster topology tree when taller than the terminal.
 - **Console mode (`--no-ui` on TTY)**: prints timestamped Console snapshots separated by a divider line until `Ctrl+C`.
 - **Raw mode (`--raw` or piped stdout)**: streams blank-line-separated TSV frames (17-column cluster table or 13-column single-instance row with `--no-graph`), emitting `-H`/`--headers` on the first frame only, and exits cleanly on `Ctrl+C` or broken pipe.
 
@@ -195,7 +207,7 @@ When `[cluster]` is not configured or `--no-graph` is passed, `--raw` or redirec
 
 When `[cluster]` is configured in `node.toml` and `--no-graph` is omitted, `status` performs an on-demand read-only DFS traversal of the cluster:
 
-- **Console mode**: renders the root Velocity node block followed by a `Cluster:` tree showing each route's loader badge, lifecycle state/stage, planned or routed address, port policy (`(inherit)`, `(auto)`, or `(<port>)`), and diagnostic tags:
+- **Console mode**: renders the root Velocity node block followed by a `Root:` tree showing each route's loader badge, lifecycle state/stage, planned or routed address, port policy (`(inherit)`, `(auto)`, or `(<port>)`), and diagnostic tags:
   - `[owned]` / `[keep]` / `[always]`: effective `onStop` policy for managed children.
   - `[shared]` / `[shared ↑]`: first expanded vs folded duplicate occurrence of a shared DAG target.
   - `[drift: <detail>]`: child's live planned address diverges from the parent's `velocity.toml` route.
@@ -314,14 +326,25 @@ mcpm node stop [OPTIONS] [PATH]
 | Option | Description |
 | --- | --- |
 | `[PATH]` | Registered Velocity node directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
-| `-W`, `--no-wait` | Return immediately after dispatching `shutdown` without waiting for exit. |
-| `-t`, `--timeout <DURATION>` | Maximum wait duration (for example `30s`, `2m`, `1m30s`, `500ms`, or plain seconds `30`). |
-| `--kill-on-timeout` | Escalate to force-kill when `--timeout` expires. Requires `-t`. |
+| `-w`, `--wait <MODE>` | Wait mode: `all` (default; wait for Velocity and all cluster subnodes stopped by `onStop` policies), `self` (wait only for this Velocity node), or `none` (return immediately after dispatching `shutdown`). |
+| `-W`, `--no-wait` | Shorthand for `--wait none`: return immediately after dispatching `shutdown` without waiting for exit. Conflicts with `-w`, `-t`, and `--kill-on-timeout`. |
+| `-t`, `--timeout <DURATION>` | Maximum total wait duration (for example `30s`, `2m`, `1m30s`, `500ms`, or plain seconds `30`). Conflicts with `-W` and `-w none`. |
+| `--kill-on-timeout` | Escalate remaining unexited targets to force-kill when `--timeout` expires. Requires `-t`. |
 
-- Waits until Java reaches `Exited` by default.
-- Idempotent: exits `0` when the node is already stopped or has no managed run.
-- **Cluster child shutdown**: when a Velocity node with `[cluster]` stops gracefully (or cancels a pending auto-restart), its shim applies the recorded `onStop` policy for each direct managed child (`keep` skips, `owned` stops only children spawned by this Velocity run, `always` stops running children regardless of origin) via non-blocking graceful stop dispatch. `[[restart_on]]` respawns do not stop children.
-- `Ctrl+C` stops waiting with exit code `130` without escalating to kill.
+### Examples
+
+```sh
+mcpm node stop ./proxy
+mcpm stop ./proxy -w self
+mcpm node stop ./proxy -t 60s --kill-on-timeout
+```
+
+### Behavior
+
+- **Live wait progress and detach**: terminal stderr displays the servers currently waiting to exit and clears automatically on completion, leaving a concise summary line on stdout without per-subnode exit listings. Pressing `Ctrl+C` detaches from waiting with exit code `130` while shutdown continues in the background, without escalating to kill.
+- **Idempotency and resumption**: exits `0` when the node (and, in `all` mode, its cascaded subnodes) is already stopped or has no managed run; if Velocity has already exited while cascaded subnodes are still stopping, running `stop -w all` resumes waiting for the remaining subnodes.
+- **Cluster child shutdown**: when a Velocity node with `[cluster]` stops gracefully (or cancels a pending auto-restart), it applies the recorded `onStop` policy for each direct managed child (`keep` leaves running, `owned` stops only children spawned by this Velocity run, `always` stops running children regardless of origin). `[[restart_on]]` respawns do not stop children.
+- **Timeout reporting**: exceeding `--timeout` without `--kill-on-timeout` fails and lists every server that has not exited on stderr; with `--kill-on-timeout`, timed-out targets are listed on stderr and escalated to force-kill (if the root Velocity node itself is force-killed on timeout, child servers are not stopped).
 
 ---
 

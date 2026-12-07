@@ -105,6 +105,7 @@ struct Runtime {
     commands: AsyncMutex<CommandLane>,
     output: watch::Receiver<()>,
     status: watch::Sender<()>,
+    teardown_done: watch::Sender<bool>,
     command_updates: watch::Sender<()>,
     control: Notify,
     pipe_closed: Notify,
@@ -188,6 +189,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
     let (generation, command_io, spawned, domain_init) = spawn(&plan, configuration, 0)?;
     let (log_updates, output) = watch::channel(());
     let (status, _) = watch::channel(());
+    let (teardown_done, _) = watch::channel(false);
     let (command_updates, _) = watch::channel(());
     let runtime = Arc::new(Runtime {
         reference: ShimRef {
@@ -218,6 +220,7 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
         commands: AsyncMutex::new(CommandLane::new(history, command_io)),
         output,
         status,
+        teardown_done,
         command_updates,
         control: Notify::new(),
         pipe_closed: Notify::new(),
@@ -335,9 +338,15 @@ pub(super) async fn start(bootstrap: Bootstrap) -> Result<()> {
     };
     // Final tail lives in a bounded receipt, not an empty resident shim.
     drop(listener);
-    if matches!(runtime.mode, RuntimeMode::Node) && graceful_shutdown_triggered {
-        cluster_state::shutdown_children(&directory, &record.reference.run_id).await;
+    if matches!(runtime.mode, RuntimeMode::Node) {
+        cluster_state::finalize_shutdown(
+            &directory,
+            &record.reference.run_id,
+            graceful_shutdown_triggered,
+        )
+        .await;
     }
+    runtime.teardown_done.send_replace(true);
     let _ = tokio::time::timeout(shim_config.timeouts.drain_on_exit, async {
         while requests.join_next().await.is_some() {}
     })

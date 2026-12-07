@@ -7,13 +7,28 @@ use clap::Args;
 
 mod connection;
 
-/// Connected Host executor and resolved workspace target (with optional direct cluster parent
-/// metadata when addressed through `@route[/subroute...]`).
+/// Full cluster resolution metadata produced when a CLI command addresses `@route[/subroute...]`.
+#[derive(Debug, Clone)]
+pub(crate) struct ClusterSelection {
+    /// Canonical root Velocity Node workspace path where `@route...` resolution began.
+    pub(crate) root: PathBuf,
+    /// Remote display identity anchored at `root` when connected through a registered Remote root.
+    pub(crate) root_remote: Option<crate::server::RemoteInfo>,
+    /// Canonical matched route segments from `root` to the resolved child target.
+    pub(crate) route_path: Vec<String>,
+    /// Direct parent Velocity Node and route key required by cluster-aware `shim::Launch`.
+    pub(crate) direct_child: kacco::operations::cluster::ClusterChildRef,
+    /// Validated domain (`Server` or `Node`) of the resolved target child.
+    pub(crate) target_domain: kacco::workspace::HostDomain,
+}
+
+/// Connected Host executor and resolved workspace target (with optional cluster selection metadata
+/// when addressed through `@route[/subroute...]`).
 pub(crate) struct ResolvedWorkspace {
     pub(crate) executor: kacco_exec::service::Executor,
     pub(crate) path: PathBuf,
     pub(crate) remote: Option<crate::server::RemoteInfo>,
-    pub(crate) cluster_child: Option<kacco::operations::cluster::ClusterChildRef>,
+    pub(crate) cluster_selection: Option<ClusterSelection>,
 }
 
 #[derive(Args, Debug, Default)]
@@ -124,7 +139,7 @@ impl SshArgs {
     /// against the current workspace root (`.` on the local or Remote/SSH host).
     pub(crate) async fn connect_workspace(&self, path: PathBuf) -> Result<ResolvedWorkspace> {
         if let Some(selector) = kacco::operations::cluster::parse_child_selector(&path)? {
-            let (executor, root, mut remote) =
+            let (executor, root, mut root_remote) =
                 self.create_executor(Some(PathBuf::from("."))).await?;
             let root = root.unwrap_or_else(|| PathBuf::from("."));
             let resolved = executor
@@ -136,15 +151,26 @@ impl SshArgs {
                     },
                 )
                 .await?;
+            if let Some(info) = &mut root_remote {
+                info.path = resolved.root.display().to_string();
+            }
+            let mut remote = root_remote.clone();
             if let Some(info) = &mut remote {
                 info.path = resolved.target.display().to_string();
             }
-            let cluster_child = resolved.child_ref();
+            let direct_child = resolved.child_ref();
+            let cluster_selection = ClusterSelection {
+                root: resolved.root,
+                root_remote,
+                route_path: resolved.route_path,
+                direct_child,
+                target_domain: resolved.domain,
+            };
             return Ok(ResolvedWorkspace {
                 executor,
                 path: resolved.target,
                 remote,
-                cluster_child: Some(cluster_child),
+                cluster_selection: Some(cluster_selection),
             });
         }
 
@@ -154,7 +180,7 @@ impl SshArgs {
             executor,
             path,
             remote,
-            cluster_child: None,
+            cluster_selection: None,
         })
     }
 }

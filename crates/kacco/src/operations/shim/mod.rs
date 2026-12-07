@@ -31,6 +31,8 @@ use crate::{
 
 mod model;
 pub use model::*;
+mod stop;
+pub use stop::*;
 
 pub struct Launch;
 impl Operation for Launch {

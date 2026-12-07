@@ -32,16 +32,18 @@ fn after_help() -> clap::builder::StyledStr {
 }
 
 #[derive(Args, Debug)]
-#[command(
-    defer(|command| crate::help::grouped(command, &[
-        "Global options",
-        "Mode options",
-        "Loading options",
-        "Filter",
-        "Style options",
-    ])),
-    after_help = after_help()
-)]
+#[command(defer(|command| {
+    crate::help::Layout::new()
+        .arg_headings(&[
+            "Global options",
+            "Mode options",
+            "Loading options",
+            "Filter",
+            "Style options",
+        ])
+        .footer(after_help())
+        .apply(command)
+}))]
 pub(super) struct ListArgs {
     /// Mod files or directories; append paths from stdin, one per line. Defaults to . when empty.
     #[arg(value_name = "PATH", num_args = 0..)]

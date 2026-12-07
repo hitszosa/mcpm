@@ -147,7 +147,7 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 
 校验与行为规则：
 
-- 路由键名不得为空、不得为保留名 `try`（大小写不敏感），且同层不得存在仅 ASCII 大小写不同的重复键。
+- 路由键名不得为空、不得为保留名 `try` 或 `root`（大小写不敏感），且同层不得存在仅 ASCII 大小写不同的重复键。
 - 同一 `[cluster.servers]` 下多个键指向同一规范工作区路径时，其生效的 `port`、`onStop` 以及（当 `port = "auto"` 时）有效 `portRange` 策略必须一致。
 - `onStop` 策略仅在父节点**优雅停机**（`mcpm stop`、`@stop`、`Ctrl+C` 或取消待执行重启）时触发：
   - `"keep"`：放生，不对子服做任何操作。

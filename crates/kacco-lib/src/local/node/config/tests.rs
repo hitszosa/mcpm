@@ -515,6 +515,11 @@ game = { path = "../game", port = "auto", portRange = "32000-32010" }
             "reserved",
         ),
         (
+            "reserved root key",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nRoot = { address = '127.0.0.1:25565' }\n",
+            "reserved",
+        ),
+        (
             "ascii case collision",
             "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nlobby = { address = '127.0.0.1:25565' }\nLobby = { address = '127.0.0.1:25566' }\n",
             "ASCII case",

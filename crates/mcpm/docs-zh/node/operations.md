@@ -5,9 +5,9 @@
 本页所有命令均支持两种等价调用方式：
 
 - **显式节点命令（`mcpm node <命令>`）**：严格要求目标为 Velocity 节点工作区，仅暴露适用于节点的选项。
-- **顶层自动路由（`mcpm <命令>`）**：自动识别目标 Host 目录是 Minecraft 服务端还是 Velocity 节点；若对 Velocity 节点传入 Minecraft 专属选项（如 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout`、`-r`/`--require-rcon` 或 `-u rcon`），会明确报错拒绝；同样，对 Minecraft 服务端使用 Velocity 专属命令/选项（`reload`、`--no-cluster`、`--no-graph`、`status -d`/`--dynamic`）也会明确报错拒绝。
+- **顶层自动路由（`mcpm <命令>`）**：自动识别目标 Host 目录是 Minecraft 服务端还是 Velocity 节点；若对 Velocity 节点传入 Minecraft 专属选项（如 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout`、`-r`/`--require-rcon` 或 `-u rcon`），会明确报错拒绝；同样，对 Minecraft 服务端使用 Velocity 专属命令/选项（`reload`、`--no-cluster`、`--no-graph`、`status -d`/`--dynamic`、`stop -w all`）也会明确报错拒绝。
 
-运维命令使用位置参数 `[PATH]` 指定目标工作区（仅 `exec` 使用 `-s` / `--server <PATH>`；均默认 `.`），在运行中的集群节点目录内支持 `@route[/subroute...]` 子节点选择器，并继承全局选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs`（见[总览](../README.md#通用选项)）。
+运维命令使用位置参数 `[PATH]` 指定目标工作区（仅 `exec` 使用 `-s` / `--server <PATH>`；均默认 `.`），在集群节点目录内支持 `@route[/subroute...]` 静态拓扑子节点选择器（不要求沿途父级 Velocity 节点处于运行态），并继承全局选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs`（见[总览](../README.md#通用选项)）。
 
 [English](../../docs/node/operations.md)
 
@@ -55,51 +55,63 @@ mcpm --ssh 'ssh user@host' node launch /srv/velocity -D -w done
 - **临时覆盖不落盘**：`-j`、`-m`、`-G`、`-p`、`-E` 与 `-O` 仅作用于本次启动，不改写 `node.toml` 或 `velocity.toml`。
 - **命令通道**：Velocity 代理始终通过 Java `stdin` 发送命令（不启用 RCON）。
 - **集群递归编排**：当 `node.toml` 配置了 `[cluster]` 且未传入 `--no-cluster` 时，`launch` 先校验本节点状态与端口，再单层递归校验并拉起直接 `[cluster.servers]` 子服（支持多层嵌套 Velocity 与共享 DAG 子服并自动拦截环路），随后同步 `velocity.toml` 与 `.mcpm/run/cluster-state.json` 并启动当前 Velocity。每个被拉起的子服仍作为完全独立的托管进程运行，并在运行状态中记录 `cluster` 来源。单个子服启动失败时不回滚已启动的兄弟子服，而是在 stderr 输出非致命集群告警；修复后执行 `reload` 即可幂等补齐。
+- **按 `@route` 启动子服**：在集群目录内运行 `mcpm launch @<route>`（或针对嵌套 Velocity 子节点运行 `mcpm node launch @<subnode>`）会遵循父节点 `[cluster]` 端口策略并同步父节点 `velocity.toml`（即使父节点当前已停止也可执行，仅在父节点处于 `Stopping`/`Killing`/`Restarting` 瞬态时拦截）；未传 `-D` 时自动进入以集群根节点 `Root` 为锚点的全局 `attach` 会话并聚焦该子服。
 - **启动进度**：准备阶段（读取 `node.toml`、检查 Java、编排集群子服、拉起进程）的进度输出到 stderr，不污染 stdout；准备阶段按 `Ctrl+C` 会在启动 Java 前取消。
 
 ---
 
 ## `mcpm node attach`
 
-连接到正在运行的 Velocity 节点，查看实时日志与状态并交互发送控制台命令。
+连接到正在运行的 Velocity 节点或集群，查看实时日志与状态、在子服间热切换监视焦点并交互发送控制台命令。
 
 ```text
 mcpm node attach [OPTIONS] [PATH]
 ```
 
-节点已退出时 `attach` 报错；请使用 `launch` 启动新实例。
+- 传入 `@route[/subroute...]` 时打开以集群根节点 `Root` 为锚点的全局 `attach` 会话，并将初始焦点切至目标子服（单独直连单服请传入普通路径，如 `./lobby`）。
+- 传入集群根路径时，若 `Root` 已退出但仍有未关闭的受管子服，自动接入 `Root:` 拓扑树中第一个未关闭子服；仅当 `Root` 与全部受管子服均已关闭时报错退出。
+- 运行中任意当前监视的服务器退出（包括 `Ctrl+C`、`@stop`、`@kill`、崩溃或控制台停服）时，先输出其 `Exit` 报告卡，再自动退回至 `Root`（若 `Root` 仍未关闭），否则按 `Root:` 拓扑树自上而下 DFS 切入下一个未关闭的受管子服，直至全部关闭后退出。
 
 ### 选项
 
 | 选项 | 说明 |
 | --- | --- |
 | `[PATH]` | 已登记的 Velocity 节点目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
-| `-n`, `--history-lines <LINES>` | 连接时回放的历史日志行数；默认终端高度（不可用时 `24`），传 `0` 禁用回放。 |
+| `-n`, `--history-lines <LINES>` | 连接或切换焦点时回放的历史日志行数上限；默认终端高度（不可用时 `24`），传 `0` 禁用回放。 |
 | `--no-ui` | 使用 Console/Raw 输出，不启用 Inline TUI。 |
 | `--input-height <LINES>` | TUI 输入区初始高度（最小 `3`，默认 `4`）。 |
 
 ### 内置指令与信号
 
+在 Velocity 集群会话中，**参数留空统一表示当前监视焦点**，显式指定集群根节点使用 `root` 或 `/`（`root` 为 `node.toml` `[cluster.servers]` 保留关键字）：
+
 | 输入 | 行为 |
 | --- | --- |
-| `@detach`、`Ctrl+D`、stdin EOF | 断开当前客户端连接，Velocity 继续在后台运行。 |
-| `@stop` | 发送 `shutdown` 优雅停止 Velocity（或取消待执行的自动重启）。 |
-| `@kill` | 立即强制终止 Java 进程（或取消待执行的自动重启）。 |
+| `@detach`、`Ctrl+D`、stdin EOF | 断开当前客户端连接，服务器继续在后台运行。 |
+| `@status [target]` | 以带框 `Status` 卡片（Raw 模式输出至 stderr）展示当前监视焦点（留空）、`root`/`/` 或指定子服的实时状态。 |
+| `@launch <target>` | 异步在后台启动 `root`/`/` 或指定子服，遵循集群端口与路由策略（仅 Velocity 集群会话可用）。 |
+| `@stop [target]` | 留空时向当前监视焦点发送优雅停机（或取消自动重启）；指定 `root`/`/` 或子服时异步向该目标发送优雅停机。 |
+| `@kill [target]` | 留空时强杀当前监视焦点（或取消自动重启）；指定 `root`/`/` 或子服时异步强杀该目标。 |
+| `@switch <target>` | 热切换监视焦点至 `root`/`/` 或指定运行中子服（仅 Velocity 集群会话可用）。切回曾浏览过的实例时仅增量补播离开期间的新增日志（最多 `history_lines` 行），零重复刷屏。 |
+| `Option+↑/↓`（macOS）/ `Alt+↑/↓`（Windows/Linux） | 在 TUI 集群会话中按 `Root:` 拓扑树顺序快速上下循环切换至其他未关闭的服务器（仅 Velocity 集群会话可用）。 |
 | `@speed` | 在 TUI 中切换精简/完整速率展示；在 Console/Raw 下输出单次快照。 |
 | `@debug <var> <true\|false>` | 切换界面显示调试变量。 |
-| `@@<命令>` | 将内置指令名按原样文本发送到 Velocity stdin。 |
-| `Ctrl+C` | 首次按下发送 `shutdown`（或取消待执行的自动重启）；停机期间再次按下立即强杀 Java。 |
+| `@@<命令>` | 将内置指令名按原样文本发送到当前监视焦点。 |
+| `Ctrl+C` | 首次按下向当前监视焦点发送优雅停机（或取消其待执行的自动重启）；停机期间再次按下立即强杀该焦点进程。 |
 
 支持多客户端同时连接；命令按序执行，其他客户端触发的回执会标注 `Executed by another Listener`。
 
-在 Inline TUI 模式下，Velocity `attach` 会在实时日志与输入框之间默认展示**带边框的动态状态面板**（自上而下顺序：**日志 → 动态状态面板 → 输入框**），按节点与集群行数自适应高度并在后台定期刷新。
+在 Inline TUI 模式下，Velocity 集群 `attach` 会在实时日志与输入框之间默认展示**带边框的动态状态面板**（自上而下顺序：**日志 → 重启倒计时（如存在） → 动态状态面板 → 输入框**）：
+
+- 面板按内容自然伸展（不设人为半屏上限，仅受终端实际可用高度约束；超长集群自动围绕高亮监视行滚动）。
+- 上半部分详情块跟随当前监视焦点展示；下半部分 `Root:` 拓扑树以整行高亮背景标注当前监视的节点（聚焦子服时，`Root:` 标题行右侧附带根代理紧凑状态摘要）。
 
 ### 命令提示（Inline TUI）
 
 在 Inline TUI 模式下，输入非空文本时会展示命令补全与语法提示：
 
-- **内置 `@` 指令**：`@detach`、`@stop`、`@kill`、`@speed`、`@debug`。
-- **Velocity 固定控制台命令**（不带前导 `/`）：`velocity`（`plugins`、`info`、`reload`、`dump`、`heap`）、`shutdown [reason]`、`glist [all]`、`send <player|all> <server>`。玩家专属的 `server` 与内部 `velocity:callback` 不列入控制台提示；插件新增的命令仍可直接输入并发送。输入前导 `/` 时会提示 Velocity 不支持 `/`，按 `Tab` 自动补全时会自动消除该 `/`。
+- **内置 `@` 指令**：`@detach`、`@status [target]`、`@launch <target>`、`@stop [target]`、`@kill [target]`、`@switch <target>`、`@speed`、`@debug`，目标参数（`root`、`/` 及受管子服路由）实时从集群状态快照动态补全。
+- **宿主控制台命令**：随 `@switch` 焦点自动热切换——聚焦 Velocity 节点时提供固定控制台提示（`velocity`、`shutdown`、`glist`、`send`，自动识别并去除前导 `/`），聚焦 Minecraft 子服时自动切换为 Minecraft `help` / `gamerule` 提示。
 
 ---
 
@@ -116,9 +128,9 @@ mcpm node status [OPTIONS] [PATH]
 | 选项 | 说明 |
 | --- | --- |
 | `[PATH]` | 已登记的 Velocity 节点目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
-| `-d`, `--dynamic` | 持续轮询并以半屏内联 TUI（或 Console/Raw 流）动态展示 Velocity 与集群状态（仅限 Velocity 节点；对 Minecraft 服务端报错拒绝）。 |
+| `-d`, `--dynamic` | 持续轮询并以内联 TUI（或 Console/Raw 流）动态展示 Velocity 与集群状态（仅限 Velocity 节点；对 Minecraft 服务端报错拒绝）。 |
 | `--interval <DURATION>` | 两次动态状态轮询完成后的固定间隔（默认 `1s`，最小 `100ms`；要求配合 `-d`/`--dynamic`）。 |
-| `--no-ui` | 在 `-d`/`--dynamic` 模式下禁用半屏内联 TUI，改为 Console 时间戳快照流。 |
+| `--no-ui` | 在 `-d`/`--dynamic` 模式下禁用内联 TUI，改为 Console 时间戳快照流。 |
 | `--no-graph` | 跳过 `[cluster]` 拓扑遍历，仅输出当前 Velocity 节点的单实例状态（对 Minecraft 服务端报错拒绝）。 |
 | `-H`, `--headers` | 在 Raw 模式下输出表头（`--dynamic` 模式仅在首帧输出）；Console/TUI 下忽略。 |
 
@@ -136,11 +148,11 @@ mcpm --ssh 'ssh user@host' node status /srv/velocity
 
 传入 `-d`/`--dynamic` 后，mcpm 在每次查询完成后按固定延迟 `--interval`（默认 `1s`，最小 `100ms`）持续轮询 `status.query`：
 
-- **TUI 模式（TTY 默认）**：不加外框，直接以与静态 `mcpm status` 一致的原样排版在自适应高度的内联视口中原地刷新（不切入备用屏幕，保留终端上方已有历史输出；高度随节点与 `[cluster]` 行数自动调整，上限为半屏并在超出时支持滚动），首行仅显示最近刷新时间与周期：
+- **TUI 模式（TTY 默认）**：不加外框，直接以与静态 `mcpm status` 一致的原样排版在自适应高度的内联视口中原地刷新（不切入备用屏幕，保留终端上方已有历史输出；高度随节点与 `[cluster]` 行数自然伸展直至终端可用高度，超出时支持滚动），首行仅显示最近刷新时间与周期：
   - `q` / `Esc` / `Ctrl+C`：退出动态监控并保持 Velocity 在后台运行（不会触发关服）。
-  - `a`：干净清理内联视口后直接切入当前运行中 Velocity 的交互控制台（`attach`）。
+  - `a`：干净清理内联视口后直接切入集群交互控制台（优先聚焦 `Root`，若 `Root` 已退出则切入第一个未关闭的受管子服）。
   - `r`：立即手动刷新一次状态。
-  - `Up` / `Down` / `j` / `k` / `PgUp` / `PgDn` / `Home` / `End`：当集群拓扑超出半屏时滚动列表。
+  - `Up` / `Down` / `j` / `k` / `PgUp` / `PgDn` / `Home` / `End`：当集群拓扑超出终端可用高度时滚动列表。
 - **Console 模式（TTY 下传入 `--no-ui`）**：以分隔线和时间戳连续输出 Console 状态快照，直至按下 `Ctrl+C`。
 - **Raw 模式（`--raw` 或非 TTY stdout）**：按空行分隔连续输出 TSV 帧（17 列集群表，或在 `--no-graph` 下为 13 列单实例行），`-H`/`--headers` 仅在首帧输出表头，遇到 `Ctrl+C` 或下游管道关闭时干净退出。
 
@@ -195,7 +207,7 @@ Java 存活期间，计划代理端口按以下优先级确定：
 
 当 `node.toml` 配置了 `[cluster]` 且未传入 `--no-graph` 时，`status` 按需只读 DFS 遍历集群拓扑：
 
-- **Console 模式**：先展示根 Velocity 自身单节点状态块，随后输出 `Cluster:` 树形拓扑图，逐条显示路由名、Loader 徽章、运行态与阶段、地址与端口策略标签（`(inherit)` / `(auto)` / `(<port>)`）以及状态标记：
+- **Console 模式**：先展示根 Velocity 自身单节点状态块，随后输出 `Root:` 树形拓扑图，逐条显示路由名、Loader 徽章、运行态与阶段、地址与端口策略标签（`(inherit)` / `(auto)` / `(<port>)`）以及状态标记：
   - `[owned]` / `[keep]` / `[always]`：受管子服生效的 `onStop` 关服策略。
   - `[shared]` / `[shared ↑]`：DAG 共享子服的首次展开节点与后续折叠引用。
   - `[drift: <detail>]`：子服实时计划地址与父节点 `velocity.toml` 路由不一致。
@@ -238,7 +250,7 @@ mcpm reload ./proxy --no-start
 ### 行为说明
 
 - **单实例节点（未配置 `[cluster]`）**：要求 Velocity 当前处于运行态，直接向其 `stdin` 投递 `velocity reload`。
-- **集群节点（已配置 `[cluster]`）**：仅对齐**直接** `[cluster.servers]` 子服（绝不向下级联 `reload` 子 Velocity），同步更新 `velocity.toml` 与 `.mcpm/run/cluster-state.json`（从配置中移除的子服同步移出关服账本转为放生），若本节点当前正在运行则向其发送 `velocity reload`。非致命子服异常输出至 stderr，不影响其余健康路由。
+- **集群节点（已配置 `[cluster]`）**：仅对齐**直接** `[cluster.servers]` 子服（绝不向下级联 `reload` 子 Velocity），同步更新 `velocity.toml` 与 `.mcpm/run/cluster-state.json`（从配置中移除的子服同步移出关服账本，不再随父节点关停），若本节点当前正在运行则向其发送 `velocity reload`。非致命子服异常输出至 stderr，不影响其余健康路由。
 - **Raw 输出**：stdout 输出确定性 8 列 TSV（`mode`、`proxy_reloaded`、`route`、`action`、`address`、`target`、`domain`、`run_id`），其中 `mode` 为 `single` 或 `cluster`，`action` 为 `reloaded`、`synced`、`started`、`reused`、`skipped`、`external` 或 `failed`；非致命告警统一写入 stderr。
 
 ---
@@ -314,14 +326,25 @@ mcpm node stop [OPTIONS] [PATH]
 | 选项 | 说明 |
 | --- | --- |
 | `[PATH]` | 已登记的 Velocity 节点目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
-| `-W`, `--no-wait` | 派发 `shutdown` 后立即返回，不等待进程退出。 |
-| `-t`, `--timeout <DURATION>` | 最大等待时长（如 `30s`、`2m`、`1m30s`、`500ms` 或纯秒数 `30`）。 |
-| `--kill-on-timeout` | 超过 `--timeout` 后升级为强杀，要求配合 `-t`。 |
+| `-w`, `--wait <MODE>` | 等待模式：`all`（默认，等待当前 Velocity 节点及所有按 `onStop` 策略被级联关停的集群子节点退出）、`self`（仅等待当前 Velocity 节点进程退出）或 `none`（派发 `shutdown` 后立即返回）。 |
+| `-W`, `--no-wait` | `--wait none` 的简写：派发 `shutdown` 后立即返回，不等待进程退出；与 `-w`、`-t`、`--kill-on-timeout` 互斥。 |
+| `-t`, `--timeout <DURATION>` | 全局最大等待时长（如 `30s`、`2m`、`1m30s`、`500ms` 或纯秒数 `30`）；与 `-W` 及 `-w none` 互斥。 |
+| `--kill-on-timeout` | 超过 `--timeout` 后对仍未退出的目标升级为强杀；要求配合 `-t`。 |
 
-- 默认等待 Java 进入 `Exited` 状态后返回。
-- 幂等：节点已停止或无托管运行记录时以 `0` 退出。
-- **集群子服关服收尾**：配置了 `[cluster]` 的 Velocity 节点优雅停机（或取消待执行自动重启）退出时，其 shim 按记录的 `onStop` 策略向直接受管子服非阻塞投递优雅停机指令（`keep` 放生、`owned` 仅关闭当前父运行实例亲手拉起的子服、`always` 关闭任意运行中的受管子服）。`[[restart_on]]` 自动重启不会关停子服。
-- 等待期间按 `Ctrl+C` 会以 `130` 退出客户端，不会触发强杀。
+### 示例
+
+```sh
+mcpm node stop ./proxy
+mcpm stop ./proxy -w self
+mcpm node stop ./proxy -t 60s --kill-on-timeout
+```
+
+### 行为说明
+
+- **实时等待提示与脱离**：等待期间在终端 stderr 动态展示当前正在等待退出的服务器，完成后自动清除并在 stdout 输出简洁结果（不展开已正常退出的子服明细）。按 `Ctrl+C` 以退出码 `130` 停止等待并退出客户端，后台已触发的停机继续完成，不会升级为强杀。
+- **幂等与续接**：节点（以及 `all` 模式下被级联关停的子节点）已停止或无托管运行记录时以 `0` 退出；若根节点刚退出而子节点仍在停机中，再次运行 `stop -w all` 会续接等待剩余子节点退出。
+- **集群子服关服策略**：配置了 `[cluster]` 的 Velocity 节点优雅停机（或取消待执行自动重启）退出时，按记录的 `onStop` 策略向直接受管子服投递优雅停机指令（`keep` 保持继续运行、`owned` 仅关闭当前父运行实例亲手拉起的子服、`always` 关闭任意运行中的受管子服）。`[[restart_on]]` 自动重启不会关停子服。
+- **超时与未退出列表**：超过 `--timeout` 且未传入 `--kill-on-timeout` 时，命令失败并在 stderr 逐条列出所有尚未成功退出的服务器；传入 `--kill-on-timeout` 时，在 stderr 列出超时目标并升级强杀（若根 Velocity 自身超时被强杀，遵循强杀不连带子服规则并在 stderr 提示）。
 
 ---
 

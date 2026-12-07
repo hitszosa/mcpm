@@ -1,5 +1,6 @@
 //! Shared data rendering; command acquisition, transport and storage stay with their owners.
 
+pub(crate) mod attach;
 pub(crate) mod backup;
 pub(crate) mod build_info;
 pub(crate) mod cache;
@@ -16,6 +17,7 @@ pub(crate) mod size;
 pub(crate) mod source_match;
 pub(crate) mod stash;
 pub(crate) mod style;
+pub(crate) mod styled;
 
 pub(crate) mod node;
 pub(crate) mod server;

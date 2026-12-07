@@ -21,7 +21,7 @@ pub(crate) mod stop;
 pub(crate) mod wait;
 
 /// Platform modifier key name (`Option` on macOS, `Alt` elsewhere) used by inline attach resize help.
-pub(crate) use crate::display::server::attach::modifier_name;
+pub(crate) use crate::display::attach::modifier_name;
 
 /// The registered workspace directory that a managed command targets (`[PATH]`).
 #[derive(Debug, Args)]
@@ -50,8 +50,7 @@ pub(crate) struct AttachmentArgs {
         long,
         value_parser = clap::value_parser!(u16).range(3..),
         help = help::inline(&rich!(
-            "Initial inline input height (min `3`, default from `frontend/server.toml`: `4`); `{}+Up/Down` adjusts while attached",
-            modifier_name()
+            "Inline input height (min `3`, default from `frontend/server.toml`: `4`)"
         ))
     )]
     pub(crate) input_height: Option<u16>,
