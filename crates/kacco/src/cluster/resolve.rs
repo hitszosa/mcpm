@@ -285,6 +285,9 @@ fn is_valid_route_segment(segment: &str) -> bool {
 }
 
 fn attach_selector_tip(error: ClusterResolveError, raw: &str) -> anyhow::Error {
+    if !raw.starts_with('@') {
+        return error.into();
+    }
     let local_escape = if raw == "@" || raw.contains('/') || raw.contains('\\') {
         "./@server".to_owned()
     } else {

@@ -32,7 +32,7 @@ Global options (`--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, `--remote-logs`
 | --- | --- | --- |
 | `node launch` | Start a managed Velocity proxy (recursively orchestrating `[cluster]` children unless `--no-cluster` is passed); attaches by default (showing a framed dynamic status panel in TUI), `-D` detaches, `-D -w done` waits until ready. | [Operations](operations.md#mcpm-node-launch) |
 | `node attach` | Connect to a running Velocity proxy to view live logs, status, and send commands interactively. | [Operations](operations.md#mcpm-node-attach) |
-| `node status` | Read-only check of lifecycle state, PID, proxy port binding, Java TCP listeners, and live `[cluster]` topology graph (`-d`/`--dynamic` for half-screen live monitoring; `--no-graph` for root-only status). | [Operations](operations.md#mcpm-node-status) |
+| `node status` | Read-only check of lifecycle state, PID, proxy port binding, Java TCP listeners, and live `[cluster]` topology graph (`-d`/`--dynamic` for inline live monitoring; `--no-graph` for root-only status). | [Operations](operations.md#mcpm-node-status) |
 | `node reload` | Reconcile direct `[cluster.servers]` children, synchronize `velocity.toml`, and send `velocity reload` to a running proxy (single-layer; pass `--no-start` to skip starting stopped children). | [Operations](operations.md#mcpm-node-reload) |
 | `node logs` | Read-only log inspection or `-f` live follow, including retained logs from the last exited run and cursor resume. | [Operations](operations.md#mcpm-node-logs) |
 | `node exec` | Send Velocity console commands non-interactively over stdin; requires `Done` by default. | [Operations](operations.md#mcpm-node-exec) |
@@ -99,7 +99,7 @@ mcpm stop ./proxy                      # shuts down Velocity and stops owned/alw
 
 ## Target selection & workspace layout
 
-When the target path is omitted, commands default to the current directory `.`. With explicit `--ssh`, paths resolve on the remote Host; otherwise, targeting a Remote workspace follows its saved remote connection. Inside a running cluster node directory, `@route[/subroute...]` addresses managed child servers/nodes (use `./@name` for a local directory starting with `@`).
+When the target path is omitted, commands default to the current directory `.`. With explicit `--ssh`, paths resolve on the remote Host; otherwise, targeting a Remote workspace follows its saved remote connection. Inside a cluster node directory, `@route[/subroute...]` addresses managed child servers/nodes by static topology without requiring ancestor Velocity nodes to be running (use `./@name` for a local directory starting with `@`).
 
 | How to specify the target | Commands |
 | --- | --- |

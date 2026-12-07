@@ -34,9 +34,10 @@ fn after_help() -> clap::builder::StyledStr {
         "Attachment",
         &rich!(
             "
-            - Connects to an existing managed Velocity node without starting a new one.
+            - Connects to an existing managed Velocity node or cluster without starting a new one; passing `@route[/subroute...]` opens the global cluster `attach` session anchored at `Root` and pre-focused on that child.
+            - If `Root` has exited while managed children remain open, connects to the first open child in `Root:` tree order; whenever the monitored server exits, focus falls back to `Root`, then the next open child, and exits once all servers have closed.
             - Replays retained log lines on connect (default: one terminal screen, or `24` lines when unavailable); `-n`/`--history-lines` changes the limit and `0` disables replay.
-            - Commands are delivered to Velocity over `stdin`; in TUI mode, hints cover both built-in `@` commands and Velocity's fixed console commands (`velocity`, `shutdown`, `glist`, `send`).
+            - In TUI mode, displays a framed dynamic status panel following the active focus above the input box, with `Root:` tree highlighting and live route completion for cluster `@` commands.
             "
         ),
     );
@@ -45,11 +46,14 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
-            - `@stop`: send graceful `shutdown` without escalating to force-kill.
-            - `@kill`: force-kill Java (or cancel a pending auto-restart).
+            - `@status [subserver]`: show status of the currently monitored server or a cluster subserver.
+            - `@launch <subserver>`: launch a cluster subserver asynchronously in the background.
+            - `@stop [subserver]`: send graceful stop to the current focus, or asynchronously to a cluster subserver, without escalating to force-kill.
+            - `@kill [subserver]`: force-kill the current focus or a cluster subserver (or cancel a pending auto-restart).
+            - `@switch [subserver]`: switch monitored focus to an open cluster subserver, or back to `Root` with no argument.
             - `@speed`: toggle traffic rate display; `@debug <var> <true|false>`: toggle display debug variables.
-            - `@@<command>`: send a built-in command name literally to Velocity.
-            - `Ctrl+C`: sends graceful `shutdown` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
+            - `@@<command>`: send a built-in command name literally to the active focus.
+            - `Ctrl+C`: sends graceful stop to the active focus (or cancels its pending auto-restart); another `Ctrl+C` while stopping force-kills it.
             "
         ),
     );

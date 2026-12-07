@@ -54,7 +54,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Process",
         &rich!(
             "
-            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with no automatic kill timeout; `launch` attaches to its console by default.
+            - Java runs as an independent background process, locally or on the selected SSH/Remote host, with no automatic kill timeout; `launch` attaches to its console by default (launching a cluster child via `@route[/subroute...]` without `-D` opens the global cluster `attach` session pre-focused on that child).
             - `-D`/`--detach`: return once Java starts and print its run ID; combine with `-w`/`--wait [done|rcon]` to wait before returning (`rcon` is Minecraft Server only). Java keeps running.
             - Minecraft Server defaults to `backend/server.toml` communication policy (`auto`, `rcon`, or `stdin`); Velocity always uses `stdin`.
             - Pressing `Ctrl+C` during startup preparation cancels before Java launches.
@@ -67,12 +67,15 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - Every attached client can send commands and receive live results; replies from another client are labeled `Executed by another Listener`.
             - `@detach` / EOF / `Ctrl+D`: detach without stopping Java.
-            - `@stop`: send graceful `stop` (Server) or `shutdown` (Velocity) without escalating to force-kill.
-            - `@kill`: force-kill Java (or cancel a pending auto-restart).
+            - `@status [subserver]`: show status of the currently monitored server (or a cluster subserver in Velocity Node sessions).
+            - `@launch <subserver>`: start a cluster subserver asynchronously (Velocity Node sessions only).
+            - `@stop [subserver]`: send graceful `stop` / `shutdown` to the current focus (or asynchronously to a cluster subserver) without escalating to force-kill.
+            - `@kill [subserver]`: force-kill the current focus (or a cluster subserver), or cancel a pending auto-restart.
+            - `@switch [subserver]`: switch monitored focus to an open cluster subserver, or back to `Root` with no argument (Velocity Node sessions only).
             - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
             - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
-            - `@@<command>`: send a built-in command name literally to the process.
-            - `Ctrl+C`: sends graceful `stop` / `shutdown` (or cancels a pending auto-restart); another `Ctrl+C` while stopping force-kills Java.
+            - `@@<command>`: send a built-in command name literally to the active focus.
+            - `Ctrl+C`: sends graceful `stop` / `shutdown` to the currently monitored server (or cancels its pending auto-restart); another `Ctrl+C` while stopping force-kills it.
             "
         ),
     );

@@ -797,21 +797,36 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
     local_escape.args(["info", "./@local-srv", "--raw"]);
     run_ok(local_escape);
 
-    // 2. While root is stopped, `@lobby` is refused because its parent node is not running.
+    // 2. While root is stopped, `@lobby` still resolves statically (parent does not need to run)
+    //    and `launch @event -D` works offline by syncing root's `velocity.toml` on disk.
     let mut stopped_parent = mcpm_in(&root_dir);
     stopped_parent.args(["status", "@lobby", "--raw"]);
-    let out = run_err(stopped_parent);
+    let out = run_ok(stopped_parent);
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("is not running"),
+        String::from_utf8_lossy(&out.stdout).starts_with("no_managed_run\t"),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&out.stdout)
     );
+
+    let mut offline_launch_event = mcpm_in(&root_dir);
+    offline_launch_event.args(["launch", "@event", "-D", "-w", "done", "--raw"]);
+    run_ok(offline_launch_event);
+    assert!(
+        fs::read_to_string(root_dir.join("velocity.toml"))
+            .unwrap()
+            .contains("event = \"127.0.0.1:"),
+        "offline `launch @event` must sync parent velocity.toml on disk"
+    );
+    let mut stop_offline_event = mcpm_in(&root_dir);
+    stop_offline_event.args(["stop", "@event", "--raw"]);
+    run_ok(stop_offline_event);
+    wait_until_exited(home.path(), &event_dir, false, Duration::from_secs(10));
 
     // 3. Launch root cluster: starts lobby, sub, leaf; skips event (autoStart = false).
     let mut launch_root = mcpm_in(&root_dir);
     launch_root.args(["launch", "-D", "-w", "done", "--raw"]);
     run_ok(launch_root);
-    assert_eq!(status_state(home.path(), &event_dir, false), "no_managed_run");
+    assert_eq!(status_state(home.path(), &event_dir, false), "exited");
 
     // 4. Single-hop and multi-hop `@` commands work while parents are Running (`status`, `info`, `logs`, `exec`, `stash -s`).
     let mut sub_leaf_status = mcpm_in(&root_dir);
@@ -876,7 +891,7 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
         "launched @event must record Cluster origin:\n{event_status_line}"
     );
 
-    // 6. Stop intermediate `@sub`: afterward `@sub/leaf` must be rejected because its parent `@sub` is not running.
+    // 6. Stop intermediate `@sub`: afterward `@sub/leaf` STILL resolves statically without requiring `@sub` to be running.
     let mut stop_sub = mcpm_in(&root_dir);
     stop_sub.args(["stop", "@sub", "--raw"]);
     run_ok(stop_sub);
@@ -884,11 +899,11 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
 
     let mut dead_sub_leaf = mcpm_in(&root_dir);
     dead_sub_leaf.args(["status", "@sub/leaf", "--raw"]);
-    let out = run_err(dead_sub_leaf);
+    let out = run_ok(dead_sub_leaf);
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("is not running"),
+        String::from_utf8_lossy(&out.stdout).starts_with("exited\t"),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&out.stdout)
     );
 
     // 7. Stopping root also stops `event` (proving cluster-state.json recorded `Owned`!).
@@ -897,4 +912,208 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
     run_ok(stop_root);
     wait_until_exited(home.path(), &lobby_dir, false, Duration::from_secs(10));
     wait_until_exited(home.path(), &event_dir, false, Duration::from_secs(10));
+}
+
+#[test]
+fn cluster_attach_switch_controls_launch_at_and_exit_fallback() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut guard = CleanupGuard::new(home.path());
+
+    let ports = allocate_free_ports(5);
+    let root_port = ports[0];
+    let pool_ports: Vec<String> = ports[1..].iter().map(u16::to_string).collect();
+    let port_range = pool_ports.join(",");
+
+    let root_dir = workspace.path().join("root");
+    let lobby_dir = workspace.path().join("lobby");
+    let event_dir = workspace.path().join("event");
+    let worker_dir = workspace.path().join("worker");
+    for dir in [&root_dir, &lobby_dir, &event_dir, &worker_dir] {
+        fs::create_dir_all(dir).unwrap();
+        guard.track(dir);
+    }
+
+    create_mock_server(home.path(), &lobby_dir, "paper", None);
+    create_mock_server(home.path(), &event_dir, "fabric", None);
+    create_mock_server(home.path(), &worker_dir, "vanilla", None);
+
+    let root_toml = format!(
+        r#"version = 1
+[java]
+executable = "./runner"
+[entry]
+type = "jar"
+path = "velocity.jar"
+[proxy]
+port = {root_port}
+
+[cluster]
+portRange = "{port_range}"
+onStop = "keep"
+
+[cluster.servers]
+lobby = {{ path = "../lobby", port = "auto", onStop = "keep" }}
+event = {{ path = "../event", port = "auto", autoStart = false, onStop = "owned" }}
+worker = {{ path = "../worker", port = "auto", onStop = "keep" }}
+"#
+    );
+    create_mock_node(home.path(), &root_dir, &root_toml);
+
+    // 1. Start cluster root detached (`lobby` + `worker` start, `event` stays offline).
+    let mut launch_root = mcpm(home.path());
+    launch_root
+        .current_dir(&root_dir)
+        .args(["launch", "-D", "-w", "done", "--raw"]);
+    run_ok(launch_root);
+
+    // 2. `mcpm launch @event --raw` (without `-D`) opens global cluster attach pre-focused on `@event`.
+    let mut launch_event = mcpm(home.path());
+    launch_event
+        .current_dir(&root_dir)
+        .args(["launch", "@event", "--raw"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut proc = launch_event.spawn().unwrap();
+    let mut stdin = proc.stdin.take().unwrap();
+    let stderr = proc.stderr.take().unwrap();
+    let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
+    let stderr_reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut buf = String::new();
+        let mut all = String::new();
+        while reader.read_line(&mut buf).unwrap_or(0) > 0 {
+            all.push_str(&buf);
+            let _ = line_tx.send(buf.trim_end_matches(['\r', '\n']).to_owned());
+            buf.clear();
+        }
+        all
+    });
+
+    let wait_stderr = |needle: &str, timeout: Duration| {
+        let deadline = Instant::now() + timeout;
+        let mut seen = Vec::new();
+        while Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match line_rx.recv_timeout(remaining.min(Duration::from_millis(200))) {
+                Ok(line) => {
+                    let matched = line.contains(needle);
+                    seen.push(line);
+                    if matched {
+                        return;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        panic!("timed out waiting for stderr containing {needle:?}; seen:\n{}", seen.join("\n"));
+    };
+
+    // Global attach opens pre-focused on `@event`.
+    wait_stderr("[switch] @event", Duration::from_secs(10));
+
+    // `@status` targets active focus (`@event`); `@status lobby` targets `@lobby`.
+    writeln!(stdin, "@status").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[status: @event]", Duration::from_secs(10));
+
+    writeln!(stdin, "@status lobby").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[status: @lobby]", Duration::from_secs(10));
+
+    // `@switch` returns to Root, then `@switch lobby` switches to `@lobby`.
+    writeln!(stdin, "@switch").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[switch] Root", Duration::from_secs(10));
+
+    writeln!(stdin, "@switch lobby").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[switch] @lobby", Duration::from_secs(10));
+
+    // Stopping active child `@lobby` falls back automatically to `Root`.
+    writeln!(stdin, "@stop").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[switch] Root", Duration::from_secs(10));
+    wait_until_exited(home.path(), &lobby_dir, false, Duration::from_secs(10));
+
+    // `@launch lobby` starts `@lobby` asynchronously while staying on `Root`.
+    writeln!(stdin, "@launch lobby").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("Launched @lobby", Duration::from_secs(10));
+
+    // Stopping `Root` cascades to `@event` (`owned`), while `@lobby` and `@worker` (`keep`) stay open;
+    // attach automatically falls back from `Root` to `@lobby` (first open DFS child: event is owned/exiting, lobby is first).
+    writeln!(stdin, "@stop").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("[switch] @lobby", Duration::from_secs(10));
+    wait_until_exited(home.path(), &root_dir, true, Duration::from_secs(10));
+    wait_until_exited(home.path(), &event_dir, false, Duration::from_secs(10));
+
+    // Verify `mcpm node attach @lobby` works on a Minecraft child (validates Root is Node, not child)
+    // and `mcpm attach` on an exited Root auto-lands on the first open child `@lobby`.
+    {
+        let mut node_attach_child = mcpm(home.path());
+        node_attach_child
+            .current_dir(&root_dir)
+            .args(["node", "attach", "@lobby", "--raw"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut sub = node_attach_child.spawn().unwrap();
+        let mut sub_in = sub.stdin.take().unwrap();
+        writeln!(sub_in, "@detach").unwrap();
+        drop(sub_in);
+        let out = sub.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "mcpm node attach @lobby failed:\nstderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("[switch] @lobby"),
+            "expected [switch] @lobby:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let mut root_attach_fallback = mcpm(home.path());
+        root_attach_fallback
+            .current_dir(&root_dir)
+            .args(["attach", "--raw"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut sub2 = root_attach_fallback.spawn().unwrap();
+        let mut sub2_in = sub2.stdin.take().unwrap();
+        writeln!(sub2_in, "@detach").unwrap();
+        drop(sub2_in);
+        let out2 = sub2.wait_with_output().unwrap();
+        assert!(
+            out2.status.success(),
+            "mcpm attach with exited Root and running child failed:\nstderr: {}",
+            String::from_utf8_lossy(&out2.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out2.stderr).contains("[switch] @lobby"),
+            "expected fallback onto @lobby:\n{}",
+            String::from_utf8_lossy(&out2.stderr)
+        );
+    }
+
+    // Stop non-focused `@worker` via `@stop worker`, then stop `@lobby` (last open server) -> attach exits 0.
+    writeln!(stdin, "@stop worker").unwrap();
+    stdin.flush().unwrap();
+    wait_stderr("Sent graceful stop to @worker", Duration::from_secs(10));
+    wait_until_exited(home.path(), &worker_dir, false, Duration::from_secs(10));
+
+    writeln!(stdin, "@stop").unwrap();
+    stdin.flush().unwrap();
+
+    let status = proc.wait().unwrap();
+    let all_stderr = stderr_reader.join().unwrap();
+    assert!(
+        status.success(),
+        "cluster attach did not exit cleanly after last server closed ({status:?}):\nstderr:\n{all_stderr}"
+    );
 }

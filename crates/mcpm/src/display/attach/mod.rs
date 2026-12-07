@@ -42,13 +42,20 @@ mod suggestions;
 pub(crate) use inline::modifier_name;
 pub(crate) use suggestions::{MAX_INPUT_BYTES, ValidityPolicy, help_page_count};
 
+pub(crate) use suggestions::cluster::RoutePreference;
+
 /// Argument syntax flavor attached to a registered `@` built-in command hint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinSyntax {
-    /// Strict zero-argument built-in command (`@detach`, `@stop`, `@kill`, `@speed`).
+    /// Strict zero-argument built-in command (`@detach`, `@stop`, `@kill`, `@speed`, server `@status`).
     NoArgs,
     /// Frontend `@debug` syntax backed by [`debug::VARIABLES`].
     Debug,
+    /// Optional cluster subserver route (`@status [subserver]`, `@stop [subserver]`,
+    /// `@kill [subserver]`, `@switch [subserver]`).
+    OptionalSubserver(RoutePreference),
+    /// Required cluster subserver route (`@launch <subserver>`).
+    RequiredSubserver(RoutePreference),
 }
 
 /// Hint registration descriptor for one frontend `@` built-in command.
@@ -58,42 +65,6 @@ pub(crate) struct BuiltinHint {
     pub description: &'static str,
     pub validity: ValidityPolicy,
     pub syntax: BuiltinSyntax,
-}
-
-/// Full argument syntax flavor for attach `@` built-in commands, including dynamic cluster subserver
-/// route completion.
-///
-/// Kept alongside [`BuiltinSyntax`] so Stage 0 callers that exhaustively match [`BuiltinSyntax`]
-/// continue compiling until Stage 4 switches `commands/supports/managed/attach/builtin.rs`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BuiltinArgSyntax {
-    /// Strict zero-argument built-in command (`@detach`, `@stop`, `@kill`, `@speed`).
-    NoArgs,
-    /// Frontend `@debug` syntax backed by [`debug::VARIABLES`].
-    Debug,
-    /// Optional cluster subserver route (`@status [subserver]`, `@stop [subserver]`,
-    /// `@kill [subserver]`, `@switch [subserver]`).
-    OptionalSubserver,
-    /// Required cluster subserver route (`@launch <subserver>`).
-    RequiredSubserver,
-}
-
-impl From<BuiltinSyntax> for BuiltinArgSyntax {
-    fn from(value: BuiltinSyntax) -> Self {
-        match value {
-            BuiltinSyntax::NoArgs => Self::NoArgs,
-            BuiltinSyntax::Debug => Self::Debug,
-        }
-    }
-}
-
-/// Extended hint registration descriptor supporting dynamic cluster subserver route completion.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct BuiltinCommandHint {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub validity: ValidityPolicy,
-    pub syntax: BuiltinArgSyntax,
 }
 
 struct ConsoleRestartBar {
@@ -403,9 +374,6 @@ impl Display {
             updated_at,
         });
     }
-    pub fn set_node_status(&mut self, status: StatusQueryOutput) {
-        self.set_cluster_status(status, None);
-    }
     pub fn set_focus(
         &mut self,
         state: State,
@@ -472,21 +440,24 @@ impl Display {
         }
         Ok(())
     }
-    pub fn register_builtin_hints(
-        &mut self,
-        definitions: impl IntoIterator<Item = BuiltinCommandHint>,
-    ) {
+    pub fn builtin_hints(&mut self, definitions: impl IntoIterator<Item = BuiltinHint>) {
         let cluster_routes = Arc::clone(&self.cluster_routes);
         self.suggestions
             .register_builtins(definitions.into_iter().map(move |hint| {
                 let syntax = match hint.syntax {
-                    BuiltinArgSyntax::NoArgs => suggestions::Syntax::no_args(),
-                    BuiltinArgSyntax::Debug => debug::syntax(),
-                    BuiltinArgSyntax::OptionalSubserver => {
-                        suggestions::cluster::optional_subserver(Arc::clone(&cluster_routes))
+                    BuiltinSyntax::NoArgs => suggestions::Syntax::no_args(),
+                    BuiltinSyntax::Debug => debug::syntax(),
+                    BuiltinSyntax::OptionalSubserver(preference) => {
+                        suggestions::cluster::optional_subserver(
+                            Arc::clone(&cluster_routes),
+                            preference,
+                        )
                     }
-                    BuiltinArgSyntax::RequiredSubserver => {
-                        suggestions::cluster::required_subserver(Arc::clone(&cluster_routes))
+                    BuiltinSyntax::RequiredSubserver(preference) => {
+                        suggestions::cluster::required_subserver(
+                            Arc::clone(&cluster_routes),
+                            preference,
+                        )
                     }
                 };
                 suggestions::CommandSpec {
@@ -498,14 +469,6 @@ impl Display {
                     alias: None,
                 }
             }));
-    }
-    pub fn builtin_hints(&mut self, definitions: impl IntoIterator<Item = BuiltinHint>) {
-        self.register_builtin_hints(definitions.into_iter().map(|hint| BuiltinCommandHint {
-            name: hint.name,
-            description: hint.description,
-            validity: hint.validity,
-            syntax: hint.syntax.into(),
-        }));
     }
     pub fn check_send_recommendation(
         &mut self,

@@ -48,7 +48,7 @@ pub(super) struct StatusArgs {
         ))
     )]
     no_graph: bool,
-    /// Disable the half-screen TUI in `--dynamic` mode and use Console/Raw output.
+    /// Disable the inline TUI in `--dynamic` mode and use Console/Raw output.
     #[arg(long)]
     no_ui: bool,
     /// Include column names in Raw output; ignored in TUI/Console.
@@ -64,7 +64,7 @@ fn after_help() -> StyledStr {
             "
             - Read-only: leaves the workspace unchanged without starting, stopping, restarting, or sending commands.
             - Automatically formats either a [Minecraft Server](primary) or [Velocity Node](primary) workspace according to its host domain; Velocity nodes with `[cluster]` render the live topology graph unless `--no-graph` is passed.
-            - `-d`/`--dynamic` (Velocity Node only): refreshes status repeatedly at `--interval` (default `1s`, fixed-delay after each query completes). In TUI mode, press `q`/`Esc`/`Ctrl+C` to exit (Velocity keeps running), `a` to attach to the Velocity console, `r` to refresh immediately, or `Up`/`Down`/`PgUp`/`PgDn` to scroll.
+            - `-d`/`--dynamic` (Velocity Node only): refreshes status repeatedly at `--interval` (default `1s`, fixed-delay after each query completes). In TUI mode, press `q`/`Esc`/`Ctrl+C` to exit (Velocity keeps running), `a` to attach to `Root` (or the first open cluster child), `r` to refresh immediately, or `Up`/`Down`/`PgUp`/`PgDn` to scroll.
             - Any valid status exits `0`, including stopped, crashed, and no managed run; lookup or communication errors exit non-zero.
             "
         ),
@@ -73,7 +73,7 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Half-screen TUI](primary) (terminal default with `-d`/`--dynamic`): inline Ratatui cards preserving scrollback above; never enters the alternate screen.
+            - [Inline TUI](primary) (terminal default with `-d`/`--dynamic`): auto-sized inline Ratatui viewport preserving scrollback above; never enters the alternate screen.
             - [Console](primary) (default without `-d`, or `-d --no-ui`): human-readable state, process, ports, and domain details (plus cluster topology tree when `[cluster]` is configured) on terminal stdout.
             - [Raw](primary) (`--raw` or redirected stdout): tab-separated columns (15 for Server, 13 for single Velocity Node, 17 for Velocity cluster topology); with `-d`, emits blank-line-separated snapshots. Pass `-H`/`--headers` to include column names.
             "

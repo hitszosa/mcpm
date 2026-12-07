@@ -371,29 +371,21 @@ impl Screen {
             let speed_rows = screen.speed_rows;
             screen.terminal.draw(|frame| {
                 let [
-                    node_status_area,
                     restart_area,
+                    node_status_area,
                     hints,
                     input,
                     footer,
                     traffic,
                 ] = Layout::vertical([
-                    Constraint::Length(node_status_rows),
                     Constraint::Length(restart_rows),
+                    Constraint::Length(node_status_rows),
                     Constraint::Length(suggestion_rows),
                     Constraint::Min(1),
                     Constraint::Length(1),
                     Constraint::Length(speed_rows),
                 ])
                 .areas(frame.area());
-                if let Some(view) = node_status
-                    && node_status_area.height >= 3
-                {
-                    let block = panel(view.title, false).padding(Padding::horizontal(1));
-                    let inner = block.inner(node_status_area);
-                    frame.render_widget(block, node_status_area);
-                    render_status_panel_inner(frame, inner, view.detail_lines, view.tree);
-                }
                 if let Some(view) = restart
                     && restart_area.height > 0
                 {
@@ -423,6 +415,14 @@ impl Screen {
                     } else {
                         frame.render_widget(gauge, restart_area);
                     }
+                }
+                if let Some(view) = node_status
+                    && node_status_area.height >= 3
+                {
+                    let block = panel(view.title, false).padding(Padding::horizontal(1));
+                    let inner = block.inner(node_status_area);
+                    frame.render_widget(block, node_status_area);
+                    render_status_panel_inner(frame, inner, view.detail_lines, view.tree);
                 }
                 if hints.height > 0 {
                     let hint_frame = Block::new()
@@ -631,12 +631,28 @@ fn render_status_panel_inner(
             ));
         }
         frame.render_widget(Paragraph::new(tree.root_header), tree_header_area);
+        if tree.root_active {
+            frame
+                .buffer_mut()
+                .set_style(tree_header_area, crate::theme::widgets::selection());
+        }
     }
     if layout.tree_body_height > 0 {
         frame.render_widget(
             Paragraph::new(tree.rows).scroll((layout.tree_scroll, 0)),
             tree_body_area,
         );
+        if let Some(active_idx) = tree.active_row {
+            let scroll = layout.tree_scroll as usize;
+            let visible_end = scroll.saturating_add(layout.tree_body_height as usize);
+            if active_idx >= scroll && active_idx < visible_end {
+                let row_y = tree_body_area.y + (active_idx - scroll) as u16;
+                let row_rect = Rect::new(tree_body_area.x, row_y, tree_body_area.width, 1);
+                frame
+                    .buffer_mut()
+                    .set_style(row_rect, crate::theme::widgets::selection());
+            }
+        }
     }
 }
 
@@ -915,5 +931,73 @@ mod tests {
         assert_eq!(tight.tree_body_height, 4);
         assert_eq!(tight.details_height, 0);
         assert_eq!(tight.tree_scroll, 8);
+    }
+
+    #[test]
+    fn status_panel_highlights_entire_row_width_for_root_and_active_child() {
+        use ratatui::{backend::TestBackend, style::Modifier};
+
+        let sel = crate::theme::widgets::selection();
+        let assert_row_selected = |buf: &Buffer, y: u16, expected: bool| {
+            for x in 0..buf.area.width {
+                let cell = &buf[(x, y)];
+                if let Some(bg) = sel.bg {
+                    assert_eq!(cell.bg == bg, expected, "cell ({x}, {y}) bg mismatch");
+                } else {
+                    assert_eq!(
+                        cell.modifier.contains(Modifier::REVERSED),
+                        expected,
+                        "cell ({x}, {y}) reversed mismatch"
+                    );
+                }
+            }
+        };
+
+        // Case 1: Root focused -> entire `Root:` row highlighted across all 40 columns.
+        let mut root_term = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        root_term
+            .draw(|frame| {
+                let tree = FramedClusterTree {
+                    root_header: Line::from("Root:"),
+                    root_active: true,
+                    rows: vec![Line::from("├─ lobby"), Line::from("└─ survival")],
+                    active_row: None,
+                };
+                render_status_panel_inner(
+                    frame,
+                    frame.area(),
+                    vec![Line::from("Node details")],
+                    Some(tree),
+                );
+            })
+            .unwrap();
+        let root_buf = root_term.backend().buffer();
+        assert_row_selected(root_buf, 0, false); // details
+        assert_row_selected(root_buf, 2, true); // full-width Root: header
+        assert_row_selected(root_buf, 3, false); // lobby
+        assert_row_selected(root_buf, 4, false); // survival
+
+        // Case 2: Child focused -> entire active child row highlighted across all 40 columns.
+        let mut child_term = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        child_term
+            .draw(|frame| {
+                let tree = FramedClusterTree {
+                    root_header: Line::from("Root:  [Velocity]  Running"),
+                    root_active: false,
+                    rows: vec![Line::from("├─ lobby"), Line::from("└─ survival")],
+                    active_row: Some(1),
+                };
+                render_status_panel_inner(
+                    frame,
+                    frame.area(),
+                    vec![Line::from("Child details")],
+                    Some(tree),
+                );
+            })
+            .unwrap();
+        let child_buf = child_term.backend().buffer();
+        assert_row_selected(child_buf, 2, false); // Root summary header not highlighted
+        assert_row_selected(child_buf, 3, false); // lobby
+        assert_row_selected(child_buf, 4, true); // full-width survival row
     }
 }

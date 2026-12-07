@@ -17,9 +17,9 @@ mcpm status [OPTIONS] [PATH]
 | Option | Description |
 | --- | --- |
 | `[PATH]` | Server directory, registered Remote workspace, or `@route[/subroute...]` cluster child. Defaults to `.`. |
-| `-d`, `--dynamic` | Continuously poll and render live Velocity status in a half-screen inline TUI (or Console/Raw stream) (Velocity Node only; rejected on Minecraft Server workspaces). |
+| `-d`, `--dynamic` | Continuously poll and render live Velocity status in an inline TUI (or Console/Raw stream) (Velocity Node only; rejected on Minecraft Server workspaces). |
 | `--interval <DURATION>` | Polling delay between completed dynamic status snapshots (default `1s`, minimum `100ms`; requires `-d`/`--dynamic`). |
-| `--no-ui` | Use timestamped Console snapshots instead of the half-screen inline TUI in `-d`/`--dynamic` mode. |
+| `--no-ui` | Use timestamped Console snapshots instead of the inline TUI in `-d`/`--dynamic` mode. |
 | `--no-graph` | Skip `[cluster]` topology traversal and show only the root Velocity node (Velocity Node only; rejected on Minecraft Server workspaces). |
 | `-H`, `--headers` | Include column names in Raw output (first frame only in `--dynamic` mode); ignored in Console/TUI. |
 

@@ -4,30 +4,49 @@ use std::sync::{Arc, RwLock};
 
 use crate::display::node::graph::ClusterRouteEntry;
 
-use super::syntax::{ArgContext, ArgGrammar, Choice, Syntax};
+use super::syntax::{ArgContext, ArgGrammar, Choice, Emphasis, Syntax};
 
 /// Shared live snapshot of selectable managed cluster subserver routes.
 pub(in super::super) type ClusterRoutes = Arc<RwLock<Vec<ClusterRouteEntry>>>;
 
+/// Candidate ranking preference for subserver route completions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoutePreference {
+    /// Preserve cluster topology DFS order without favoring active or inactive targets (`@status`).
+    Any,
+    /// Rank active (non-exited) subservers ahead of stopped ones (`@switch`, `@stop`, `@kill`).
+    ActiveFirst,
+    /// Rank inactive (stopped / no-run) subservers ahead of running ones (`@launch`).
+    InactiveFirst,
+}
+
 /// Syntax for built-in commands accepting an optional `<subserver>` route
 /// (`@status [subserver]`, `@stop [subserver]`, `@kill [subserver]`, `@switch [subserver]`).
-pub(in super::super) fn optional_subserver(routes: ClusterRoutes) -> Syntax {
+pub(in super::super) fn optional_subserver(
+    routes: ClusterRoutes,
+    preference: RoutePreference,
+) -> Syntax {
     Syntax::structured(
         "[subserver]",
         ClusterRoutesGrammar {
             routes,
             required: false,
+            preference,
         },
     )
 }
 
 /// Syntax for built-in commands requiring a `<subserver>` route (`@launch <subserver>`).
-pub(in super::super) fn required_subserver(routes: ClusterRoutes) -> Syntax {
+pub(in super::super) fn required_subserver(
+    routes: ClusterRoutes,
+    preference: RoutePreference,
+) -> Syntax {
     Syntax::structured(
         "<subserver>",
         ClusterRoutesGrammar {
             routes,
             required: true,
+            preference,
         },
     )
 }
@@ -35,6 +54,7 @@ pub(in super::super) fn required_subserver(routes: ClusterRoutes) -> Syntax {
 struct ClusterRoutesGrammar {
     routes: ClusterRoutes,
     required: bool,
+    preference: RoutePreference,
 }
 
 impl ArgGrammar for ClusterRoutesGrammar {
@@ -47,17 +67,34 @@ impl ArgGrammar for ClusterRoutesGrammar {
     }
 
     fn evaluate<'a>(&'a self, ctx: &mut ArgContext<'a>) {
-        let choices: Vec<Choice<'a>> = self
+        let entries = self
             .routes
             .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .map(|entry| {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let is_preferred = |entry: &ClusterRouteEntry| match self.preference {
+            RoutePreference::Any => true,
+            RoutePreference::ActiveFirst => entry.active,
+            RoutePreference::InactiveFirst => !entry.active,
+        };
+        let to_choice = |entry: &ClusterRouteEntry| {
+            let choice = if is_preferred(entry) {
                 Choice::primary(entry.route.clone())
-                    .desc(entry.description.clone())
-                    .space(false)
-            })
+            } else {
+                Choice::new(entry.route.clone(), Emphasis::Normal)
+            };
+            choice.desc(entry.description.clone()).space(false)
+        };
+        let mut choices: Vec<Choice<'a>> = entries
+            .iter()
+            .filter(|entry| is_preferred(entry))
+            .map(to_choice)
             .collect();
+        choices.extend(
+            entries
+                .iter()
+                .filter(|entry| !is_preferred(entry))
+                .map(to_choice),
+        );
         ctx.suggest_enum(0, choices);
         ctx.forbid_extra_args(1);
     }

@@ -1194,7 +1194,10 @@ mod tests {
                 name: Cow::Borrowed("@stop"),
                 display_prefix: "",
                 description: Some("gracefully stop current focus or subserver"),
-                syntax: cluster::optional_subserver(Arc::clone(&routes)),
+                syntax: cluster::optional_subserver(
+                    Arc::clone(&routes),
+                    cluster::RoutePreference::ActiveFirst,
+                ),
                 validity: ValidityPolicy::RequiresDoneOrRestarting,
                 alias: None,
             },
@@ -1202,7 +1205,10 @@ mod tests {
                 name: Cow::Borrowed("@launch"),
                 display_prefix: "",
                 description: Some("launch a cluster subserver"),
-                syntax: cluster::required_subserver(Arc::clone(&routes)),
+                syntax: cluster::required_subserver(
+                    Arc::clone(&routes),
+                    cluster::RoutePreference::InactiveFirst,
+                ),
                 validity: ValidityPolicy::Always,
                 alias: None,
             },

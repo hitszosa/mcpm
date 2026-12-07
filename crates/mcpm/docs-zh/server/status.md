@@ -17,9 +17,9 @@ mcpm status [OPTIONS] [PATH]
 | 选项 | 说明 |
 | --- | --- |
 | `[PATH]` | 服务端目录、已登记的 Remote workspace 或 `@route[/subroute...]` 集群子节点，默认当前目录 `.`。 |
-| `-d`, `--dynamic` | 持续轮询并以半屏内联 TUI（或 Console/Raw 流）动态展示 Velocity 状态（仅限 Velocity 节点；在 Minecraft 服务端上报错拒绝）。 |
+| `-d`, `--dynamic` | 持续轮询并以内联 TUI（或 Console/Raw 流）动态展示 Velocity 状态（仅限 Velocity 节点；在 Minecraft 服务端上报错拒绝）。 |
 | `--interval <DURATION>` | 动态状态轮询周期（默认 `1s`，最小 `100ms`；要求配合 `-d`/`--dynamic`）。 |
-| `--no-ui` | 在 `-d`/`--dynamic` 模式下禁用半屏内联 TUI，改为 Console 时间戳快照流。 |
+| `--no-ui` | 在 `-d`/`--dynamic` 模式下禁用内联 TUI，改为 Console 时间戳快照流。 |
 | `--no-graph` | 跳过 `[cluster]` 拓扑遍历，仅输出根 Velocity 节点状态（仅限 Velocity 节点；在 Minecraft 服务端上报错拒绝）。 |
 | `-H`, `--headers` | 在 Raw 模式下输出表头（`--dynamic` 模式仅在首帧输出）；Console/TUI 下忽略。 |
 

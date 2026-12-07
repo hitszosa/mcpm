@@ -27,7 +27,7 @@ use crossterm::{
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use kacco::operations::{
-    shim::{FullStatusOutput, LiveEndpoints, RuntimeState, ShimRef, State},
+    shim::{FullStatusOutput, LiveEndpoints, RuntimeState, State},
     status::{ClusterStatusOutput, StatusQueryOutput},
 };
 use kacco_rich::Role;
@@ -59,12 +59,12 @@ pub(crate) struct DynamicStatusContext<'a> {
 }
 
 /// Outcome returned when the borderless inline dynamic status TUI exits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum DynamicExitAction {
     /// Exit monitoring while keeping Velocity running in the background.
     Exit,
-    /// Transition directly into interactive `attach` for the active Velocity run.
-    Attach(ShimRef),
+    /// Transition directly into interactive cluster `attach` using the latest observed status.
+    Attach(Box<StatusQueryOutput>),
 }
 
 /// Highlighted `Root:` cluster topology tree rendered inside the bordered `attach` status panel.
@@ -72,7 +72,9 @@ pub(crate) struct FramedClusterTree {
     /// Pinned `Root:` header line (highlighted when monitoring `Root`; includes Root's compact
     /// status badge when monitoring a child server).
     pub(crate) root_header: Line<'static>,
-    /// Cluster topology lines beneath `Root:` (active child row styled with `Primary` + `selection()`).
+    /// `true` when `Root` itself is the currently monitored focus (entire `Root:` row highlighted).
+    pub(crate) root_active: bool,
+    /// Cluster topology lines beneath `Root:` (active child row styled with `Primary` + full-row selection).
     pub(crate) rows: Vec<Line<'static>>,
     /// Zero-based index into `rows` for the currently monitored child, or `None` when monitoring `Root`.
     pub(crate) active_row: Option<usize>,
@@ -175,7 +177,8 @@ pub(crate) fn framed_panel_content(
             {
                 *row = std::mem::take(row).patch_style(tui_selection());
             }
-            let root_header = if active_route.is_none() {
+            let root_active = active_route.is_none();
+            let root_header = if root_active {
                 Line::from(Span::styled("Root:", tui_style(Role::Primary)))
                     .patch_style(tui_selection())
             } else {
@@ -183,6 +186,7 @@ pub(crate) fn framed_panel_content(
             };
             Some(FramedClusterTree {
                 root_header,
+                root_active,
                 rows,
                 active_row,
             })
@@ -844,10 +848,11 @@ fn handle_terminal_event(
                 }
                 KeyCode::Char('r') | KeyCode::Char('R') => LoopCommand::RefreshNow,
                 KeyCode::Char('a') | KeyCode::Char('A') => {
-                    if let Some(reference) = active_attach_reference(&view.status) {
-                        LoopCommand::Exit(DynamicExitAction::Attach(reference))
+                    if has_attachable_target(&view.status) {
+                        LoopCommand::Exit(DynamicExitAction::Attach(Box::new(view.status.clone())))
                     } else {
-                        view.notice = Some("No active Velocity run available to attach".to_owned());
+                        view.notice =
+                            Some("No active server or node available to attach".to_owned());
                         LoopCommand::Redraw
                     }
                 }
@@ -884,15 +889,19 @@ fn handle_terminal_event(
     }
 }
 
-/// Returns the active root [`ShimRef`] if Velocity is currently attachable (non-exited).
-fn active_attach_reference(status: &StatusQueryOutput) -> Option<ShimRef> {
-    let FullStatusOutput::Managed(full) = root_status(status) else {
-        return None;
-    };
-    if matches!(full.snapshot.state, State::Exited { .. }) {
-        return None;
+/// Returns `true` when either Root Velocity or any selectable managed child is still open.
+fn has_attachable_target(status: &StatusQueryOutput) -> bool {
+    if let FullStatusOutput::Managed(full) = root_status(status)
+        && !full.snapshot.state.is_exited()
+    {
+        return true;
     }
-    Some(full.snapshot.reference.clone())
+    match status {
+        StatusQueryOutput::Cluster(cluster) => graph::route_entries(&cluster.graph)
+            .iter()
+            .any(|entry| entry.active),
+        StatusQueryOutput::Single(_) => false,
+    }
 }
 
 // endregion
@@ -1047,7 +1056,7 @@ fn render_footer(
         Span::styled("Ctrl+C", key),
         Span::styled(" exit (keep running)", muted),
     ];
-    if active_attach_reference(&view.status).is_some() {
+    if has_attachable_target(&view.status) {
         spans.push(Span::styled(" · ", muted));
         spans.push(Span::styled("a", key));
         spans.push(Span::styled(" attach", muted));
@@ -1170,7 +1179,7 @@ mod tests {
             shim::{
                 CursorRange, FullStatusSnapshot, LaunchOrigin, LiveProcessStatus,
                 LiveRuntimeStatus, NetworkStatus, NodeObservedEndpoints, NodePortSource, NodeStage,
-                PlannedPort, RconStatus, RuntimeChannel, ServerStage, Snapshot,
+                PlannedPort, RconStatus, RuntimeChannel, ServerStage, ShimRef, Snapshot,
             },
             status::{ClusterGraphNode, ClusterStatusGraph, ClusterTargetKind, GraphNodeFlag},
         },
@@ -1280,6 +1289,7 @@ mod tests {
             framed_panel_content(&cluster, FramedPanelFocus::Root, None, "12:00:00");
         assert!(line_text(&root_panel.title).ends_with(" · Root · 12:00:00"));
         let root_tree = root_panel.tree.expect("cluster should produce a tree");
+        assert!(root_tree.root_active);
         assert_eq!(root_tree.active_row, None);
         assert_eq!(line_text(&root_tree.root_header), "Root:");
         assert_eq!(root_tree.root_header.style, sel);
