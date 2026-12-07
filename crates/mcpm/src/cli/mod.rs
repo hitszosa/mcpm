@@ -42,13 +42,12 @@ pub(crate) fn parse(program: Program, args: Vec<OsString>, color: ColorChoice) -
 
 /// The same native command schema used for parsing and recursive help output.
 pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
-    let styles = crate::theme::get().clap_styles();
     let root = match program {
         Program::Mcpm | Program::McpmServer => root_command::<roots::ServerRootArgs>(),
         Program::Mcpmc | Program::McpmClient => root_command::<roots::ClientRootArgs>(),
         Program::McpmTools => root_command::<roots::ToolsRootArgs>(),
-    }
-    .styles(styles.clone());
+    };
+    let root = crate::help::apply_theme(root);
     let root = match program {
         Program::Mcpm | Program::McpmServer => crate::commands::server::configure(root, &[]),
         Program::McpmTools => {
@@ -58,12 +57,11 @@ pub(crate) fn command(program: Program, color: ColorChoice) -> clap::Command {
                 .cloned()
                 .collect();
             root.mut_subcommand("server", |server| {
-                crate::commands::server::configure(server.styles(styles.clone()), &globals)
+                crate::commands::server::configure(server, &globals)
             })
             .mut_subcommand("node", |node| {
-                crate::commands::node::configure(node.styles(styles.clone()), &globals)
+                crate::commands::node::configure(node, &globals)
             })
-            .mut_subcommand("mods", crate::commands::mods::configure)
         }
         Program::Mcpmc | Program::McpmClient => root,
     };
@@ -125,7 +123,7 @@ pub(crate) struct Invocation {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, sync::Once};
+    use std::sync::Once;
 
     use super::*;
 
@@ -149,92 +147,14 @@ mod tests {
 
         let mut mcpm = command(Program::Mcpm, ColorChoice::Never);
         mcpm.build();
-        assert_help_groups(&mcpm, crate::commands::server::HELP_GROUPS, "mcpm");
-
-        let server_mods = mcpm
-            .find_subcommand("mods")
-            .expect("mcpm must expose mods subcommand");
-        assert_help_groups(
-            server_mods,
-            crate::commands::server::mods::HELP_GROUPS,
-            "mcpm mods",
-        );
-
         let server_stash = mcpm
             .find_subcommand_mut("stash")
             .expect("mcpm must expose stash subcommand");
-        assert_help_groups(
-            server_stash,
-            crate::commands::server::stash::HELP_GROUPS,
-            "mcpm stash",
-        );
         let stash_help = server_stash.render_long_help().to_string();
         assert!(stash_help.contains("Snapshots:"));
         assert!(stash_help.contains("Inspection:"));
         assert!(stash_help.contains("Scope:"));
         assert!(stash_help.contains("Modes:"));
-
-        let mcpm_node = mcpm
-            .find_subcommand("node")
-            .expect("mcpm must expose node subcommand");
-        assert_help_groups(mcpm_node, crate::commands::node::HELP_GROUPS, "mcpm node");
-
-        let mut tools = command(Program::McpmTools, ColorChoice::Never);
-        tools.build();
-        let tools_node = tools
-            .find_subcommand("node")
-            .expect("mcpm-tools must expose node subcommand");
-        assert_help_groups(
-            tools_node,
-            crate::commands::node::HELP_GROUPS,
-            "mcpm-tools node",
-        );
-
-        let tools_mods = tools
-            .find_subcommand("mods")
-            .expect("mcpm-tools must expose mods subcommand");
-        assert_help_groups(
-            tools_mods,
-            crate::commands::mods::HELP_GROUPS,
-            "mcpm-tools mods",
-        );
-
-        let tools_cache = tools
-            .find_subcommand("cache")
-            .expect("mcpm-tools must expose cache subcommand");
-        assert_help_groups(
-            tools_cache,
-            crate::commands::cache::HELP_GROUPS,
-            "mcpm-tools cache",
-        );
-    }
-
-    fn assert_help_groups(
-        cmd: &clap::Command,
-        groups: &[(&str, &[&str])],
-        label: &str,
-    ) {
-        let actual: HashSet<&str> = cmd
-            .get_subcommands()
-            .map(clap::Command::get_name)
-            .filter(|name| *name != "help")
-            .collect();
-        let mut grouped = HashSet::new();
-        for (_, names) in groups {
-            for &name in *names {
-                if name == "help" {
-                    continue;
-                }
-                assert!(
-                    grouped.insert(name),
-                    "duplicate subcommand {name:?} in {label} HELP_GROUPS"
-                );
-            }
-        }
-        assert_eq!(
-            grouped, actual,
-            "{label} HELP_GROUPS must match all visible subcommands exactly"
-        );
     }
 
     #[test]

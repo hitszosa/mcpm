@@ -18,6 +18,7 @@ mod wait;
 
 /// Command group for Velocity proxy node workspaces (`mcpm node` / `mcpm-tools node`).
 #[derive(Args, Debug)]
+#[command(defer(|cmd| crate::help::Layout::new().subcommands(HELP_GROUPS).apply(cmd)))]
 pub(crate) struct NodeArgs {
     #[command(subcommand)]
     command: NodeCommand,
@@ -52,7 +53,7 @@ enum NodeCommand {
 }
 
 /// Canonical categorized subcommand layout shared by `mcpm node`, `mcpm-server node`, and `mcpm-tools node`.
-pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+const HELP_GROUPS: crate::help::SubcommandGroups = &[
     ("Setup & Inspection", &["new", "init", "info"]),
     (
         "Node Operations",
@@ -63,6 +64,7 @@ pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Other", &["help"]),
 ];
 
+/// Registers dynamic `launch` shortcut flags that depend on inherited global options.
 pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap::Command {
     let mut globals = inherited.to_vec();
     globals.extend(
@@ -71,10 +73,9 @@ pub(crate) fn configure(command: clap::Command, inherited: &[clap::Arg]) -> clap
             .filter(|arg| arg.is_global_set())
             .cloned(),
     );
-    let command = command.mut_subcommand("launch", |launch| {
+    command.mut_subcommand("launch", |launch| {
         launch::configure_shortcuts(launch, &globals)
-    });
-    crate::help::grouped_subcommands(command, HELP_GROUPS)
+    })
 }
 
 pub(crate) fn run(

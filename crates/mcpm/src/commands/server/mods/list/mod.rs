@@ -34,16 +34,16 @@ fn after_help() -> clap::builder::StyledStr {
 }
 
 #[derive(Args, Debug)]
-#[command(
-    defer(|command| {
-        let command = command.mut_args(|arg| {
-            if matches!(arg.get_id().as_str(), "file" | "modid" | "name" | "all") {
-                arg.help_heading("Input options")
-            } else {
-                arg
-            }
-        });
-        help::grouped(command, &[
+#[command(defer(|command| {
+    let command = command.mut_args(|arg| {
+        if matches!(arg.get_id().as_str(), "file" | "modid" | "name" | "all") {
+            arg.help_heading("Input options")
+        } else {
+            arg
+        }
+    });
+    help::Layout::new()
+        .arg_headings(&[
             "Global options",
             "Mode options",
             "Loading options",
@@ -51,9 +51,9 @@ fn after_help() -> clap::builder::StyledStr {
             "Filter",
             "Style options",
         ])
-    }),
-    after_help = after_help()
-)]
+        .footer(after_help())
+        .apply(command)
+}))]
 pub(super) struct ListArgs {
     /// Registered server directory; defaults to the current directory.
     #[arg(

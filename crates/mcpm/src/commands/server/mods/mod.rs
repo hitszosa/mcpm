@@ -20,6 +20,7 @@ mod remove;
 mod source;
 
 #[derive(Args, Debug)]
+#[command(defer(|cmd| crate::help::Layout::new().subcommands(HELP_GROUPS).apply(cmd)))]
 pub(super) struct ModsArgs {
     #[command(subcommand)]
     command: ModsCommand,
@@ -55,7 +56,7 @@ enum ModsCommand {
 }
 
 /// Canonical categorized subcommand layout shared by `mcpm mods`, `mcpm-server mods`, and `mcpm-tools server mods`.
-pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+const HELP_GROUPS: crate::help::SubcommandGroups = &[
     ("Inspection", &["list", "info", "deps", "digest"]),
     ("Mod Management", &["install", "enable", "disable", "remove"]),
     ("Verification & Graph", &["check", "dep-graph"]),
@@ -63,11 +64,6 @@ pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
     ("Caching & Backup", &["cache"]),
     ("Other", &["help"]),
 ];
-
-pub(crate) fn configure(command: clap::Command) -> clap::Command {
-    let command = command.styles(crate::theme::get().clap_styles());
-    crate::help::grouped_subcommands(command, HELP_GROUPS)
-}
 
 pub(super) fn run(
     args: ModsArgs,

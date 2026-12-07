@@ -33,10 +33,11 @@ mod remove;
 mod verify;
 
 /// Categorized subcommand layout for `cache --help`.
-pub(crate) const HELP_GROUPS: &[(&str, &[&str])] = &[
+const HELP_GROUPS: help::SubcommandGroups = &[
     ("Storage", &["init", "import", "export", "remove"]),
     ("Inspection", &["list", "info"]),
     ("Maintenance", &["refresh", "verify", "rebuild-index"]),
+    ("Other", &["help"]),
 ];
 
 fn after_help() -> clap::builder::StyledStr {
@@ -73,21 +74,8 @@ fn after_help() -> clap::builder::StyledStr {
     help.finish()
 }
 
-pub(crate) fn configure(command: clap::Command) -> clap::Command {
-    let styles = crate::theme::get().clap_styles();
-    let placeholder = styles.get_placeholder();
-    let footer = after_help();
-    let template = format!(
-        "{{before-help}}{{about-with-newline}}\n{{usage-heading}} {{usage}} {}<COMMAND>{}{{after-help}}\n\n{{all-args}}\n\n{}",
-        placeholder.render(),
-        placeholder.render_reset(),
-        footer.ansi()
-    );
-    help::grouped_subcommands(command.styles(styles), HELP_GROUPS).help_template(template)
-}
-
 #[derive(Debug, Args)]
-#[command(defer(configure))]
+#[command(defer(|cmd| help::Layout::new().subcommands(HELP_GROUPS).footer(after_help()).apply(cmd)))]
 pub(crate) struct CacheArgs {
     #[arg(
         long,
