@@ -121,9 +121,10 @@ pub(crate) async fn launch_top_level_node(
     Ok(())
 }
 
-/// Launches one managed cluster child resolved via `@route[/subroute...]` in its running parent's
-/// cluster context, allocating/enforcing the parent's port policy and synchronizing the direct
-/// parent's routes, `cluster-state.json`, and `velocity reload` via `reload_node(..., no_start: true)`.
+/// Launches one managed cluster child resolved via `@route[/subroute...]` in its direct parent's
+/// cluster context (supporting both running and stopped parent Velocity nodes), allocating or
+/// enforcing the parent's port policy and synchronizing the direct parent's routes,
+/// `cluster-state.json`, and `velocity reload` via `reload_node(..., no_start: true)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn launch_cluster_child(
     cluster_child: ClusterChildRef,
@@ -148,7 +149,7 @@ pub(crate) async fn launch_cluster_child(
     );
 
     let parent_read = parent.clone();
-    let (parent_snapshot, _) = tokio::task::spawn_blocking(move || {
+    let (parent_snapshot, parent_working_dir) = tokio::task::spawn_blocking(move || {
         read_node_snapshot_and_working_dir(&parent_read, &NodeOverrides::default())
     })
     .await
@@ -165,25 +166,26 @@ pub(crate) async fn launch_cluster_child(
     })
     .await?;
     let (parent_run_id, parent_running_port) = match &parent_status {
-        FullStatusOutput::Managed(full)
-            if matches!(full.snapshot.state, State::Running { .. }) && full.live.is_some() =>
-        {
-            (
-                full.snapshot.reference.run_id.clone(),
+        FullStatusOutput::Managed(full) => match &full.snapshot.state {
+            State::Running { .. } if full.live.is_some() => (
+                Some(full.snapshot.reference.run_id.clone()),
                 port::extract_planned_port(full),
-            )
-        }
-        FullStatusOutput::Managed(full) => bail!(
-            "parent node {} is not running (current state: {}); cluster child {:?} can only be launched while its parent node is running",
-            parent.display(),
-            full.snapshot.state.label().to_ascii_lowercase(),
-            cluster_child.route
-        ),
-        FullStatusOutput::NoManagedRun { .. } => bail!(
-            "parent node {} is not running; cluster child {:?} can only be launched while its parent node is running",
-            parent.display(),
-            cluster_child.route
-        ),
+            ),
+            State::Exited { .. } if full.live.is_none() => (None, None),
+            State::Stopping { .. } | State::Killing | State::Restarting { .. } => bail!(
+                "parent Velocity node {} is currently {}; wait until it is running or exited before launching cluster child {:?}",
+                parent.display(),
+                full.snapshot.state.label().to_ascii_lowercase(),
+                cluster_child.route
+            ),
+            State::Running { .. } | State::Exited { .. } => bail!(
+                "parent Velocity node {} is in a transitional state ({}); wait until it is stably running or exited before launching cluster child {:?}",
+                parent.display(),
+                full.snapshot.state.label().to_ascii_lowercase(),
+                cluster_child.route
+            ),
+        },
+        FullStatusOutput::NoManagedRun { .. } => (None, None),
     };
 
     let target_group = build_target_child_group(&parent, cluster, &cluster_child.route, &server, domain)?;
@@ -202,8 +204,20 @@ pub(crate) async fn launch_cluster_child(
     }
 
     let mut ctx = ClusterLaunchCtx::new(parent.clone());
-    if let Some(port) = parent_running_port {
-        ctx.used_ports.insert(port.get());
+    if parent_run_id.is_some() {
+        if let Some(port) = parent_running_port {
+            ctx.used_ports.insert(port.get());
+        }
+    } else {
+        let initial_template_bind =
+            preflight_velocity_toml_bind_port(&parent_working_dir, &parent_snapshot.config.entry)
+                .await?;
+        reserve_static_node_self_port(
+            &parent_snapshot,
+            &parent_working_dir,
+            initial_template_bind,
+            &mut ctx,
+        )?;
     }
     reserve_running_sibling_ports(&parent, cluster, &server, &mut ctx).await;
 
@@ -212,7 +226,7 @@ pub(crate) async fn launch_cluster_child(
 
     let origin = LaunchOrigin::Cluster {
         parent: parent.clone(),
-        parent_run_id: Some(parent_run_id),
+        parent_run_id,
         route: cluster_child.route.clone(),
     };
 
@@ -306,7 +320,7 @@ pub(crate) async fn launch_cluster_child(
                     sender.send(LaunchEvent::ClusterIssue(issue)).await?;
                 }
             }
-            if !reloaded.reloaded_proxy {
+            if reloaded.proxy_running && !reloaded.reloaded_proxy {
                 sender
                     .send(LaunchEvent::ClusterIssue(ClusterIssue {
                         parent,
@@ -535,29 +549,14 @@ pub(crate) async fn reload_node(
         });
     };
 
-    let working_dir_check = working_dir.clone();
-    let entry_check = snapshot.config.entry.clone();
-    let initial_template_bind = tokio::task::spawn_blocking(move || {
-        velocity_toml::inspect_initial_velocity_toml_bind_port(&working_dir_check, &entry_check)
-    })
-    .await
-    .context("velocity.toml preflight task panicked")??;
+    let initial_template_bind =
+        preflight_velocity_toml_bind_port(&working_dir, &snapshot.config.entry).await?;
 
     let mut ctx = ClusterLaunchCtx::new(root.clone());
     if let Some(port) = running_port {
         ctx.used_ports.insert(port.get());
     } else {
-        match port::resolve_node_self_port(&snapshot.config, &working_dir)? {
-            ConfiguredPort::Port(port) => {
-                ctx.used_ports.insert(port.get());
-            }
-            ConfiguredPort::Missing => {
-                if let Some(port) = initial_template_bind {
-                    ctx.used_ports.insert(port.get());
-                }
-            }
-            ConfiguredPort::Unknown => {}
-        }
+        reserve_static_node_self_port(&snapshot, &working_dir, initial_template_bind, &mut ctx)?;
     }
 
     let previous_owned_runs = match active_run_id.as_deref() {
@@ -773,13 +772,8 @@ fn launch_node_inner<'a>(
 
         // Preflight velocity.toml (or JAR default template) before starting any child so invalid
         // entries fail with zero side effects and first-boot default bind ports are reserved.
-        let working_dir_check = working_dir.clone();
-        let entry_check = snapshot.config.entry.clone();
-        let initial_template_bind = tokio::task::spawn_blocking(move || {
-            velocity_toml::inspect_initial_velocity_toml_bind_port(&working_dir_check, &entry_check)
-        })
-        .await
-        .context("velocity.toml preflight task panicked")??;
+        let initial_template_bind =
+            preflight_velocity_toml_bind_port(&working_dir, &snapshot.config.entry).await?;
         if self_port == ConfiguredPort::Missing
             && let Some(port) = initial_template_bind
         {
@@ -1703,6 +1697,39 @@ fn check_running_node_cycle(node_root: &Path, ancestors: &[PathBuf]) -> Result<(
                 stack.push(child_canonical);
             }
         }
+    }
+    Ok(())
+}
+
+async fn preflight_velocity_toml_bind_port(
+    working_dir: &Path,
+    entry: &node_config::JavaEntry,
+) -> Result<Option<NonZeroU16>> {
+    let working_dir = working_dir.to_path_buf();
+    let entry = entry.clone();
+    tokio::task::spawn_blocking(move || {
+        velocity_toml::inspect_initial_velocity_toml_bind_port(&working_dir, &entry)
+    })
+    .await
+    .context("velocity.toml preflight task panicked")?
+}
+
+fn reserve_static_node_self_port(
+    snapshot: &NodeConfigSnapshot,
+    working_dir: &Path,
+    initial_template_bind: Option<NonZeroU16>,
+    ctx: &mut ClusterLaunchCtx,
+) -> Result<()> {
+    match port::resolve_node_self_port(&snapshot.config, working_dir)? {
+        ConfiguredPort::Port(port) => {
+            ctx.used_ports.insert(port.get());
+        }
+        ConfiguredPort::Missing => {
+            if let Some(port) = initial_template_bind {
+                ctx.used_ports.insert(port.get());
+            }
+        }
+        ConfiguredPort::Unknown => {}
     }
     Ok(())
 }

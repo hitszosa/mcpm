@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::cluster::{
     ClusterChildRef, ClusterSelector, ResolvedClusterChild, parse_child_selector,
+    parse_route_segments,
 };
 
 /// Read-only Host operation resolving a `@route[/subroute...]` cluster selector from `root`.

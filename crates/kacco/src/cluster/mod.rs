@@ -15,6 +15,7 @@ pub use graph::{ClusterGraphNode, ClusterStatusGraph, ClusterTargetKind, GraphNo
 pub use launch::{ReloadOutput, ReloadRouteAction, ReloadRouteOutcome};
 pub use resolve::{
     ClusterChildRef, ClusterSelector, ResolvedClusterChild, parse_child_selector,
+    parse_route_segments,
 };
 
 /// Non-fatal child-level issue recorded during cluster launch or reload.

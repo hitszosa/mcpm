@@ -22,6 +22,9 @@ use kacco::{
     config::BackendConfig,
     operations::{
         self,
+        cluster::{
+            ResolveChild, ResolveChildInput, parse_child_selector, parse_route_segments,
+        },
         node::{
             info::{
                 Info as NodeInfoOp, InfoInput as NodeInfoInput, NodeClusterServerTarget,
@@ -29,8 +32,8 @@ use kacco::{
             reload::{Reload, ReloadInput, ReloadRouteAction},
         },
         shim::{
-            Command as ShimCommand, CommandInput, CommandPayload, CommandVisibility,
-            FullStatus, FullStatusInput, FullStatusOutput, Launch, LaunchEvent, LaunchInput,
+            Command as ShimCommand, CommandInput, CommandPayload, CommandVisibility, ControlInput,
+            FullStatus, FullStatusInput, FullStatusOutput, Kill, Launch, LaunchEvent, LaunchInput,
             LaunchOrigin, LaunchOverrides, LaunchTarget, Launched, ServerLaunchOptions, ShimRef,
             Stop, StopEvent, StopInput, StopOutcome, StopWaitMode,
         },
@@ -1358,4 +1361,418 @@ minigames = {{ path = "../sub-proxy", port = "auto", onStop = "owned" }}
         }
         wait_exited(&session, srv).await;
     }
+}
+
+#[tokio::test]
+async fn resolve_child_traverses_stopped_ancestors_returns_full_metadata_and_shares_segment_parser() {
+    let session = client().await;
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Shared segment parser validates route[/subroute...] and parse_child_selector keeps TippedError.
+    assert_eq!(parse_route_segments("lobby").unwrap(), vec!["lobby"]);
+    assert_eq!(
+        parse_route_segments("minigames/bed").unwrap(),
+        vec!["minigames", "bed"]
+    );
+    for invalid in ["", "/a", "a/", "a//b", "a b", "a\\b"] {
+        assert!(
+            parse_route_segments(invalid).is_err(),
+            "expected parse_route_segments to reject {invalid:?}"
+        );
+    }
+    assert!(parse_child_selector(Path::new("./@local")).unwrap().is_none());
+    let selector = parse_child_selector(Path::new("@Sub/Leaf"))
+        .unwrap()
+        .expect("leading @ must parse as selector");
+    assert_eq!(selector.raw, "@Sub/Leaf");
+    assert_eq!(selector.segments, vec!["Sub", "Leaf"]);
+    let bad_selector_err = parse_child_selector(Path::new("@a//b")).unwrap_err();
+    let bad_report = kacco_exec::error::ErrorReport::capture(&bad_selector_err);
+    assert!(
+        !bad_report.tips.is_empty(),
+        "invalid @ selector must retain TippedError guidance"
+    );
+
+    let lobby = create_server(
+        tmp.path(),
+        "lobby",
+        serde_json::json!({ "type": "paper", "version": "1.21.1-1" }),
+    );
+    let leaf = create_server(
+        tmp.path(),
+        "leaf",
+        serde_json::json!({ "type": "vanilla" }),
+    );
+    let remote_dir = tmp.path().join("remote-leaf");
+    fs::create_dir(&remote_dir).unwrap();
+    let remote_stub = workspace::Remote::new(
+        Connection::new("ssh example.invalid", None),
+        "/srv/remote".into(),
+    )
+    .unwrap();
+    workspace::Writer::acquire(&remote_dir)
+        .unwrap()
+        .remote(&remote_stub, false)
+        .unwrap();
+
+    let sub = create_node(
+        tmp.path(),
+        "sub",
+        r#"
+[cluster]
+portRange = "35000-35010"
+
+[cluster.servers]
+leaf = { path = "../leaf", port = "auto" }
+back = { path = "../root", port = "inherit" }
+"#,
+    );
+    let root = create_node(
+        tmp.path(),
+        "root",
+        r#"
+[cluster]
+portRange = "35000-35010"
+
+[cluster.servers]
+lobby = { path = "../lobby", port = "auto" }
+sub = { path = "../sub", port = "auto" }
+ext = { address = "192.168.1.20:25565" }
+rem = { path = "../remote-leaf", port = "auto" }
+"#,
+    );
+
+    // Neither `root` nor `sub` is running: single-hop and multi-hop resolution still succeed
+    // and return canonical root, route_path, target, domain, direct parent, and route.
+    let single = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@LOBBY".into(),
+            segments: vec!["LOBBY".into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(single.root, root);
+    assert_eq!(single.route_path, vec!["lobby"]);
+    assert_eq!(single.target, lobby);
+    assert_eq!(single.domain, HostDomain::Server);
+    assert_eq!(single.parent, root);
+    assert_eq!(single.route, "lobby");
+
+    let nested_node = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@SUB".into(),
+            segments: vec!["SUB".into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(nested_node.root, root);
+    assert_eq!(nested_node.route_path, vec!["sub"]);
+    assert_eq!(nested_node.target, sub);
+    assert_eq!(nested_node.domain, HostDomain::Node);
+    assert_eq!(nested_node.parent, root);
+    assert_eq!(nested_node.route, "sub");
+
+    let multi = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@Sub/Leaf".into(),
+            segments: vec!["Sub".into(), "Leaf".into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(multi.root, root);
+    assert_eq!(multi.route_path, vec!["sub", "leaf"]);
+    assert_eq!(multi.target, leaf);
+    assert_eq!(multi.domain, HostDomain::Server);
+    assert_eq!(multi.parent, sub);
+    assert_eq!(multi.route, "leaf");
+
+    // External, cycle, and Kind::Remote rejections remain intact.
+    let ext_err = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@ext".into(),
+            segments: vec!["ext".into()],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{ext_err:#}").contains("external server"));
+
+    let cycle_err = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@sub/back".into(),
+            segments: vec!["sub".into(), "back".into()],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{cycle_err:#}").contains("cycle"));
+
+    let remote_err = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@rem".into(),
+            segments: vec!["rem".into()],
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{remote_err:#}").contains("Remote workspace"));
+}
+
+#[tokio::test]
+async fn launch_cluster_child_supports_stopped_parent_reserves_static_port_and_rejects_transitional_parent() {
+    let session = client().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = free_port_block(6);
+    let p_parent = base;
+    let p_first_child = base + 1;
+    let p_second_child = base + 2;
+
+    let lobby = create_server(
+        tmp.path(),
+        "lobby",
+        serde_json::json!({ "type": "paper", "version": "1.21.1-1" }),
+    );
+    let event = create_server(
+        tmp.path(),
+        "event",
+        serde_json::json!({ "type": "vanilla" }),
+    );
+    let root = create_node(
+        tmp.path(),
+        "root",
+        &format!(
+            r#"
+[proxy]
+port = {p_parent}
+
+[cluster]
+portRange = "{p_parent}-{p_second_child}"
+onStop = "owned"
+
+[cluster.servers]
+lobby = {{ path = "../lobby", port = "auto" }}
+event = {{ path = "../event", port = "auto", autoStart = false }}
+"#
+        ),
+    );
+
+    let resolved_lobby = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@lobby".into(),
+            segments: vec!["lobby".into()],
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Launch `@lobby` while direct parent `root` is stopped (NoManagedRun):
+    //    - avoids parent's static port `p_parent` and picks `p_first_child`,
+    //    - records LaunchOrigin::Cluster { parent_run_id: None, .. },
+    //    - syncs `root/velocity.toml` on disk,
+    //    - emits zero ClusterIssues (no false `velocity reload` warning).
+    let (launched_lobby, issues) = run_launch(
+        &session,
+        LaunchInput {
+            server: resolved_lobby.target.clone(),
+            target: LaunchTarget::Auto {
+                server_options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides::default(),
+            launch_request_id: "offline-child-lobby".into(),
+            no_cluster: false,
+            cluster_child: Some(resolved_lobby.child_ref()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        issues.is_empty(),
+        "launching child while parent is stopped must not emit velocity reload issues: {issues:?}"
+    );
+    let FullStatusOutput::Managed(lobby_full) = wait_done(&session, &lobby).await else {
+        panic!("lobby must be managed");
+    };
+    assert_eq!(lobby_full.snapshot.reference.run_id, launched_lobby.reference.run_id);
+    assert_eq!(
+        lobby_full.snapshot.origin,
+        LaunchOrigin::Cluster {
+            parent: root.clone(),
+            parent_run_id: None,
+            route: "lobby".into(),
+        }
+    );
+
+    let VelocityTomlStatus::Loaded(summary) = velocity_toml::read_summary(&root, None) else {
+        panic!("expected synced root velocity.toml");
+    };
+    assert_eq!(
+        summary.server_addresses.get("lobby").map(String::as_str),
+        Some(format!("127.0.0.1:{p_first_child}").as_str())
+    );
+
+    // 2. Put parent into transitional `State::Stopping` and verify launching `@event` is rejected
+    //    upfront before spawning the child.
+    write_script(
+        &root.join("runner"),
+        r#"
+printf '[00:00:01 INFO]: Done (0.10s)!\n'
+while IFS= read -r line; do
+  if [ "$line" = "shutdown" ]; then
+    while true; do sleep 1; done
+  fi
+done
+"#,
+    );
+    let (_, root_issues) = run_launch(
+        &session,
+        LaunchInput {
+            server: root.clone(),
+            target: LaunchTarget::Node,
+            overrides: LaunchOverrides::default(),
+            launch_request_id: "offline-child-root-start".into(),
+            no_cluster: true,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(root_issues.is_empty());
+    let FullStatusOutput::Managed(root_running) = wait_done(&session, &root).await else {
+        panic!("root must be managed");
+    };
+    let root_run_id = root_running.snapshot.reference.run_id;
+    let _ = operation::call::<ShimCommand>(
+        &session,
+        &CommandInput {
+            reference: ShimRef {
+                server: root.clone(),
+                run_id: root_run_id.clone(),
+            },
+            expected_domain: Some(HostDomain::Node),
+            listener_id: uuid::Uuid::new_v4().to_string(),
+            visibility: CommandVisibility::Internal,
+            command_id: uuid::Uuid::new_v4().to_string(),
+            payload: CommandPayload::GracefulStop,
+            require_rcon: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let resolved_event = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@event".into(),
+            segments: vec!["event".into()],
+        },
+    )
+    .await
+    .unwrap();
+    let transitional_err = run_launch(
+        &session,
+        LaunchInput {
+            server: resolved_event.target.clone(),
+            target: LaunchTarget::Server {
+                options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides::default(),
+            launch_request_id: "offline-child-transitional".into(),
+            no_cluster: false,
+            cluster_child: Some(resolved_event.child_ref()),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{transitional_err:#}").contains("currently stopping"),
+        "expected transitional stopping rejection, got: {transitional_err:#}"
+    );
+    let event_status = operation::call::<FullStatus>(
+        &session,
+        &FullStatusInput {
+            server: event.clone(),
+            expected_domain: Some(HostDomain::Server),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(event_status, FullStatusOutput::NoManagedRun { .. }),
+        "child must not be spawned when parent is transitional: {event_status:?}"
+    );
+
+    // Force-kill the slow-stopping parent so it reaches State::Exited (`live.is_none()`), then
+    // verify launching `@event` succeeds while parent is Exited and avoids both `p_parent` and
+    // running sibling `lobby`'s `p_first_child`.
+    let _ = operation::call::<Kill>(
+        &session,
+        &ControlInput {
+            reference: ShimRef {
+                server: root.clone(),
+                run_id: root_run_id,
+            },
+            expected_domain: Some(HostDomain::Node),
+            listener_id: uuid::Uuid::new_v4().to_string(),
+            command_id: uuid::Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    wait_exited(&session, &root).await;
+
+    let (_launched_event, event_issues) = run_launch(
+        &session,
+        LaunchInput {
+            server: resolved_event.target.clone(),
+            target: LaunchTarget::Server {
+                options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides::default(),
+            launch_request_id: "offline-child-event-exited-parent".into(),
+            no_cluster: false,
+            cluster_child: Some(resolved_event.child_ref()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(event_issues.is_empty(), "unexpected issues: {event_issues:?}");
+    let FullStatusOutput::Managed(event_full) = wait_done(&session, &event).await else {
+        panic!("event must be managed");
+    };
+    assert_eq!(
+        event_full.snapshot.origin,
+        LaunchOrigin::Cluster {
+            parent: root.clone(),
+            parent_run_id: None,
+            route: "event".into(),
+        }
+    );
+    let VelocityTomlStatus::Loaded(summary_after) = velocity_toml::read_summary(&root, None) else {
+        panic!("expected synced root velocity.toml");
+    };
+    assert_eq!(
+        summary_after.server_addresses.get("event").map(String::as_str),
+        Some(format!("127.0.0.1:{p_second_child}").as_str())
+    );
+
+    stop_and_wait(&session, &lobby).await;
+    stop_and_wait(&session, &event).await;
 }
