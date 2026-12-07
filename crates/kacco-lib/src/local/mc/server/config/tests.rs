@@ -616,3 +616,65 @@ fn detect_jvm_overrides_reports_both_directions_aliases_and_skips_operands() {
         }]
     );
 }
+
+#[test]
+fn server_read_configured_port_resolves_cli_and_properties_deterministically() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("run")).unwrap();
+
+    // No CLI port and missing server.properties -> Missing.
+    std::fs::write(
+        root.path().join("launch.toml"),
+        "[entry]\ntype = 'jar'\npath = 'server.jar'\n[process]\nworkingDirectory = 'run'\n",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("conf.toml"), "[java]\n").unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Missing
+    );
+
+    // Falls back to <workingDirectory>/server.properties server-port.
+    std::fs::write(
+        root.path().join("run/server.properties"),
+        "server-port=25566\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Port(std::num::NonZeroU16::new(25566).unwrap())
+    );
+
+    // Invalid server-port=0 reports Unknown instead of guessing.
+    std::fs::write(
+        root.path().join("run/server.properties"),
+        "server-port=0\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Unknown
+    );
+
+    // Explicit conf.toml server.port takes precedence over server.properties.
+    std::fs::write(
+        root.path().join("conf.toml"),
+        "[java]\n[server]\nport = 25570\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Port(std::num::NonZeroU16::new(25570).unwrap())
+    );
+
+    // Unrecognized CLI option fails closed to Unknown.
+    std::fs::write(
+        root.path().join("conf.toml"),
+        "[java]\n[application]\nextraArguments = ['--custom-mod-flag']\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Unknown
+    );
+}

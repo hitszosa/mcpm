@@ -1,6 +1,9 @@
 //! Point-in-time OS observations of local TCP listeners and their reported owners.
 
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    collections::HashSet,
+    net::{IpAddr, SocketAddr},
+};
 
 use anyhow::{Context, Result};
 use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
@@ -34,6 +37,14 @@ impl TcpListeners {
         listeners.sort_unstable();
         listeners.dedup();
         Ok(Self { listeners })
+    }
+
+    /// Returns every local TCP port observed in `LISTEN` state, regardless of process ownership.
+    pub fn listening_ports(&self) -> HashSet<u16> {
+        self.listeners
+            .iter()
+            .map(|(address, _)| address.port())
+            .collect()
     }
 
     /// Returns the local endpoints of sockets exclusively attributed to PIDs accepted by `is_owned`,

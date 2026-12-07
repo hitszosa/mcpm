@@ -22,13 +22,17 @@ fn node_template_self_validates_and_renders_defaults_and_configured_entries() {
     assert_eq!(full.jvm.always_pre_touch, Some(true));
     assert_eq!(full.proxy.port, Some(25577));
     assert_eq!(full.restart_on.rules.len(), 1);
+    assert!(full.cluster.is_none());
 
     // Default rendered template activates only version, [entry], and empty extraArguments arrays,
     // emitting zero implicit JVM/proxy flags and disabling auto-restart by default.
     let rendered_default = default_template(VELOCITY_JAR).unwrap();
     assert!(rendered_default.contains("# PaperMC recommended Velocity G1GC flags"));
     assert!(rendered_default.contains("# [[restart_on]]"));
+    assert!(rendered_default.contains("# [cluster]"));
+    assert!(!rendered_default.contains("# # "));
     let parsed_default = decode_node(&rendered_default).unwrap();
+    assert!(parsed_default.cluster.is_none());
     assert_eq!(
         parsed_default.entry,
         JavaEntry::Jar {
@@ -394,4 +398,208 @@ fn two_file_publication_recovery_revision_describe_and_prepare_launch() {
         raw_bytes
     );
     assert!(!journal_path(root.path()).exists());
+}
+
+#[test]
+fn cluster_config_parses_valid_schema_and_enforces_validation_invariants() {
+    let valid = r#"
+[entry]
+type = "jar"
+path = "velocity.jar"
+
+[cluster]
+portRange = "30000,30001,30000-30005"
+autoStart = false
+onStop = "keep"
+host = "::1"
+try = ["lobby", "event"]
+
+[cluster.servers]
+lobby     = { path = "../lobby", port = "inherit" }
+survival  = { path = "../survival", port = "auto", autoStart = true, onStop = "owned", host = "127.0.0.1" }
+minigames = { path = "../sub-velocity", port = "auto", portRange = "31000-31010" }
+event     = { path = "../event", port = 30088, onStop = "always" }
+legacy    = { address = "192.168.1.20:25565" }
+ipv6ext   = { address = "[2001:db8::1]:25566" }
+"#;
+    let cfg = decode_node(valid).unwrap();
+    let cluster = cfg.cluster.as_ref().unwrap();
+    assert_eq!(cluster.port_range.as_ref().unwrap().to_string(), "30000-30005");
+    assert!(!cluster.default_auto_start());
+    assert_eq!(cluster.default_on_stop(), OnStopPolicy::Keep);
+    assert_eq!(cluster.default_host(), "::1");
+    assert_eq!(
+        cluster.try_order.as_deref(),
+        Some(&["lobby".to_owned(), "event".to_owned()][..])
+    );
+
+    let ClusterServerEntry::Managed(lobby) = &cluster.servers["lobby"] else {
+        panic!("expected managed lobby");
+    };
+    assert_eq!(lobby.port, ClusterPortPolicy::Inherit);
+    assert!(!cluster.effective_auto_start(lobby));
+    assert_eq!(cluster.effective_on_stop(lobby), OnStopPolicy::Keep);
+    assert_eq!(cluster.effective_host(lobby), "::1");
+
+    let ClusterServerEntry::Managed(survival) = &cluster.servers["survival"] else {
+        panic!("expected managed survival");
+    };
+    assert_eq!(survival.port, ClusterPortPolicy::Auto);
+    assert!(cluster.effective_auto_start(survival));
+    assert_eq!(cluster.effective_on_stop(survival), OnStopPolicy::Owned);
+    assert_eq!(cluster.effective_host(survival), "127.0.0.1");
+
+    let ClusterServerEntry::Managed(minigames) = &cluster.servers["minigames"] else {
+        panic!("expected managed minigames");
+    };
+    assert_eq!(
+        cluster.effective_port_range(minigames).unwrap().to_string(),
+        "31000-31010"
+    );
+
+    let ClusterServerEntry::Managed(event) = &cluster.servers["event"] else {
+        panic!("expected managed event");
+    };
+    assert_eq!(
+        event.port,
+        ClusterPortPolicy::Fixed(NonZeroU16::new(30088).unwrap())
+    );
+    assert_eq!(cluster.effective_on_stop(event), OnStopPolicy::Always);
+
+    assert_eq!(
+        cluster.servers["legacy"],
+        ClusterServerEntry::External(ExternalClusterServer {
+            address: "192.168.1.20:25565".to_owned()
+        })
+    );
+
+    // Server-level portRange satisfies `port = "auto"` even without global cluster.portRange.
+    let server_scoped_auto = r#"
+[entry]
+type = "jar"
+path = "velocity.jar"
+[cluster.servers]
+game = { path = "../game", port = "auto", portRange = "32000-32010" }
+"#;
+    let scoped = decode_node(server_scoped_auto).unwrap();
+    let scoped_cluster = scoped.cluster.as_ref().unwrap();
+    assert!(scoped_cluster.default_auto_start());
+    assert_eq!(scoped_cluster.default_on_stop(), OnStopPolicy::Owned);
+    assert_eq!(scoped_cluster.default_host(), DEFAULT_CLUSTER_HOST);
+
+    // Mandatory validation failures.
+    for (label, bad_toml, expected_substr) in [
+        (
+            "missing required port",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nlobby = { path = '../lobby' }\n",
+            "explicit `port`",
+        ),
+        (
+            "zero port",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nlobby = { path = '../lobby', port = 0 }\n",
+            "1..=65535",
+        ),
+        (
+            "unknown port string",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nlobby = { path = '../lobby', port = 'dynamic' }\n",
+            "invalid cluster server port",
+        ),
+        (
+            "auto without portRange",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nlobby = { path = '../lobby', port = 'auto' }\n",
+            "portRange",
+        ),
+        (
+            "reserved try key",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nTRY = { address = '127.0.0.1:25565' }\n",
+            "reserved",
+        ),
+        (
+            "ascii case collision",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\nlobby = { address = '127.0.0.1:25565' }\nLobby = { address = '127.0.0.1:25566' }\n",
+            "ASCII case",
+        ),
+        (
+            "try references unknown server",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster]\ntry = ['missing']\n[cluster.servers]\nlobby = { address = '127.0.0.1:25565' }\n",
+            "unknown server",
+        ),
+        (
+            "host with port suffix",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster]\nhost = '127.0.0.1:25565'\n",
+            "without a port suffix",
+        ),
+        (
+            "bracketed host",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster]\nhost = '[::1]'\n",
+            "brackets",
+        ),
+        (
+            "external invalid port 0",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\next = { address = '192.168.1.2:0' }\n",
+            "1..=65535",
+        ),
+        (
+            "external mixed with managed fields",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\next = { address = '192.168.1.2:25565', onStop = 'keep' }\n",
+            "cannot also set managed server fields",
+        ),
+    ] {
+        let err = decode_node(bad_toml).expect_err(label);
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(expected_substr),
+            "{label}: expected {expected_substr:?} in {msg:?}"
+        );
+    }
+}
+
+#[test]
+fn node_read_configured_port_resolves_cli_and_velocity_toml_deterministically() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("run")).unwrap();
+
+    // No CLI port and missing velocity.toml -> Missing.
+    fs::write(
+        root.path().join("node.toml"),
+        "[entry]\ntype = 'jar'\npath = 'velocity.jar'\n[process]\nworkingDirectory = 'run'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Missing
+    );
+
+    // Falls back to <workingDirectory>/velocity.toml bind port.
+    fs::write(
+        root.path().join("run/velocity.toml"),
+        "bind = \"0.0.0.0:25577\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Port(NonZeroU16::new(25577).unwrap())
+    );
+
+    // Explicit proxy.port in node.toml takes precedence over velocity.toml.
+    fs::write(
+        root.path().join("node.toml"),
+        "[entry]\ntype = 'jar'\npath = 'velocity.jar'\n[process]\nworkingDirectory = 'run'\n[proxy]\nport = 25588\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Port(NonZeroU16::new(25588).unwrap())
+    );
+
+    // Unknown CLI option fails closed to ConfiguredPort::Unknown.
+    fs::write(
+        root.path().join("node.toml"),
+        "[entry]\ntype = 'jar'\npath = 'velocity.jar'\n[proxy]\nextraArguments = ['--unknown-flag']\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_configured_port(root.path()).unwrap(),
+        ConfiguredPort::Unknown
+    );
 }
