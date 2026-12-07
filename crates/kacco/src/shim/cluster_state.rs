@@ -565,10 +565,13 @@ mod tests {
             origin: LaunchOrigin,
             restart: RestartPolicy,
         ) -> crate::operations::shim::Launched {
+            let download_config = backend.download_config(&Default::default()).unwrap();
             let prepared = node_config::prepare_launch_with_defaults(
                 root,
                 &Default::default(),
+                None,
                 &backend.server.java,
+                || BackendConfig::build_downloader_from_config(&download_config),
                 &|_| Ok(()),
             )
             .await

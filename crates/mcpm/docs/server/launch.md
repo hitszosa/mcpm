@@ -2,7 +2,7 @@
 
 `mcpm launch` starts a Minecraft server. `mcpm attach` connects to a running server. Both use the same log, status, and command interface.
 
-> **Velocity Node auto-routing**: When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm launch` and `mcpm attach` automatically route to [Velocity Node launch/attach](../node/operations.md#mcpm-node-launch) (rejecting Server-only flags such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, and `--mirror-timeout`). In Inline TUI mode, Velocity `launch`/`attach` displays a framed dynamic status panel between live logs and the input box. Conversely, `--no-cluster` is Velocity Node only and is rejected on Minecraft Server workspaces.
+> **Velocity Node auto-routing**: When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm launch` and `mcpm attach` automatically route to [Velocity Node launch/attach](../node/operations.md#mcpm-node-launch) (supporting `-A`/`--auth`, `--auth-jar-policy`, `--mirrors`, and `--mirror-timeout`, while rejecting Server-only flags such as `--world`, `-c`/`--communication`, and `-w rcon`). In Inline TUI mode, Velocity `launch`/`attach` displays a framed dynamic status panel between live logs and the input box. Conversely, `--no-cluster` is Velocity Node only and is rejected on Minecraft Server workspaces.
 
 ## Quick start
 

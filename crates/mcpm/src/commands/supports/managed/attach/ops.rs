@@ -178,6 +178,7 @@ pub(super) async fn run_launch(
                 server,
                 target: launch_target,
                 overrides: LaunchOverrides::default(),
+                auth: Default::default(),
                 launch_request_id: uuid::Uuid::new_v4().to_string(),
                 no_cluster: false,
                 cluster_child,

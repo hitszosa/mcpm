@@ -5,7 +5,7 @@ Operational commands for running, inspecting, reloading, and automating a manage
 Every command on this page works in two equivalent ways:
 
 - **Explicit (`mcpm node <cmd>`)**: strictly requires the target to be a Velocity Node workspace and exposes only Node-compatible options.
-- **Auto-routed (`mcpm <cmd>`)**: detects whether the target on the Host is a Minecraft Server or a Velocity Node automatically; passing Minecraft-only options (such as `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, `--mirror-timeout`, `-r`/`--require-rcon`, or `-u rcon`) against a Velocity Node returns an explicit error, while Velocity-only commands/flags (`reload`, `--no-cluster`, `--no-graph`, `status -d`/`--dynamic`, `stop -w all`) return an explicit error on a Minecraft Server.
+- **Auto-routed (`mcpm <cmd>`)**: detects whether the target on the Host is a Minecraft Server or a Velocity Node automatically; passing Minecraft-only options (such as `--world`, `-c`/`--communication`, `-w rcon`, `-r`/`--require-rcon`, or `-u rcon`) against a Velocity Node returns an explicit error, while Velocity-only commands/flags (`reload`, `--no-cluster`, `--no-graph`, `status -d`/`--dynamic`, `stop -w all`) return an explicit error on a Minecraft Server.
 
 Operational commands select the target workspace with positional `[PATH]` (except `exec`, which uses `-s`, `--server <PATH>`; all default to `.`), support `@route[/subroute...]` static topology cluster child selectors inside a cluster node directory (without requiring ancestor Velocity nodes to be running), and inherit common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` (see [README](../README.md#common-options)).
 
@@ -34,6 +34,10 @@ If an instance is already running for that workspace, `launch` returns an error;
 | `-p`, `--port <PORT>` | Override `proxy.port` (`1`–`65535`); passes `--port <PORT>` to Velocity without editing `velocity.toml`. |
 | `-E`, `--extra <ARGUMENT>` | Append one literal JVM argument after `-O` list operations. |
 | `-O`, `--override <KEY=VALUE>` | Override any `node.toml` field (`=` sets a scalar or appends to a list; `+=`/`+` appends; `:=` replaces or clears a list). |
+| `-A`, `--auth <API_URL>` | Override `authlib-injector.apiUrl` for this launch. |
+| `--auth-jar-policy <POLICY>` | Managed authentication JAR policy (`auto`, `local`, or `refresh`). Requires an enabled `[authlib-injector]` configuration using the managed JAR. |
+| `--mirrors <MIRROR1,MIRROR2,...>` | Ordered mirrors/sources for managed `authlib-injector` downloads, comma-separated; replaces Host `backend/download.toml` order when set. |
+| `--mirror-timeout <CONNECT[:READ]>` | Positive integer seconds for managed `authlib-injector` downloads (`CONNECT` alone sets `READ` to `3 * CONNECT`). |
 | `--no-cluster` | Skip `[cluster]` child orchestration and launch only this Velocity node (rejected on Minecraft Server workspaces). |
 | `-D`, `--detach` | Start in the background, print the run ID, and return without attaching. |
 | `-w`, `--wait [done]` | With `-D`, wait until Velocity logs `Done (<time>s)!` before printing the run ID and returning. |
@@ -52,7 +56,8 @@ mcpm --ssh 'ssh user@host' node launch /srv/velocity -D -w done
 
 ### Behavior
 
-- **Transient overrides**: `-j`, `-m`, `-G`, `-p`, `-E`, and `-O` apply to the current launch only and never modify `node.toml` or `velocity.toml`.
+- **Transient overrides**: `-j`, `-m`, `-G`, `-p`, `-E`, `-A`, and `-O` apply to the current launch only and never modify `node.toml` or `velocity.toml`.
+- **Authentication (`authlib-injector`)**: when `[authlib-injector]` is enabled (in `node.toml` or via `-A`), mcpm checks a manual `jar` or manages `.mcpm/authlib-injector/authlib-injector.jar` according to `--auth-jar-policy` (`auto` repairs missing/corrupt files, `local` forbids downloads, `refresh` downloads latest) and `--mirrors`/`--mirror-timeout`, rejecting duplicate `-javaagent:` or `-Dauthlibinjector.*` options before downloading.
 - **Command channel**: Velocity proxies always use Java `stdin` (no RCON).
 - **Cluster orchestration**: when `[cluster]` is present in `node.toml` (and `--no-cluster` is not passed), `launch` validates this node first, resolves and starts direct `[cluster.servers]` children recursively (supporting nested Velocity nodes and shared DAG children while intercepting cycles), synchronizes `velocity.toml` and `.mcpm/run/cluster-state.json`, and then launches Velocity. Each started child runs as an independent managed process with its `LaunchOrigin` recorded as `cluster`. If an individual child fails to start, sibling children are not rolled back; a non-fatal cluster warning is printed to stderr and you can fix the child and run `reload`.
 - **Launching a child via `@route`**: `mcpm launch @<route>` (or `mcpm node launch @<subnode>` for nested Velocity sub-nodes) applies the parent node's `[cluster]` port policy and syncs its `velocity.toml` (even when the parent Velocity node is stopped; only transitional parent states `Stopping`/`Killing`/`Restarting` are rejected). Unless `-D`/`--detach` is passed, it enters the global cluster `attach` session anchored at `Root` and pre-focused on `@<route>`.

@@ -31,7 +31,7 @@
 - Mojang `ServerRelease` 保留 catalog 的 `releaseTime`，不使用元数据修改时间 `time`。它的唯一 `Codec` 支持在确认前后传递同一个固定 artifact，不重新解析 latest，也不在调用方解释上游原始 JSON。
 - `Downloader::download_to_with_progress`、`authlib_injector::latest_with_progress` 和 `Release::download_to_with_progress` 通过同步回调报告类型化事件；不输出文字、不依赖 UI。请求事件区分元数据与文件，报告实际来源；每次尝试重置字节计数。总大小优先使用协议期望，其次 HTTP 大小提示；大小提示不替代摘要验证。
 - 回调必须快速返回；回调失败终止操作，不作为远端错误回退。失败通知本身出错时同时保留原请求错误；完成通知只在元数据解析或文件验证发布成功后发送，通知失败不会回滚已发布文件。取消仍由丢弃 future 实现。
-- 服务端启动通过 `local::mc::server::authlib_injector` 复用此 API；该模块拥有本地 meta、验证及替换，通用下载层不依赖服务端。调用方运行 Tokio 时须启用 I/O 和时间驱动。
+- 托管 Minecraft 服务端与 Velocity 节点启动通过 `local::managed::authlib_injector` 复用此 API；该模块拥有本地 meta、验证及替换，通用下载层不依赖具体工作区。调用方运行 Tokio 时须启用 I/O 和时间驱动。
 
 在 `kacco-lib` 目录运行：
 

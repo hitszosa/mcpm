@@ -201,6 +201,14 @@ pub enum Stage {
     Ready,
 }
 
+/// Synchronous observation of launch preparation, including nested authentication work.
+/// Observer errors abort preparation; returning a plan never implies process readiness.
+#[derive(Debug, Clone, Copy)]
+pub enum PrepareEvent<'a> {
+    Stage(Stage),
+    Authentication(crate::local::managed::authlib_injector::Event<'a>),
+}
+
 /// Command-line listening port evidence, without consulting runtime config files or guessing defaults.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "port", rename_all = "snake_case")]

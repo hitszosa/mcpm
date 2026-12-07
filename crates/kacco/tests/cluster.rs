@@ -19,7 +19,7 @@ use std::{
 };
 
 use kacco::{
-    config::BackendConfig,
+    config::{BackendConfig, MirrorOverrides},
     operations::{
         self,
         cluster::{
@@ -32,10 +32,11 @@ use kacco::{
             reload::{Reload, ReloadInput, ReloadRouteAction},
         },
         shim::{
-            Command as ShimCommand, CommandInput, CommandPayload, CommandVisibility, ControlInput,
-            FullStatus, FullStatusInput, FullStatusOutput, Kill, Launch, LaunchEvent, LaunchInput,
-            LaunchOrigin, LaunchOverrides, LaunchTarget, Launched, ServerLaunchOptions, ShimRef,
-            Stop, StopEvent, StopInput, StopOutcome, StopWaitMode,
+            AuthLaunchOptions, Command as ShimCommand, CommandInput, CommandPayload,
+            CommandVisibility, ControlInput, FullStatus, FullStatusInput, FullStatusOutput, Kill,
+            Launch, LaunchEvent, LaunchInput, LaunchOrigin, LaunchOverrides, LaunchTarget,
+            Launched, ServerLaunchOptions, ShimRef, Stop, StopEvent, StopInput, StopOutcome,
+            StopWaitMode,
         },
         status::{
             ClusterTargetKind, GraphNodeFlag, Query as StatusQuery, StatusQueryInput,
@@ -52,7 +53,7 @@ use kacco_lib::local::{
     mc::server::{MinecraftServer, MinecraftServerMetadata},
     node::{
         NodeIdentity, NodeMetadata, NodeWorkspace,
-        config::{ClusterPortPolicy, OnStopPolicy},
+        config::{ClusterPortPolicy, JarPolicy, OnStopPolicy},
         velocity_toml::{self, VelocityTomlStatus},
     },
 };
@@ -432,6 +433,7 @@ legacy = {{ address = "192.168.1.20:25565" }}
                 server_options: ServerLaunchOptions::default(),
             },
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "cluster-diamond-1".into(),
             no_cluster: false,
             cluster_child: None,
@@ -519,6 +521,7 @@ legacy = {{ address = "192.168.1.20:25565" }}
             server: v1.clone(),
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "cluster-diamond-dup".into(),
             no_cluster: false,
             cluster_child: None,
@@ -657,6 +660,7 @@ sub = {{ path = "../v2", port = {p_v2} }}
             server: v1.clone(),
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "cluster-cycle-1".into(),
             no_cluster: false,
             cluster_child: None,
@@ -705,6 +709,7 @@ sub = {{ path = "../v2", port = {p_v2} }}
             server: v2.clone(),
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "v2-solo".into(),
             no_cluster: true,
             cluster_child: None,
@@ -721,6 +726,7 @@ sub = {{ path = "../v2", port = {p_v2} }}
             server: v1.clone(),
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "v1-running-cycle".into(),
             no_cluster: false,
             cluster_child: None,
@@ -768,6 +774,7 @@ bad = {{ path = "../remote-child", port = 35556 }}
             server: v_remote,
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "v-remote-1".into(),
             no_cluster: false,
             cluster_child: None,
@@ -797,6 +804,7 @@ b = {{ path = "../good", port = {} }}
             server: v_conflict,
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "v-conflict-1".into(),
             no_cluster: false,
             cluster_child: None,
@@ -805,6 +813,91 @@ b = {{ path = "../good", port = {} }}
     .await
     .unwrap_err();
     assert!(format!("{conflict_err:#}").contains("conflicting port policies"));
+
+    // Verify invalid auth/mirror options on a cluster node fail with zero side effects before
+    // starting any child, writing velocity.toml, or writing cluster-state.json.
+    let preflight_child = create_server(
+        tmp.path(),
+        "preflight-child",
+        serde_json::json!({ "type": "vanilla" }),
+    );
+    let v_preflight = create_node(
+        tmp.path(),
+        "v-preflight",
+        &format!(
+            r#"
+[cluster]
+[cluster.servers]
+child = {{ path = "../preflight-child", port = {p_good} }}
+"#
+        ),
+    );
+    let policy_err = run_launch(
+        &session,
+        LaunchInput {
+            server: v_preflight.clone(),
+            target: LaunchTarget::Node,
+            overrides: LaunchOverrides::default(),
+            auth: AuthLaunchOptions {
+                auth_jar_policy: Some(JarPolicy::Local),
+                mirror_overrides: MirrorOverrides::default(),
+            },
+            launch_request_id: "v-preflight-policy".into(),
+            no_cluster: false,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{policy_err:#}").contains("--auth-jar-policy"),
+        "expected --auth-jar-policy preflight error, got: {policy_err:#}"
+    );
+    let mirror_err = run_launch(
+        &session,
+        LaunchInput {
+            server: v_preflight.clone(),
+            target: LaunchTarget::Node,
+            overrides: LaunchOverrides::default(),
+            auth: AuthLaunchOptions {
+                auth_jar_policy: None,
+                mirror_overrides: MirrorOverrides {
+                    mirrors: Some(vec!["official".into(), "official".into()]),
+                    ..MirrorOverrides::default()
+                },
+            },
+            launch_request_id: "v-preflight-mirror".into(),
+            no_cluster: false,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{mirror_err:#}").contains("duplicate download source"),
+        "expected invalid mirror preflight error, got: {mirror_err:#}"
+    );
+    let child_status = operation::call::<FullStatus>(
+        &session,
+        &FullStatusInput {
+            server: preflight_child,
+            expected_domain: Some(HostDomain::Server),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(child_status, FullStatusOutput::NoManagedRun { .. }),
+        "cluster preflight failure must not start children: {child_status:?}"
+    );
+    assert!(
+        !v_preflight.join("velocity.toml").exists(),
+        "cluster preflight failure must not write velocity.toml"
+    );
+    assert!(
+        !v_preflight.join(".mcpm/run/cluster-state.json").exists(),
+        "cluster preflight failure must not write cluster-state.json"
+    );
 
     // Verify --no-cluster and --no-graph are rejected on Minecraft Server workspaces.
     let server_no_cluster = run_launch(
@@ -815,6 +908,7 @@ b = {{ path = "../good", port = {} }}
                 server_options: ServerLaunchOptions::default(),
             },
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "server-no-cluster".into(),
             no_cluster: true,
             cluster_child: None,
@@ -915,6 +1009,7 @@ try = ["Manual", "lobby"]
             server: v1.clone(),
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "reload-v1-1".into(),
             no_cluster: false,
             cluster_child: None,
@@ -1137,6 +1232,7 @@ minigames = {{ path = "../sub-proxy", port = "auto", onStop = "owned" }}
             server: root.clone(),
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: uuid::Uuid::new_v4().to_string(),
             no_cluster: false,
             cluster_child: None,
@@ -1298,6 +1394,7 @@ minigames = {{ path = "../sub-proxy", port = "auto", onStop = "owned" }}
                 options: ServerLaunchOptions::default(),
             },
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: uuid::Uuid::new_v4().to_string(),
             no_cluster: false,
             cluster_child: None,
@@ -1595,6 +1692,7 @@ event = {{ path = "../event", port = "auto", autoStart = false }}
                 server_options: ServerLaunchOptions::default(),
             },
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "offline-child-lobby".into(),
             no_cluster: false,
             cluster_child: Some(resolved_lobby.child_ref()),
@@ -1646,6 +1744,7 @@ done
             server: root.clone(),
             target: LaunchTarget::Node,
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "offline-child-root-start".into(),
             no_cluster: true,
             cluster_child: None,
@@ -1694,6 +1793,7 @@ done
                 options: ServerLaunchOptions::default(),
             },
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "offline-child-transitional".into(),
             no_cluster: false,
             cluster_child: Some(resolved_event.child_ref()),
@@ -1746,6 +1846,7 @@ done
                 options: ServerLaunchOptions::default(),
             },
             overrides: LaunchOverrides::default(),
+            auth: Default::default(),
             launch_request_id: "offline-child-event-exited-parent".into(),
             no_cluster: false,
             cluster_child: Some(resolved_event.child_ref()),

@@ -19,136 +19,8 @@ use crate::download::{
 };
 
 #[test]
-fn launch_preflights_before_downloading_and_returns_a_plan_without_a_lease() {
-    use crate::local::mc::server::{
-        MinecraftServer, MinecraftServerMetadata, config::ConfigurationOverrides, launch,
-    };
-    let server = Server::new();
-    let root = tempfile::tempdir().unwrap();
-    fn assert_send(_: impl Send) {}
-    assert_send(launch::prepare(root.path(), || server.downloader()));
-    MinecraftServer::create(
-        root.path(),
-        MinecraftServerMetadata {
-            version: crate::local::mc::server::SERVER_METADATA_VERSION,
-            minecraft_version: "1.21.1".into(),
-            loader: crate::local::mc::server::ServerLoader::Vanilla,
-        },
-    )
-    .unwrap();
-    fs::create_dir(root.path().join("work")).unwrap();
-    fs::write(
-        root.path().join("launch.toml"),
-        "[process]\nworkingDirectory='work'\n[entry]\ntype='class'\nmainClass='example.Main'\n",
-    )
-    .unwrap();
-    fs::write(root.path().join("conf.toml"), "[java]\n").unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let mut invalid = ConfigurationOverrides::default();
-        invalid.set("java.executable", "./missing-java").unwrap();
-        invalid
-            .set("authlib-injector.apiUrl", "https://example.com/")
-            .unwrap();
-        assert!(
-            launch::prepare_with_overrides(root.path(), &invalid, None, || panic!(
-                "invalid local conditions must precede downloading"
-            ))
-            .await
-            .is_err()
-        );
-        assert!(!root.path().join(".kacco/authlib-injector").exists());
-
-        let mut raw_agents = vec![
-            "-javaagent:../.kacco/./authlib-injector/authlib-injector.jar=https://other.example/",
-        ];
-        if cfg!(windows) {
-            raw_agents.push(
-                "-javaagent:../.kacco/AUTHLIB-INJECTOR/AUTHLIB-INJECTOR.JAR=https://other.example/",
-            );
-        }
-        for raw in raw_agents {
-            let mut duplicate = ConfigurationOverrides::default();
-            duplicate
-                .set(
-                    "java.executable",
-                    std::env::current_exe().unwrap().to_str().unwrap(),
-                )
-                .unwrap();
-            duplicate
-                .set("authlib-injector.apiUrl", "https://example.com/")
-                .unwrap();
-            duplicate.set("jvm.extraArguments", vec![raw]).unwrap();
-            assert!(
-                launch::prepare_with_overrides(root.path(), &duplicate, None, || panic!(
-                    "missing managed path must not hide a duplicate agent"
-                ))
-                .await
-                .is_err()
-            );
-            assert!(!root.path().join(".kacco/authlib-injector").exists());
-        }
-
-        let mut changes = ConfigurationOverrides::default();
-        changes
-            .set(
-                "java.executable",
-                std::env::current_exe().unwrap().to_str().unwrap(),
-            )
-            .unwrap();
-        changes
-            .set("authlib-injector.apiUrl", "https://example.com/")
-            .unwrap();
-        let plan =
-            launch::prepare_with_overrides(root.path(), &changes, None, || server.downloader())
-                .await
-                .unwrap();
-        let managed = fs::canonicalize(root.path())
-            .unwrap()
-            .join(".kacco/authlib-injector/authlib-injector.jar");
-        assert!(plan.arguments().contains(&format!(
-            "-javaagent:{}=https://example.com/",
-            managed.display()
-        )));
-        assert_eq!(
-            plan.directory(),
-            fs::canonicalize(root.path().join("work")).unwrap()
-        );
-        let _lease = storage::Storage::new(root.path()).lock().unwrap();
-        drop(_lease);
-
-        changes
-            .set(
-                "jvm.extraArguments",
-                vec![format!(
-                    "-javaagent:{}=https://other.example/",
-                    managed.display()
-                )],
-            )
-            .unwrap();
-        assert!(
-            launch::prepare_with_overrides(
-                root.path(),
-                &changes,
-                Some(JarPolicy::Refresh),
-                || panic!("duplicate agents must fail before downloading")
-            )
-            .await
-            .is_err()
-        );
-        assert_eq!(
-            fs::read_to_string(root.path().join("conf.toml")).unwrap(),
-            "[java]\n"
-        );
-    });
-}
-
-#[test]
 fn managed_policy_repairs_missing_and_corrupt_pairs_without_checking_valid_versions() {
-    let server = Server::new();
+    let server = FixtureServer::new();
     let root = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -208,7 +80,7 @@ fn managed_policy_repairs_missing_and_corrupt_pairs_without_checking_valid_versi
 
 #[test]
 fn failed_refresh_preserves_pair_and_releases_preparation_lock() {
-    let server = Server::new();
+    let server = FixtureServer::new();
     let root = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -262,7 +134,7 @@ fn failed_refresh_preserves_pair_and_releases_preparation_lock() {
 
 #[test]
 fn cancelling_download_preserves_current_pair_and_discards_staging() {
-    let server = Server::new();
+    let server = FixtureServer::new();
     let root = tempfile::tempdir().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -309,8 +181,13 @@ fn cancelling_download_preserves_current_pair_and_discards_staging() {
         .unwrap();
 }
 
+/// Acquires the authlib-injector storage lease for tests verifying lease release.
+pub(crate) fn lock_storage(root: &Path) -> Result<fs::File> {
+    storage::Storage::new(root).lock()
+}
+
 /// Local protocol fixture; request paths reveal accidental latest re-resolution or network checks.
-struct Server {
+pub(crate) struct FixtureServer {
     address: std::net::SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
     corrupt: Arc<AtomicBool>,
@@ -319,8 +196,8 @@ struct Server {
     thread: Option<thread::JoinHandle<()>>,
 }
 
-impl Server {
-    fn new() -> Self {
+impl FixtureServer {
+    pub(crate) fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -395,7 +272,7 @@ impl Server {
         }
     }
 
-    fn downloader(&self) -> Result<Downloader> {
+    pub(crate) fn downloader(&self) -> Result<Downloader> {
         let source = MappedSource::new(
             "fixture",
             vec![UrlMapping::new(
@@ -411,7 +288,7 @@ impl Server {
     }
 }
 
-impl Drop for Server {
+impl Drop for FixtureServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.thread.take().unwrap().join();

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ClusterConfig;
 pub use crate::local::java::command::JavaEntry;
+pub use crate::local::managed::authlib_injector::{AuthlibInjector, FeatureOption, JarPolicy};
 pub use crate::local::managed::jvm::{Collector, Java, Platform, Process};
 use crate::local::managed::restart::RestartPolicy;
 
@@ -36,6 +37,13 @@ pub struct NodeConfig {
     pub proxy: NodeProxy,
     #[serde(
         default,
+        rename = "authlib-injector",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[config(nested)]
+    pub authlib_injector: Option<AuthlibInjector>,
+    #[serde(
+        default,
         rename = "restart_on",
         skip_serializing_if = "RestartPolicy::is_empty"
     )]
@@ -56,6 +64,7 @@ impl NodeConfig {
             process: Process::default(),
             jvm: NodeJvm::default(),
             proxy: NodeProxy::default(),
+            authlib_injector: None,
             restart_on: RestartPolicy::default(),
             cluster: None,
         }

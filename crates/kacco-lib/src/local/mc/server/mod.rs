@@ -15,7 +15,7 @@ use crate::local::{
     runtime::RuntimeEnvironment,
 };
 
-pub mod authlib_injector;
+pub use crate::local::managed::authlib_injector;
 pub mod config;
 pub mod defaults;
 pub mod identify;

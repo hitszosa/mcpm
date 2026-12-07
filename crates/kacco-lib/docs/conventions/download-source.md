@@ -31,7 +31,7 @@
 - Mojang `ServerRelease` retains the catalog's original `releaseTime`, not the metadata modification `time`. Its sole `Codec` carries the same fixed artifact across confirmation without reselecting latest or exposing upstream JSON for caller-side interpretation.
 - `Downloader::download_to_with_progress`, `authlib_injector::latest_with_progress` and `Release::download_to_with_progress` report typed events through synchronous callbacks without text output or UI dependencies. Request events distinguish metadata from files and identify the actual source. Each attempt resets byte counters; totals prefer protocol expectations over HTTP size hints. Size hints never replace digest verification.
 - Observers must return promptly. Observer failures stop the operation without remote fallback. Failure-notification errors retain the original request error too. Completion follows successful metadata decoding or verified file publication; notification failure does not roll back published files. Dropping the future still cancels the operation.
-- Server launch reuses this API through `local::mc::server::authlib_injector`, which owns local metadata, verification and replacement. The shared download layer has no server dependency. Callers must enable Tokio I/O and time drivers.
+- Managed Minecraft Server and Velocity Node launches reuse this API through `local::managed::authlib_injector`, which owns local metadata, verification and replacement. The shared download layer has no workspace dependency. Callers must enable Tokio I/O and time drivers.
 
 Run from `kacco-lib`:
 

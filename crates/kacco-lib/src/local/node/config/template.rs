@@ -46,7 +46,7 @@ pub fn default_template(jar_path: &str) -> Result<String> {
 }
 
 /// Renders a validated `node.toml` with populated `[entry]`, optional `[process]`/`[java]`/`[jvm]`/
-/// `[proxy]` settings and overrides, keeping all unconfigured fields commented in place.
+/// `[proxy]`/`[authlib-injector]` settings and overrides, keeping all unconfigured fields commented in place.
 pub fn render_template(input: &NodeTemplateInput<'_>) -> Result<(String, NodeConfig)> {
     let mut config = NodeConfig::with_entry(input.entry.clone());
     config.process = input.process.clone();
@@ -98,6 +98,60 @@ pub fn render_template(input: &NodeTemplateInput<'_>) -> Result<(String, NodeCon
             "proxy.extraArguments",
             encode_setting(&config.proxy.extra_arguments)?,
         );
+    }
+    if let Some(auth) = &config.authlib_injector {
+        active_values.insert("authlib-injector.apiUrl", encode_setting(&auth.api_url)?);
+        if let Some(jar) = &auth.jar {
+            active_values.insert("authlib-injector.jar", encode_setting(jar)?);
+        }
+        if let Some(value) = auth.no_log_file {
+            active_values.insert("authlib-injector.noLogFile", encode_setting(&value)?);
+        }
+        if let Some(value) = auth.mojang_namespace {
+            active_values.insert("authlib-injector.mojangNamespace", encode_setting(&value)?);
+        }
+        if let Some(value) = &auth.mojang_proxy {
+            active_values.insert("authlib-injector.mojangProxy", encode_setting(value)?);
+        }
+        if let Some(value) = auth.legacy_skin_polyfill {
+            active_values.insert(
+                "authlib-injector.legacySkinPolyfill",
+                encode_setting(&value)?,
+            );
+        }
+        if !auth.debug.is_empty() {
+            active_values.insert("authlib-injector.debug", encode_setting(&auth.debug)?);
+        }
+        if !auth.ignored_packages.is_empty() {
+            active_values.insert(
+                "authlib-injector.ignoredPackages",
+                encode_setting(&auth.ignored_packages)?,
+            );
+        }
+        if let Some(value) = auth.disable_httpd {
+            active_values.insert("authlib-injector.disableHttpd", encode_setting(&value)?);
+        }
+        if let Some(value) = auth.httpd_port {
+            active_values.insert("authlib-injector.httpdPort", encode_setting(&value)?);
+        }
+        if let Some(value) = auth.no_show_server_name {
+            active_values.insert(
+                "authlib-injector.noShowServerName",
+                encode_setting(&value)?,
+            );
+        }
+        if let Some(value) = auth.mojang_anti_features {
+            active_values.insert(
+                "authlib-injector.mojangAntiFeatures",
+                encode_setting(&value)?,
+            );
+        }
+        if let Some(value) = auth.profile_key {
+            active_values.insert("authlib-injector.profileKey", encode_setting(&value)?);
+        }
+        if let Some(value) = auth.username_check {
+            active_values.insert("authlib-injector.usernameCheck", encode_setting(&value)?);
+        }
     }
 
     let output = render_document(
@@ -254,7 +308,13 @@ fn render_section(
         } else {
             format!("[{header_display}]{suffix}")
         };
-        if section.is_array_of_tables {
+        let comment_header = section.is_array_of_tables
+            || (dotted_path == "authlib-injector"
+                && !entries.iter().any(|(key_path, _)| {
+                    let full = entry_path(&dotted_path, key_path);
+                    remaining.contains_key(full.as_str())
+                }));
+        if comment_header {
             output.push_str("# ");
         }
         output.push_str(&header);

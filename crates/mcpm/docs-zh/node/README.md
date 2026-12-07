@@ -53,7 +53,7 @@
 | 命令 | 目标为 Server 时的 `mcpm <cmd>` | 目标为 Node 时的 `mcpm <cmd>` | 显式 `mcpm node <cmd>` |
 | --- | --- | --- | --- |
 | `info` | 展示 Minecraft 服务端信息 | 自动路由为节点信息（传入 `-u`/`--upgrade` 报错） | 仅允许 Node 工作区 |
-| `launch` | 启动 Minecraft 服务端（默认进入交互控制台；传入 `--no-cluster` 报错） | 自动路由为节点/集群启动（默认进入交互控制台并在 TUI 下内嵌带框动态状态面板；传入 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout` 或 Server 专属 `-O` 键报错） | 仅允许 Node 工作区 |
+| `launch` | 启动 Minecraft 服务端（默认进入交互控制台；传入 `--no-cluster` 报错） | 自动路由为节点/集群启动（默认进入交互控制台并在 TUI 下内嵌带框动态状态面板；支持 `-A`/`--auth`、`--auth-jar-policy`、`--mirrors`、`--mirror-timeout`；传入 `--world`、`-c`/`--communication`、`-w rcon` 或 Server 专属 `-O` 键报错） | 仅允许 Node 工作区 |
 | `attach` | 附加到 Minecraft 服务端 | 自动路由为节点附加（`@stop` 与 `Ctrl+C` 发送 `shutdown`） | 仅允许 Node 工作区 |
 | `status` | 展示服务端状态（含 RCON/崩溃列；传入 `-d`/`--dynamic` 或 `--no-graph` 报错） | 自动路由为节点状态、集群拓扑图或 `-d`/`--dynamic` 动态监控 | 仅允许 Node 工作区 |
 | `reload` | 拒绝报错（仅限 Velocity 节点） | 单层重载节点与直接集群子服 | 仅允许 Node 工作区 |

@@ -109,7 +109,7 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
 | --- | --- |
 | `local::node`（`mod.rs`） | `NodeWorkspace`（`load`、`inspect`、`create`、`replace`、`save_locked`）、`VELOCITY_JAR = "velocity.jar"`、`inspect_metadata`、`require_current_metadata`。 |
 | `local::node::metadata` | `<meta_dir>/node.json` v1 唯一编解码器（`NodeMetadata`、`NodeIdentity::{Velocity { version, build }, Unrecognized}`）。拒绝未知字段、未知类型、空/首尾空白/含 NUL 字符串，以及 `unrecognized` 携带 `version`/`build`。 |
-| `local::node::config` | `node.toml` v1 唯一编解码器（`NodeConfig`、`NodeJvm`、`NodeProxy` 及 `config/cluster.rs` 中领域中立的 `ClusterConfig`/`ClusterPortPolicy`/`OnStopPolicy`）、`NodeOverrides`（`ConfigFields`）、基于 `toml_edit` AST 的 `node.template.toml` 渲染器、2 文件原子发布（`commit`）、`prepare_launch_with_defaults`、`describe_with_java` 与冷态确定性端口提取 `read_configured_port`。 |
+| `local::node::config` | `node.toml` v1 唯一编解码器（`NodeConfig`、`NodeJvm`、`NodeProxy`、复用的 `AuthlibInjector` 及 `config/cluster.rs` 中领域中立的 `ClusterConfig`/`ClusterPortPolicy`/`OnStopPolicy`）、`NodeOverrides`（`ConfigFields`）、基于 `toml_edit` AST 的 `node.template.toml` 渲染器、2 文件原子发布（`commit`）、`prepare_launch_with_defaults`、`preflight_auth`、`describe_with_java` 与冷态确定性端口提取 `read_configured_port`。 |
 | `local::node::velocity_toml` | 最小容错只读检查器（`read_summary`、`read_servers`、`read_configured_bind_port`、`read_bind_port`）及统一无损路由同步器（`velocity_toml/sync.rs`：首次缺失时从 JAR 提取 `default-velocity.toml` 并清默认示例 `[servers]`/`[forced-hosts]`、`<meta_dir>/cluster-routes.json` 唯一编解码、大小写不敏感保护非托管键、IPv6 `[host]:port` 格式化及 `WorkspaceLock` 写锁下的 `[servers].try` 收敛落盘）。 |
 
 ### `NodeConfig` 校验与发布不变量

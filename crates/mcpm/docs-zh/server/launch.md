@@ -2,7 +2,7 @@
 
 `mcpm launch` 启动 Minecraft 服务端；`mcpm attach` 连接已经运行的服务端。两者使用同一套日志、状态和命令界面。
 
-> **Velocity 节点自动路由**：当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm launch` 与 `mcpm attach` 自动路由至 [Velocity 节点启动与连接](../node/operations.md#mcpm-node-launch)（传入 `--auth-jar-policy`、`-A`/`--auth`、`--world`、`-c`/`--communication`、`-w rcon`、`--mirrors`、`--mirror-timeout` 等服务端专属选项时报错）。在 Inline TUI 模式下，Velocity 的 `launch`/`attach` 会在实时日志与输入框之间默认展示带边框的动态状态面板。反之，`--no-cluster` 仅限 Velocity 节点，在 Minecraft 服务端工作区上会报错拒绝。
+> **Velocity 节点自动路由**：当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm launch` 与 `mcpm attach` 自动路由至 [Velocity 节点启动与连接](../node/operations.md#mcpm-node-launch)（支持 `-A`/`--auth`、`--auth-jar-policy`、`--mirrors` 与 `--mirror-timeout`，传入 `--world`、`-c`/`--communication`、`-w rcon` 等服务端专属选项时报错）。在 Inline TUI 模式下，Velocity 的 `launch`/`attach` 会在实时日志与输入框之间默认展示带边框的动态状态面板。反之，`--no-cluster` 仅限 Velocity 节点，在 Minecraft 服务端工作区上会报错拒绝。
 
 ## 快速开始
 

@@ -4,16 +4,17 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Arg, ArgMatches, Args, FromArgMatches, ValueEnum};
-use kacco::operations::shim::{LaunchTarget, ShortcutOverride};
+use kacco::operations::shim::{AuthLaunchOptions, LaunchTarget, ShortcutOverride};
 use kacco_lib::local::node::config::NodeOverrides;
 use kacco_rich::rich;
 
 use crate::{
+    cli::mirror::MirrorArgs,
     commands::{
         CommandOutcome,
         supports::managed::{
             self, AttachmentArgs, OverrideArgs, TargetArgs,
-            launch::{self as managed_launch, LaunchRequest},
+            launch::{self as managed_launch, AuthArgs, LaunchRequest},
             shim_support::{self, WaitTarget},
         },
     },
@@ -111,17 +112,24 @@ impl FromArgMatches for LaunchArgs {
 }
 
 pub(super) fn configure_shortcuts(command: clap::Command, inherited: &[Arg]) -> clap::Command {
+    let command = managed_launch::configure_mirror_args(command);
     managed::launch::register_shortcuts(command, inherited, NodeOverrides::shortcuts())
 }
 
 pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     let LaunchArgs { options, shortcuts } = args;
     let overrides = options.overrides.into_launch_overrides(shortcuts)?;
+    let mirror_overrides = options.mirror.mirror_overrides()?;
+    let auth = AuthLaunchOptions {
+        auth_jar_policy: options.auth.auth_jar_policy.map(Into::into),
+        mirror_overrides,
+    };
     managed_launch::run(
         LaunchRequest {
             server: options.target.server,
             target: LaunchTarget::Node,
             overrides,
+            auth,
             no_cluster: options.execution.no_cluster,
             detach: options.execution.detach,
             wait: options.execution.wait.map(Into::into),
@@ -142,6 +150,10 @@ struct LaunchOptions {
     overrides: OverrideArgs,
     #[command(flatten)]
     execution: ExecutionArgs,
+    #[command(flatten)]
+    auth: AuthArgs,
+    #[command(flatten)]
+    mirror: MirrorArgs,
     #[command(flatten)]
     attachment: AttachmentArgs,
 }

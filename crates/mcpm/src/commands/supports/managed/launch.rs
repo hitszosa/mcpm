@@ -7,9 +7,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use clap::{Arg, ArgAction, ArgMatches, builder::StyledStr};
-use kacco::operations::shim::{self, LaunchOverrides, LaunchTarget, ShortcutOverride};
-use kacco_lib::local::managed::overrides::ConfigurationShortcut;
+use clap::{Arg, ArgAction, ArgMatches, Args, ValueEnum, builder::StyledStr};
+use kacco::operations::shim::{
+    self, AuthLaunchOptions, LaunchOverrides, LaunchTarget, ShortcutOverride,
+};
+use kacco_lib::local::managed::{authlib_injector::JarPolicy, overrides::ConfigurationShortcut};
 use kacco_rich::rich;
 
 use super::{
@@ -28,14 +30,59 @@ pub(crate) const SHORTCUT_ID_PREFIX: &str = "configuration:";
 /// Help heading for domain-neutral launch override options.
 pub(crate) const OVERRIDE_OPTIONS_HEADING: &str = "Override options";
 
-/// Help heading for Minecraft Server authentication and authlib-injector download options.
-pub(crate) const AUTH_OPTIONS_HEADING: &str = "Auth options [Minecraft Server Only]";
+/// Help heading for authentication and managed `authlib-injector` download options.
+pub(crate) const AUTH_OPTIONS_HEADING: &str = "Auth options";
+
+/// Managed authentication JAR lifecycle options shared by Minecraft Server and Velocity Node launch.
+#[derive(Debug, Args)]
+#[command(next_help_heading = AUTH_OPTIONS_HEADING)]
+pub(crate) struct AuthArgs {
+    #[arg(
+        long,
+        value_enum,
+        value_name = "POLICY",
+        help = help::inline(&rich!(
+            "Managed authentication JAR policy: `auto` repairs if needed, `local` forbids downloads, `refresh` reinstalls latest"
+        ))
+    )]
+    pub(crate) auth_jar_policy: Option<AuthJarPolicy>,
+}
+
+/// CLI spellings adapt to the backend policy; parsing never implements file lifecycle rules.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum AuthJarPolicy {
+    Auto,
+    Local,
+    Refresh,
+}
+
+impl From<AuthJarPolicy> for JarPolicy {
+    fn from(value: AuthJarPolicy) -> Self {
+        match value {
+            AuthJarPolicy::Auto => Self::Auto,
+            AuthJarPolicy::Local => Self::Local,
+            AuthJarPolicy::Refresh => Self::Refresh,
+        }
+    }
+}
+
+/// Places flattened `MirrorArgs` options under [`AUTH_OPTIONS_HEADING`] with launch-specific help.
+pub(crate) fn configure_mirror_args(command: clap::Command) -> clap::Command {
+    command
+        .mut_arg("mirrors", |arg| {
+            arg.help_heading(AUTH_OPTIONS_HEADING).help(
+                "Ordered mirrors/sources for authlib-injector downloads, comma-separated; replaces Host backend/download.toml when set",
+            )
+        })
+        .mut_arg("timeout", |arg| arg.help_heading(AUTH_OPTIONS_HEADING))
+}
 
 /// Parameters for starting a managed Java instance through the Host shim.
 pub(crate) struct LaunchRequest {
     pub(crate) server: PathBuf,
     pub(crate) target: LaunchTarget,
     pub(crate) overrides: LaunchOverrides,
+    pub(crate) auth: AuthLaunchOptions,
     pub(crate) no_cluster: bool,
     pub(crate) detach: bool,
     pub(crate) wait: Option<WaitTarget>,
@@ -58,6 +105,7 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
                 server: server.clone(),
                 target: request.target,
                 overrides: request.overrides,
+                auth: request.auth,
                 launch_request_id: uuid::Uuid::new_v4().to_string(),
                 no_cluster: request.no_cluster,
                 cluster_child: cluster_selection
@@ -168,14 +216,23 @@ pub(crate) fn register_shortcuts(
         if long.is_none() && short.is_none() {
             continue;
         }
-        command = command.arg(build_shortcut_arg(
+        let heading = if long == Some("auth") {
+            AUTH_OPTIONS_HEADING
+        } else {
+            OVERRIDE_OPTIONS_HEADING
+        };
+        let mut arg = build_shortcut_arg(
             format!("{SHORTCUT_ID_PREFIX}{}", shortcut.path),
             long,
             short,
             StyledStr::from(shortcut.help),
             shortcut.list,
-            OVERRIDE_OPTIONS_HEADING,
-        ));
+            heading,
+        );
+        if heading == AUTH_OPTIONS_HEADING {
+            arg = arg.display_order(0);
+        }
+        command = command.arg(arg);
     }
     command
 }
@@ -212,9 +269,9 @@ struct RoutedShortcutEntry {
 }
 
 /// Registers auto-routed `launch` shortcuts into functional groups:
-/// `-a`/`--auth` joins `Auth options [Minecraft Server Only]`; all other shortcuts stay under
-/// `Override options` with highlighted `[Minecraft Server Only]` / `[Velocity Node Only]` tags
-/// when supported by only one domain.
+/// `-A`/`--auth` joins `Auth options`; all other shortcuts stay under `Override options`
+/// with highlighted `[Minecraft Server Only]` / `[Velocity Node Only]` tags when supported
+/// by only one domain.
 pub(crate) fn register_routed_shortcuts(
     mut command: clap::Command,
     inherited: &[Arg],
@@ -269,18 +326,16 @@ pub(crate) fn register_routed_shortcuts(
                     (None, Some(b)) => Some(b),
                     _ => None,
                 };
+                let heading = if long == Some("auth") {
+                    AUTH_OPTIONS_HEADING
+                } else {
+                    OVERRIDE_OPTIONS_HEADING
+                };
                 (
-                    OVERRIDE_OPTIONS_HEADING,
+                    heading,
                     help,
                     shortcut.list || node_shortcut.list,
                     merged_short,
-                )
-            } else if long == Some("auth") {
-                (
-                    AUTH_OPTIONS_HEADING,
-                    StyledStr::from(shortcut.help),
-                    shortcut.list,
-                    short,
                 )
             } else {
                 let text = shortcut.help.trim_end_matches('.');

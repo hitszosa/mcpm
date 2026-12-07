@@ -6,7 +6,8 @@
 
 | Module | Responsibility |
 | --- | --- |
-| `managed::process` | `JavaProcess`, `ProcessTree`, `LaunchExit`, `LaunchPlan`, `Stage`, `JavaConfig`, `ArgumentPort` (including `velocity_argument_port`, which scans `proxy.port` and `proxy.extraArguments` together and returns `ArgumentPort::Unknown` on duplicate `-p`/`--port` or unrecognized options), and `network::TcpListeners`. |
+| `managed::authlib_injector` | Workspace-local `authlib-injector` JAR management (`JarPolicy`, `Event`, `prepare_with_progress`, lock/staging/SHA-256 publication), duplicate `-javaagent:` checks, and the shared `AuthlibInjector` / `FeatureOption` TOML schema. |
+| `managed::process` | `JavaProcess`, `ProcessTree`, `LaunchExit`, `LaunchPlan`, `Stage`, `PrepareEvent`, `JavaConfig`, `ArgumentPort` (including `velocity_argument_port`, which scans `proxy.port` and `proxy.extraArguments` together and returns `ArgumentPort::Unknown` on duplicate `-p`/`--port` or unrecognized options), and `network::TcpListeners`. |
 | `managed::jvm` | Shared schema primitives: `Java`, `Platform`, `Process`, `Arguments`, `Collector` (`serial`, `parallel`, `g1`, `zgc`, `shenandoah`, `epsilon`), and string/argument validators. |
 | `managed::overrides` | Generic typed configuration override framework (`ConfigFields`, `ConfigurationOverrides<C>`, `ConfigurationShortcut`) instantiated for both `ServerConfig` and `NodeConfig`. |
 | `managed::journal` | Shared workspace lock (`WorkspaceLock` on `<meta_dir>/server.lock`) and atomic multi-file publication/recovery journal (`<meta_dir>/launch-publication.json`). |
@@ -26,7 +27,7 @@ Non-launch shim operations accept `expected_domain: Option<HostDomain>` (`None` 
 
 | Operation | Input | Output |
 | --- | --- | --- |
-| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, launch_request_id, no_cluster, cluster_child }` | `StreamingOutput<LaunchEvent>` |
+| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, auth: AuthLaunchOptions, launch_request_id, no_cluster, cluster_child }` | `StreamingOutput<LaunchEvent>` |
 | `shim.inspect` | `InspectInput { server, run_id, expected_domain }` | `Snapshot` |
 | `shim.full_status` | `FullStatusInput { server, expected_domain }` | `FullStatusOutput::{NoManagedRun, Managed}` |
 | `shim.status` | `StatusInput { reference, expected_domain, interval_ms }` | `StreamingOutput<Snapshot>` |
@@ -36,11 +37,12 @@ Non-launch shim operations accept `expected_domain: Option<HostDomain>` (`None` 
 | `shim.stop` | `StopInput { server, expected_domain, wait, timeout_ms, kill_on_timeout }` | `StreamingOutput<StopEvent>` |
 | `shim.kill` | `ControlInput { reference, expected_domain, listener_id, command_id }` | `KillResult::{Accepted, AlreadyExited}` |
 
-### Launch targeting (`LaunchTarget` & `ServerLaunchOptions`)
+### Launch targeting (`LaunchTarget`, `AuthLaunchOptions`, & `ServerLaunchOptions`)
 
-- **`ServerLaunchOptions`**: holds Minecraft Server-only launch options: `auth_jar_policy`, `communication`, `require_rcon_support`, and `mirror_overrides` (`--mirrors` / `--mirror-timeout`).
+- **`AuthLaunchOptions`**: shared launch options on `LaunchInput` for both Minecraft Server and Velocity Node workspaces: `auth_jar_policy` (`--auth-jar-policy`) and `mirror_overrides` (`--mirrors` / `--mirror-timeout`).
+- **`ServerLaunchOptions`**: holds Minecraft Server-only launch options: `communication` and `require_rcon_support`.
 - **`LaunchTarget`**:
-  - `LaunchTarget::Auto { server_options }` (`expected_domain() == None`): used by top-level `mcpm launch`; resolves the domain on the owning Host and explicitly rejects every non-empty Server-only option (`auth_jar_policy`, `communication`, `require_rcon_support`, and `--mirrors` / `--mirror-timeout` in `mirror_overrides`) when the target resolves to `HostDomain::Node`.
+  - `LaunchTarget::Auto { server_options }` (`expected_domain() == None`): used by top-level `mcpm launch`; resolves the domain on the owning Host and explicitly rejects every non-empty Server-only option (`communication` and `require_rcon_support`) when the target resolves to `HostDomain::Node`.
   - `LaunchTarget::Server { options }` (`expected_domain() == Some(HostDomain::Server)`): explicit Minecraft Server launch.
   - `LaunchTarget::Node` (`expected_domain() == Some(HostDomain::Node)`): explicit Velocity Node launch, structurally unable to carry Server-only options.
 
@@ -110,6 +112,6 @@ When a managed process starts with `argument_port == ArgumentPort::NotSpecified`
 `LaunchInput.overrides` carries domain-neutral overrides (`assignments`, `memory: Option<MemorySpec>`, `shortcuts: Vec<ShortcutOverride>`) so top-level `mcpm launch` can forward CLI options without pre-probing the target Host:
 
 - `LaunchOverrides::bind_server()` binds to `ServerConfig` (`conf.toml`), mapping `memory` to `jvm.heap.initial` / `jvm.heap.maximum`.
-- `LaunchOverrides::bind_node()` binds to `NodeConfig` (`node.toml`), mapping `memory` to `jvm.initialHeap` / `jvm.maximumHeap` and explicitly rejecting Minecraft Server-only shortcuts (such as `--world` and `--auth`) and unknown schema paths.
+- `LaunchOverrides::bind_node()` binds to `NodeConfig` (`node.toml`), mapping `memory` to `jvm.initialHeap` / `jvm.maximumHeap` and explicitly rejecting Minecraft Server-only shortcuts (such as `--world`) and unknown schema paths.
 
 [Backend modules](README.md) · [Workspace & routing](workspace.md) · [Node operations](node/README.md) · [简体中文](../docs-zh/shim.md)

@@ -53,7 +53,7 @@ Ten top-level `mcpm` commands support Velocity Node workspaces directly, whether
 | Command | `mcpm <cmd>` on a Server | `mcpm <cmd>` on a Node | `mcpm node <cmd>` |
 | --- | --- | --- | --- |
 | `info` | Displays Minecraft Server info | Auto-routes to Velocity Node info (rejects `-u`/`--upgrade`) | Requires a Node workspace |
-| `launch` | Launches Minecraft Server (attaches by default; rejects `--no-cluster`) | Auto-routes to Velocity Node/cluster launch (attaches by default with framed dynamic status panel in TUI; rejects `--auth-jar-policy`, `-A`/`--auth`, `--world`, `-c`/`--communication`, `-w rcon`, `--mirrors`, `--mirror-timeout`, and Server-only `-O` keys) | Requires a Node workspace |
+| `launch` | Launches Minecraft Server (attaches by default; rejects `--no-cluster`) | Auto-routes to Velocity Node/cluster launch (attaches by default with framed dynamic status panel in TUI; supports `-A`/`--auth`, `--auth-jar-policy`, `--mirrors`, `--mirror-timeout`; rejects `--world`, `-c`/`--communication`, `-w rcon`, and Server-only `-O` keys) | Requires a Node workspace |
 | `attach` | Attaches to Minecraft Server | Auto-routes to Velocity Node attach (`@stop` and `Ctrl+C` send `shutdown`) | Requires a Node workspace |
 | `status` | Displays Server status (with RCON/crash fields; rejects `-d`/`--dynamic` and `--no-graph`) | Auto-routes to Node status, cluster topology graph, or `-d`/`--dynamic` live monitor | Requires a Node workspace |
 | `reload` | Rejected (Velocity Node only) | Single-layer Velocity/cluster reload | Requires a Node workspace |

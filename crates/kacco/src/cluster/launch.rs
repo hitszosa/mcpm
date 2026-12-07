@@ -17,7 +17,7 @@ use kacco_exec::operation::StreamSender;
 use kacco_lib::local::{
     managed::{
         journal::WorkspaceLock,
-        process::{ArgumentPort, ConfiguredPort, PortSet, Stage},
+        process::{ArgumentPort, ConfiguredPort, PortSet, PrepareEvent},
     },
     mc::server::{config::ConfigurationOverrides as ServerOverrides, launch as server_launch},
     node::{
@@ -37,11 +37,11 @@ use super::{
 use crate::{
     config::BackendConfig,
     operations::shim::{
-        CommandInput, CommandPayload, CommandResult, CommandStatus, CommandVisibility,
-        Communication, FullStatusInput, FullStatusOutput, LaunchEvent, LaunchOrigin,
-        LaunchOverrides, LaunchTarget, Launched, ServerWorkspaceLaunch, ShimRef, ShortcutOverride,
-        State, attach_executable_tip, launch_server_workspace, reject_server_only_options_on_node,
-        stage_message,
+        AuthLaunchOptions, CommandInput, CommandPayload, CommandResult, CommandStatus,
+        CommandVisibility, Communication, FullStatusInput, FullStatusOutput, LaunchEvent,
+        LaunchOrigin, LaunchOverrides, LaunchTarget, Launched, ProgressUpdate,
+        ServerWorkspaceLaunch, ShimRef, ShortcutOverride, State, attach_executable_tip,
+        launch_server_workspace, publish_prepare_event, reject_server_only_options_on_node,
     },
     shim::{
         self, LaunchMode, PreparedLaunch, Request,
@@ -100,6 +100,7 @@ impl ClusterLaunchCtx {
 pub(crate) async fn launch_top_level_node(
     server: PathBuf,
     overrides: LaunchOverrides,
+    auth: AuthLaunchOptions,
     launch_request_id: String,
     no_cluster: bool,
     backend_config: &BackendConfig,
@@ -109,6 +110,7 @@ pub(crate) async fn launch_top_level_node(
     let request = NodeLaunchRequest {
         server,
         overrides,
+        auth,
         launch_request_id,
         no_cluster,
         origin: LaunchOrigin::Direct,
@@ -132,6 +134,7 @@ pub(crate) async fn launch_cluster_child(
     domain: HostDomain,
     target: LaunchTarget,
     mut overrides: LaunchOverrides,
+    auth: AuthLaunchOptions,
     launch_request_id: String,
     no_cluster: bool,
     backend_config: &BackendConfig,
@@ -252,6 +255,7 @@ pub(crate) async fn launch_cluster_child(
                 ServerWorkspaceLaunch {
                     server: server.clone(),
                     options,
+                    auth,
                     overrides: server_overrides,
                     launch_request_id,
                     no_cluster,
@@ -271,6 +275,7 @@ pub(crate) async fn launch_cluster_child(
                 target_group.port,
                 target_port,
                 &mut overrides,
+                auth,
                 launch_request_id,
                 no_cluster,
                 origin,
@@ -287,6 +292,7 @@ pub(crate) async fn launch_cluster_child(
                 target_group.port,
                 target_port,
                 &mut overrides,
+                auth,
                 launch_request_id,
                 no_cluster,
                 origin,
@@ -356,6 +362,7 @@ async fn launch_cluster_child_node(
     port_policy: ClusterPortPolicy,
     target_port: NonZeroU16,
     overrides: &mut LaunchOverrides,
+    auth: AuthLaunchOptions,
     launch_request_id: String,
     no_cluster: bool,
     origin: LaunchOrigin,
@@ -379,6 +386,7 @@ async fn launch_cluster_child_node(
         NodeLaunchRequest {
             server: server.to_path_buf(),
             overrides: overrides.clone(),
+            auth,
             launch_request_id,
             no_cluster,
             origin,
@@ -686,6 +694,7 @@ pub enum ReloadRouteAction {
 struct NodeLaunchRequest {
     server: PathBuf,
     overrides: LaunchOverrides,
+    auth: AuthLaunchOptions,
     launch_request_id: String,
     no_cluster: bool,
     origin: LaunchOrigin,
@@ -751,6 +760,7 @@ fn launch_node_inner<'a>(
             let prepared = prepare_node_launch(
                 root,
                 &node_overrides,
+                &req.auth,
                 backend_config,
                 req.launch_request_id,
                 None,
@@ -769,6 +779,16 @@ fn launch_node_inner<'a>(
                 issues: Vec::new(),
             });
         };
+
+        // Zero-side-effect preflight of download/mirror config and authlib-injector before
+        // starting any child, writing velocity.toml, or writing cluster-state.json.
+        let _ = backend_config.download_config(&req.auth.mirror_overrides)?;
+        node_config::preflight_auth(
+            &root,
+            &working_dir,
+            &snapshot.config,
+            req.auth.auth_jar_policy,
+        )?;
 
         // Preflight velocity.toml (or JAR default template) before starting any child so invalid
         // entries fail with zero side effects and first-boot default bind ports are reserved.
@@ -821,6 +841,7 @@ fn launch_node_inner<'a>(
         let prepared = prepare_node_launch(
             root,
             &node_overrides,
+            &req.auth,
             backend_config,
             req.launch_request_id,
             Some(run_id_self),
@@ -1334,6 +1355,7 @@ async fn reconcile_direct_children(
                         let child_req = NodeLaunchRequest {
                             server: group.canonical_path.clone(),
                             overrides,
+                            auth: AuthLaunchOptions::default(),
                             launch_request_id: uuid::Uuid::new_v4().to_string(),
                             no_cluster: false,
                             origin: child_origin,
@@ -1495,26 +1517,27 @@ async fn spawn_cluster_child_server(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prepare_node_launch(
     server: PathBuf,
     overrides: &NodeOverrides,
+    auth: &AuthLaunchOptions,
     backend_config: &BackendConfig,
     launch_request_id: String,
     run_id: Option<String>,
     origin: LaunchOrigin,
     sender: Option<&StreamSender<LaunchEvent>>,
 ) -> Result<PreparedLaunch> {
+    let download_config = backend_config.download_config(&auth.mirror_overrides)?;
     let prepared = if let Some(sender) = sender {
-        let (updates, mut progress) = tokio::sync::watch::channel::<Option<String>>(None);
-        let observe = |stage: Stage| {
-            sender.checkpoint()?;
-            updates.send_replace(Some(stage_message(stage)));
-            Ok(())
-        };
+        let (updates, mut progress) = tokio::sync::watch::channel::<Option<ProgressUpdate>>(None);
+        let observe = |event: PrepareEvent<'_>| publish_prepare_event(event, &updates, sender);
         let prepare = node_config::prepare_launch_with_defaults(
             &server,
             overrides,
+            auth.auth_jar_policy,
             &backend_config.server.java,
+            || BackendConfig::build_downloader_from_config(&download_config),
             &observe,
         );
         tokio::pin!(prepare);
@@ -1524,12 +1547,9 @@ async fn prepare_node_launch(
                 changed = progress.changed() => {
                     changed?;
                     let event = progress.borrow_and_update().clone();
-                    if let Some(message) = event {
+                    if let Some((message, bytes)) = event {
                         sender
-                            .send(LaunchEvent::Progress {
-                                message,
-                                bytes: None,
-                            })
+                            .send(LaunchEvent::Progress { message, bytes })
                             .await?;
                     }
                 }
@@ -1541,7 +1561,9 @@ async fn prepare_node_launch(
         node_config::prepare_launch_with_defaults(
             &server,
             overrides,
+            auth.auth_jar_policy,
             &backend_config.server.java,
+            || BackendConfig::build_downloader_from_config(&download_config),
             &|_| Ok(()),
         )
         .await

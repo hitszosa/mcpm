@@ -678,3 +678,134 @@ fn server_read_configured_port_resolves_cli_and_properties_deterministically() {
         ConfiguredPort::Unknown
     );
 }
+
+#[test]
+fn launch_preflights_before_downloading_and_returns_a_plan_without_a_lease() {
+    use crate::local::{
+        managed::authlib_injector::{JarPolicy, tests as auth_tests},
+        mc::server::{
+            MinecraftServer, MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, launch,
+        },
+    };
+    let server = auth_tests::FixtureServer::new();
+    let root = tempfile::tempdir().unwrap();
+    fn assert_send(_: impl Send) {}
+    assert_send(launch::prepare(root.path(), || server.downloader()));
+    MinecraftServer::create(
+        root.path(),
+        MinecraftServerMetadata {
+            version: SERVER_METADATA_VERSION,
+            minecraft_version: "1.21.1".into(),
+            loader: ServerLoader::Vanilla,
+        },
+    )
+    .unwrap();
+    fs::create_dir(root.path().join("work")).unwrap();
+    fs::write(
+        root.path().join("launch.toml"),
+        "[process]\nworkingDirectory='work'\n[entry]\ntype='class'\nmainClass='example.Main'\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("conf.toml"), "[java]\n").unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut invalid = ConfigurationOverrides::default();
+        invalid.set("java.executable", "./missing-java").unwrap();
+        invalid
+            .set("authlib-injector.apiUrl", "https://example.com/")
+            .unwrap();
+        assert!(
+            launch::prepare_with_overrides(root.path(), &invalid, None, || panic!(
+                "invalid local conditions must precede downloading"
+            ))
+            .await
+            .is_err()
+        );
+        assert!(!root.path().join(".kacco/authlib-injector").exists());
+
+        let mut raw_agents = vec![
+            "-javaagent:../.kacco/./authlib-injector/authlib-injector.jar=https://other.example/",
+        ];
+        if cfg!(windows) {
+            raw_agents.push(
+                "-javaagent:../.kacco/AUTHLIB-INJECTOR/AUTHLIB-INJECTOR.JAR=https://other.example/",
+            );
+        }
+        for raw in raw_agents {
+            let mut duplicate = ConfigurationOverrides::default();
+            duplicate
+                .set(
+                    "java.executable",
+                    std::env::current_exe().unwrap().to_str().unwrap(),
+                )
+                .unwrap();
+            duplicate
+                .set("authlib-injector.apiUrl", "https://example.com/")
+                .unwrap();
+            duplicate.set("jvm.extraArguments", vec![raw]).unwrap();
+            assert!(
+                launch::prepare_with_overrides(root.path(), &duplicate, None, || panic!(
+                    "missing managed path must not hide a duplicate agent"
+                ))
+                .await
+                .is_err()
+            );
+            assert!(!root.path().join(".kacco/authlib-injector").exists());
+        }
+
+        let mut changes = ConfigurationOverrides::default();
+        changes
+            .set(
+                "java.executable",
+                std::env::current_exe().unwrap().to_str().unwrap(),
+            )
+            .unwrap();
+        changes
+            .set("authlib-injector.apiUrl", "https://example.com/")
+            .unwrap();
+        let plan =
+            launch::prepare_with_overrides(root.path(), &changes, None, || server.downloader())
+                .await
+                .unwrap();
+        let managed = fs::canonicalize(root.path())
+            .unwrap()
+            .join(".kacco/authlib-injector/authlib-injector.jar");
+        assert!(plan.arguments().contains(&format!(
+            "-javaagent:{}=https://example.com/",
+            managed.display()
+        )));
+        assert_eq!(
+            plan.directory(),
+            fs::canonicalize(root.path().join("work")).unwrap()
+        );
+        let _lease = auth_tests::lock_storage(root.path()).unwrap();
+        drop(_lease);
+
+        changes
+            .set(
+                "jvm.extraArguments",
+                vec![format!(
+                    "-javaagent:{}=https://other.example/",
+                    managed.display()
+                )],
+            )
+            .unwrap();
+        assert!(
+            launch::prepare_with_overrides(
+                root.path(),
+                &changes,
+                Some(JarPolicy::Refresh),
+                || panic!("duplicate agents must fail before downloading")
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("conf.toml")).unwrap(),
+            "[java]\n"
+        );
+    });
+}

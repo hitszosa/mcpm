@@ -6,7 +6,8 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `managed::process` | `JavaProcess`、`ProcessTree`、`LaunchExit`、`LaunchPlan`、`Stage`、`JavaConfig`、`ArgumentPort`（含合并扫描 `proxy.port` 与 `proxy.extraArguments` 并在出现重复 `-p`/`--port` 或未识别选项时返回 `ArgumentPort::Unknown` 的 `velocity_argument_port`）与 `network::TcpListeners`。 |
+| `managed::authlib_injector` | 工作区本地 `authlib-injector` JAR 托管（`JarPolicy`、`Event`、`prepare_with_progress`、独立锁/暂存/SHA-256 校验发布）、重复 `-javaagent:` 冲突检查与共享 `AuthlibInjector` / `FeatureOption` 配置模型。 |
+| `managed::process` | `JavaProcess`、`ProcessTree`、`LaunchExit`、`LaunchPlan`、`Stage`、`PrepareEvent`、`JavaConfig`、`ArgumentPort`（含合并扫描 `proxy.port` 与 `proxy.extraArguments` 并在出现重复 `-p`/`--port` 或未识别选项时返回 `ArgumentPort::Unknown` 的 `velocity_argument_port`）与 `network::TcpListeners`。 |
 | `managed::jvm` | 共享配置模式原语：`Java`、`Platform`、`Process`、`Arguments`、`Collector`（`serial`、`parallel`、`g1`、`zgc`、`shenandoah`、`epsilon`）及字符串/参数校验函数。 |
 | `managed::overrides` | 泛型强类型配置覆盖框架（`ConfigFields`、`ConfigurationOverrides<C>`、`ConfigurationShortcut`），分别实例化于 `ServerConfig` 与 `NodeConfig`。 |
 | `managed::journal` | 共享工作区锁（`<meta_dir>/server.lock` 上的 `WorkspaceLock`）与多文件原子发布/恢复日志引擎（`<meta_dir>/launch-publication.json`）。 |
@@ -26,7 +27,7 @@
 
 | Operation | 输入 | 输出 |
 | --- | --- | --- |
-| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, launch_request_id, no_cluster, cluster_child }` | `StreamingOutput<LaunchEvent>` |
+| `shim.launch` | `LaunchInput { server, target: LaunchTarget, overrides: LaunchOverrides, auth: AuthLaunchOptions, launch_request_id, no_cluster, cluster_child }` | `StreamingOutput<LaunchEvent>` |
 | `shim.inspect` | `InspectInput { server, run_id, expected_domain }` | `Snapshot` |
 | `shim.full_status` | `FullStatusInput { server, expected_domain }` | `FullStatusOutput::{NoManagedRun, Managed}` |
 | `shim.status` | `StatusInput { reference, expected_domain, interval_ms }` | `StreamingOutput<Snapshot>` |
@@ -36,11 +37,12 @@
 | `shim.stop` | `StopInput { server, expected_domain, wait, timeout_ms, kill_on_timeout }` | `StreamingOutput<StopEvent>` |
 | `shim.kill` | `ControlInput { reference, expected_domain, listener_id, command_id }` | `KillResult::{Accepted, AlreadyExited}` |
 
-### 启动目标与领域选项（`LaunchTarget` 与 `ServerLaunchOptions`）
+### 启动目标与领域选项（`LaunchTarget`、`AuthLaunchOptions` 与 `ServerLaunchOptions`）
 
-- **`ServerLaunchOptions`**：收口 Minecraft 服务端专属启动参数，包括 `auth_jar_policy`、`communication`、`require_rcon_support` 与 `mirror_overrides`（`--mirrors` / `--mirror-timeout`）。
+- **`AuthLaunchOptions`**：位于 `LaunchInput` 上、由 Minecraft 服务端与 Velocity 节点共同复用的认证/镜像启动选项，包括 `auth_jar_policy`（`--auth-jar-policy`）与 `mirror_overrides`（`--mirrors` / `--mirror-timeout`）。
+- **`ServerLaunchOptions`**：收口 Minecraft 服务端专属启动参数，包括 `communication` 与 `require_rcon_support`。
 - **`LaunchTarget`**：
-  - `LaunchTarget::Auto { server_options }`（`expected_domain() == None`）：供顶层 `mcpm launch` 使用；在目标 Host 解析领域，当解析结果为 `HostDomain::Node` 时显式拒绝所有非空服务端专属选项（`auth_jar_policy`、`communication`、`require_rcon_support` 以及 `mirror_overrides` 中的 `--mirrors` / `--mirror-timeout`）。
+  - `LaunchTarget::Auto { server_options }`（`expected_domain() == None`）：供顶层 `mcpm launch` 使用；在目标 Host 解析领域，当解析结果为 `HostDomain::Node` 时显式拒绝所有非空服务端专属选项（`communication` 与 `require_rcon_support`）。
   - `LaunchTarget::Server { options }`（`expected_domain() == Some(HostDomain::Server)`）：显式 Minecraft 服务端启动。
   - `LaunchTarget::Node`（`expected_domain() == Some(HostDomain::Node)`）：显式 Velocity 节点启动，从类型层面无法携带服务端专属选项。
 
@@ -110,6 +112,6 @@
 `LaunchInput.overrides` 以领域中立形式携带覆盖参数（`assignments`、`memory: Option<MemorySpec>`、`shortcuts: Vec<ShortcutOverride>`），使顶层 `mcpm launch` 无需预先探测目标类型即可转发 CLI 参数：
 
 - `LaunchOverrides::bind_server()` 绑定到 `ServerConfig`（`conf.toml`），将 `memory` 映射至 `jvm.heap.initial` / `jvm.heap.maximum`。
-- `LaunchOverrides::bind_node()` 绑定到 `NodeConfig`（`node.toml`），将 `memory` 映射至 `jvm.initialHeap` / `jvm.maximumHeap`，并显式拒绝 Minecraft 服务端专属快捷选项（如 `--world`、`--auth`）及未知字段路径。
+- `LaunchOverrides::bind_node()` 绑定到 `NodeConfig`（`node.toml`），将 `memory` 映射至 `jvm.initialHeap` / `jvm.maximumHeap`，并显式拒绝 Minecraft 服务端专属快捷选项（如 `--world`）及未知字段路径。
 
 [Backend 模块](README.md) · [工作区与自动路由](workspace.md) · [Node operations](node/README.md) · [English](../docs/shim.md)

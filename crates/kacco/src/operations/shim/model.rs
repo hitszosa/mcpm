@@ -6,12 +6,12 @@ use anyhow::{Result, bail, ensure};
 use kacco_exec::error::ErrorReport;
 use kacco_lib::local::{
     managed::{
+        authlib_injector::JarPolicy,
         log::LogDialect,
         overrides::{ConfigFields, ConfigurationOverrides},
         restart::ExitKind,
     },
     mc::server::{
-        authlib_injector::JarPolicy,
         config::{ConfigurationOverrides as ServerOverrides, ServerConfig},
         properties::RconEndpointConfig,
     },
@@ -280,29 +280,38 @@ fn server_only_shortcut_label(key: &str) -> Option<String> {
     None
 }
 
+/// Shared authentication and download mirror options for Minecraft Server and Velocity Node launches.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthLaunchOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_jar_policy: Option<JarPolicy>,
+    #[serde(default)]
+    pub mirror_overrides: crate::config::MirrorOverrides,
+}
+
+impl AuthLaunchOptions {
+    pub fn is_empty(&self) -> bool {
+        self.auth_jar_policy.is_none() && self.mirror_overrides.is_empty()
+    }
+}
+
 /// Minecraft Server-only launch options carried by [`LaunchTarget::Server`] and validated
 /// against resolved [`HostDomain`] when carried by [`LaunchTarget::Auto`].
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerLaunchOptions {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth_jar_policy: Option<JarPolicy>,
     /// `None` resolves to Host `backend/server.toml` `[defaults].communication`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub communication: Option<Communication>,
     /// When true, rejects workspaces without RCON support before spawning Java (used for `-D -w rcon`).
     #[serde(default)]
     pub require_rcon_support: bool,
-    #[serde(default)]
-    pub mirror_overrides: crate::config::MirrorOverrides,
 }
 
 impl ServerLaunchOptions {
     pub fn is_empty(&self) -> bool {
-        self.auth_jar_policy.is_none()
-            && self.communication.is_none()
-            && !self.require_rcon_support
-            && self.mirror_overrides.is_empty()
+        self.communication.is_none() && !self.require_rcon_support
     }
 }
 
@@ -342,6 +351,8 @@ pub struct LaunchInput {
     pub target: LaunchTarget,
     #[serde(default)]
     pub overrides: LaunchOverrides,
+    #[serde(default, skip_serializing_if = "AuthLaunchOptions::is_empty")]
+    pub auth: AuthLaunchOptions,
     pub launch_request_id: String,
     /// When true on a Velocity Node with `[cluster]`, skips cluster orchestration and starts
     /// only the Velocity node itself. Rejected on Minecraft Server workspaces.
