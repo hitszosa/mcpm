@@ -1,7 +1,10 @@
+#:schema https://www.schemastore.org/cargo.json
+
 [package]
 name = "kacco-rich"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 kacco-macros = { workspace = true }
