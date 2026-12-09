@@ -1,0 +1,10 @@
+#:schema https://www.schemastore.org/cargo.json
+
+[package]
+name = "herobrine"
+description = "A desktop frontend for kacco"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
