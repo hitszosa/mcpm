@@ -222,14 +222,14 @@ fn apply_shortcut<C: ConfigFields>(
     domain: HostDomain,
 ) -> Result<()> {
     let key = shortcut.key.as_str();
-    if C::field(key).is_some() {
+    if ConfigurationOverrides::<C>::has_field(key) {
         return overrides.set_shortcut(key, &shortcut.value);
     }
-    if let Some(path) = resolve_shortcut_name::<C>(key)? {
+    if let Some(path) = ConfigurationOverrides::<C>::resolve_shortcut(key)? {
         return overrides.set_shortcut(&path, &shortcut.value);
     }
     if domain == HostDomain::Node
-        && let Some(server_flag) = server_only_shortcut_label(key)
+        && let Some(server_flag) = server_only_shortcut_label(key)?
     {
         bail!(
             "option {server_flag} is only supported for Minecraft Server workspaces, not Velocity Node workspaces"
@@ -241,43 +241,24 @@ fn apply_shortcut<C: ConfigFields>(
     )
 }
 
-fn resolve_shortcut_name<C: ConfigFields>(name: &str) -> Result<Option<String>> {
-    let short = name.chars().next().filter(|ch| ch.len_utf8() == name.len());
-    let mut matches = Vec::new();
-    for shortcut in ConfigurationOverrides::<C>::shortcuts() {
-        if shortcut.command == Some(name)
-            || short.is_some_and(|ch| shortcut.command_short == Some(ch))
-        {
-            matches.push(shortcut.path);
+fn server_only_shortcut_label(key: &str) -> Result<Option<String>> {
+    let shortcuts = ServerOverrides::shortcuts();
+    let matched = if let Some(path) = ServerOverrides::canonical_field_path(key) {
+        shortcuts.iter().find(|shortcut| shortcut.path == path)
+    } else if let Some(path) = ServerOverrides::resolve_shortcut(key)? {
+        shortcuts.iter().find(|shortcut| shortcut.path == path)
+    } else {
+        None
+    };
+    Ok(matched.map(|shortcut| {
+        if let Some(long) = shortcut.command {
+            format!("--{long}")
+        } else if let Some(short) = shortcut.command_short {
+            format!("-{short}")
+        } else {
+            shortcut.path.clone()
         }
-    }
-    match matches.len() {
-        0 => Ok(None),
-        1 => Ok(matches.pop()),
-        _ => bail!(
-            "ambiguous configuration shortcut {name:?}; use one of: {}",
-            matches.join(", ")
-        ),
-    }
-}
-
-fn server_only_shortcut_label(key: &str) -> Option<String> {
-    let short = key.chars().next().filter(|ch| ch.len_utf8() == key.len());
-    for shortcut in ServerOverrides::shortcuts() {
-        if shortcut.path == key
-            || shortcut.command == Some(key)
-            || short.is_some_and(|ch| shortcut.command_short == Some(ch))
-        {
-            if let Some(long) = shortcut.command {
-                return Some(format!("--{long}"));
-            }
-            if let Some(short) = shortcut.command_short {
-                return Some(format!("-{short}"));
-            }
-            return Some(shortcut.path);
-        }
-    }
-    None
+    }))
 }
 
 /// Shared authentication and download mirror options for Minecraft Server and Velocity Node launches.

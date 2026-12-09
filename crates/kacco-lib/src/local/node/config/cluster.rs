@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
+use kacco_macros::ConfigSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::local::managed::{
@@ -22,7 +23,7 @@ use crate::local::managed::{
 pub const DEFAULT_CLUSTER_HOST: &str = "127.0.0.1";
 
 /// Declarative single-hop Velocity cluster topology and default policies (`[cluster]` in `node.toml`).
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClusterConfig {
     /// Default port pool used by managed servers configured with `port = "auto"`.
@@ -147,7 +148,7 @@ impl ClusterConfig {
 }
 
 /// Action taken on a direct managed child server when the parent Velocity node stops gracefully.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OnStopPolicy {
     /// Leave the child running untouched.
@@ -222,24 +223,27 @@ impl<'de> Deserialize<'de> for ClusterPortPolicy {
             }
 
             fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                let port = u16::try_from(value)
-                    .ok()
-                    .and_then(NonZeroU16::new)
-                    .ok_or_else(|| {
-                        E::custom(format!("cluster server port {value} must be in 1..=65535"))
-                    })?;
-                Ok(ClusterPortPolicy::Fixed(port))
+                parse_fixed_port_policy(value)
             }
 
             fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                let port = u16::try_from(value)
-                    .ok()
-                    .and_then(NonZeroU16::new)
-                    .ok_or_else(|| {
-                        E::custom(format!("cluster server port {value} must be in 1..=65535"))
-                    })?;
-                Ok(ClusterPortPolicy::Fixed(port))
+                parse_fixed_port_policy(value)
             }
+        }
+
+        fn parse_fixed_port_policy<T, E>(value: T) -> Result<ClusterPortPolicy, E>
+        where
+            T: Copy + fmt::Display + TryInto<u16>,
+            E: de::Error,
+        {
+            let port = value
+                .try_into()
+                .ok()
+                .and_then(NonZeroU16::new)
+                .ok_or_else(|| {
+                    E::custom(format!("cluster server port {value} must be in 1..=65535"))
+                })?;
+            Ok(ClusterPortPolicy::Fixed(port))
         }
 
         deserializer.deserialize_any(PortPolicyVisitor)
@@ -316,27 +320,32 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
 }
 
 /// Local `mcpm`-managed backend workspace (either a Minecraft Server or a nested Velocity Node).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManagedClusterServer {
     /// Path to the local child workspace (relative paths resolve against the parent node root).
     pub path: String,
     /// Mandatory port policy (`"inherit"`, `"auto"`, or `1..=65535`).
     pub port: ClusterPortPolicy,
+    /// Override cluster `autoStart` policy for this managed child server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_start: Option<bool>,
+    /// Override cluster `onStop` policy for this managed child server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_stop: Option<OnStopPolicy>,
+    /// Override cluster target `host` written into Velocity `[servers]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// Override cluster `portRange` used when `port = "auto"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_range: Option<PortSet>,
 }
 
 /// Unmanaged external Velocity backend endpoint (`host:port` or `[ipv6]:port`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalClusterServer {
+    /// External backend endpoint in `host:port` or `[ipv6]:port` format.
     pub address: String,
 }
 

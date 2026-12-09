@@ -272,7 +272,10 @@ fn load_or_extract_document(
     }
 }
 
-fn extract_default_velocity_toml(working_dir: &Path, entry: &JavaEntry) -> Result<DocumentMut> {
+pub(crate) fn extract_default_velocity_toml(
+    working_dir: &Path,
+    entry: &JavaEntry,
+) -> Result<DocumentMut> {
     let JavaEntry::Jar { path } = entry else {
         bail!(
             "cannot initialize missing velocity.toml: [entry] must be type = \"jar\" to extract {DEFAULT_VELOCITY_TOML_ENTRY}"

@@ -1,6 +1,6 @@
 //! Strict version-one schema for Velocity `node.toml` configuration.
 
-use kacco_macros::ConfigFields;
+use kacco_macros::{ConfigFields, ConfigSchema};
 use serde::{Deserialize, Serialize};
 
 use super::ClusterConfig;
@@ -16,10 +16,12 @@ use crate::local::managed::restart::RestartPolicy;
 /// - [`Self::with_entry`]: constructs a minimal configuration for a launcher entry.
 /// - [`Self::validate`], [`Self::jvm_arguments`], [`Self::proxy_arguments`]: validation and argv
 ///   generation in the node configuration module.
-#[derive(Debug, Clone, Serialize, Deserialize, ConfigFields)]
+#[derive(Debug, Clone, Serialize, Deserialize, ConfigFields, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeConfig {
+    /// Node configuration schema version (always 1).
     #[serde(default = "version")]
+    #[schema(read_only)]
     pub version: u32,
     #[serde(default)]
     #[config(nested)]
@@ -42,6 +44,7 @@ pub struct NodeConfig {
     )]
     #[config(nested)]
     pub authlib_injector: Option<AuthlibInjector>,
+    /// Ordered conditional auto-restart rules (`[[restart_on]]`).
     #[serde(
         default,
         rename = "restart_on",
@@ -72,15 +75,19 @@ impl NodeConfig {
 }
 
 /// Flat JVM settings tailored for Velocity / Netty proxy workloads.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeJvm {
+    /// Initial JVM heap size (`-Xms`).
     pub initial_heap: Option<String>,
+    /// Maximum JVM heap size (`-Xmx`).
     pub maximum_heap: Option<String>,
+    /// Maximum direct-buffer memory (`-XX:MaxDirectMemorySize`).
     pub max_direct_memory: Option<String>,
     /// Garbage collector used by the JVM.
     #[config(command = "gc", command_short = 'G')]
     pub collector: Option<Collector>,
+    /// Pre-touch all heap pages on startup (`-XX:+AlwaysPreTouch`).
     pub always_pre_touch: Option<bool>,
     #[serde(default)]
     /// Additional JVM arguments appended after structured settings, in their supplied order.
@@ -89,12 +96,13 @@ pub struct NodeJvm {
 }
 
 /// Per-launch Velocity proxy CLI overrides (never modifies `velocity.toml`).
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeProxy {
     /// Port on which the Velocity proxy listens (1..=65535).
     #[config(name = "port", command = "port", command_short = 'p')]
     pub port: Option<u16>,
+    /// Additional CLI arguments passed to the Velocity proxy.
     #[serde(default)]
     pub extra_arguments: Vec<String>,
 }
