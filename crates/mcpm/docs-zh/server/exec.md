@@ -1,53 +1,188 @@
-# 执行命令
+# 命令执行（`mcpm exec`）
 
-`mcpm exec` 在不进入 `attach` 界面的情况下向正在运行的服务端发送 Minecraft 命令，适合脚本编排与自动化运维。
+用于在不进入交互控制台的情况下，向运行中的 Minecraft 服务端发送单条或批量控制台命令（支持 RCON 同步回执与 stdin 异步投递）。
 
-> **Velocity 节点自动路由**：当 `-s`/`--server` 在目标 Host 上解析为 Velocity 节点工作区时，`mcpm exec` 自动路由至 [Velocity 节点命令执行](../node/operations.md#mcpm-node-exec)（通过 Java `stdin` 投递；传入 `-r`/`--require-rcon` 报错）。
+对 Velocity 节点工作区执行 `mcpm exec` 会自动路由至 [Velocity 节点命令执行](../node/exec.md#mcpm-node-exec)。
 
-目标选择见 [README](README.md)。
+[English](../../docs/server/exec.md)
 
-## 命令形式
+---
+
+## `mcpm exec`
+
+向运行中的 Minecraft 服务端发送单条控制台命令。
 
 ```text
 mcpm exec [OPTIONS] [--] <COMMAND...>
-mcpm exec [OPTIONS] -i
 ```
 
-## 选项
+### 选项
 
 | 选项 | 说明 |
 | --- | --- |
-| `-s`, `--server <PATH>` | 已登记的服务端目录或 Remote workspace，默认当前目录 `.`。 |
-| `-r`, `--require-rcon` | 要求必须通过 RCON 执行；若 RCON 不可用则直接报错，不降级写入 stdin。 |
-| `-i`, `--stdin` | 从标准输入逐行读取命令并串行发送（忽略空白行）；与位置命令和 `--command-id` 互斥。 |
-| `-f`, `--force` | 服务端尚未进入 `Done` 状态时允许强制发送。 |
-| `--command-id <ID>` | 为单条命令指定幂等请求 ID（1–128 字节）；省略时自动生成 UUID。 |
+| `-s`, `--server <PATH>` | 已登记的服务端目录、Remote 工作区或 `@route[/subroute...]` 集群子节点，默认 `.` |
+| `-r`, `--require-rcon` | 要求通过 RCON 执行；RCON 不可用时返回错误，不降级至 stdin |
+| `-f`, `--force` | 允许在服务端尚未到达 `Done` 阶段时发送命令 |
+| `--command-id <ID>` | 显式幂等键（1–128 字节）；省略时自动生成 UUID |
+| `<COMMAND...>` | 控制台命令，多个参数以单个空格拼接为一行 |
 
-通用选项 `--ssh`、`--ssh-daemon`、`--raw`、`--log-level`、`--remote-logs` 见 [README](../README.md#通用选项)。
+全局选项见 [总览](../README.md)。
 
-## 示例
+### 示例
 
 ```sh
+# 查询在线玩家
 mcpm exec -s ./server "list"
+
+# 要求通过 RCON 执行游戏规则修改
 mcpm exec -s ./server -r "gamerule keepInventory true"
+
+# 命令包含以 - 开头的参数（如负坐标）时使用 -- 分隔
 mcpm exec -s ./server -- tp Steve -10 64 -20
-printf 'say Maintenance soon\nsave-all\n' | mcpm exec -s ./server -r -i
+
+# 指定幂等键并输出 JSON
+mcpm exec -s ./server -r --command-id save-001 "save-all" --json
+
+# 向远端服务端发送命令
 mcpm --ssh 'ssh user@host' exec -s /srv/minecraft -r "list"
 ```
 
-## 行为
+### 输出模式
 
-- **就绪检查**：默认要求服务端处于 `Running · Done` 状态，否则拒绝发送并报错提示当前状态。使用 `-f` 可覆盖该限制；实例已退出时始终报错。
-- **字面转发**：仅发送 Minecraft 服务端命令，不解析 `attach` 中的 `@stop`、`@kill`、`@detach` 等交互内置命令。启停操作请使用 [`mcpm stop` / `mcpm kill`](control.md)。
-- **参数拼接**：传入单个参数时保留原样；传入多个参数时以单个空格拼接。命令包含负坐标或以 `-` 开头的参数时，使用 `--` 分隔。单条命令不能包含换行或空字节，最大 16 KiB。
-- **批量执行**：使用 `-i` 时按行顺序发送非空命令，任一条失败立即中止并返回非零退出码。
-- **跨进程幂等**：显式传入 `--command-id <ID>` 时，在同一次运行内使用相同 ID 与相同命令重试不会重复执行，而是返回已记录的结果；使用相同 ID 发送不同命令文本会报错拒绝。
-- **多监听器可见**：命令以普通用户身份发送，已 `attach` 的终端会按既有规则收到其他监听器的执行回执。
+| 模式 | 选择方式 | 说明 |
+| --- | --- | --- |
+| `console` | 终端默认、重定向默认、`--console` | RCON 有响应时输出至 `stdout`；空响应、stdin 投递提示与附加诊断输出至 `stderr` |
+| `json` | `--json` / `--format json` | 输出单个 JSON 对象 |
 
-## 输出模式与退出码
+### 输出格式
 
-| 通道与结果 | Console | Raw（`--raw` 或 stdout 重定向） | 退出码 |
-| --- | --- | --- | --- |
-| RCON 成功 | stdout 输出清洗后的响应；空响应在 stderr 给出简短提示 | stdout 仅输出原始 RCON 响应正文；空响应无 stdout | `0` |
-| stdin 发送 | stdout 为空；stderr 提示已通过 stdin 发送且无同步回执 | stdout 为空；stderr 提示已通过 stdin 发送 | `0` |
-| 未就绪 / RCON 不可用（`-r`）/ 已退出 / 结果未知 | stderr 输出错误链 | stderr 输出错误链 | 非零 |
+#### Console
+
+通过 RCON 成功并有响应时，在 `stdout` 输出清洗后的文本：
+
+```text
+There are 0 of a max of 20 players online:
+```
+
+RCON 返回空响应时，在 `stderr` 输出：
+
+```text
+Command completed (no output)
+```
+
+通过 stdin 异步投递时，终端在 `stderr` 输出：
+
+```text
+Sent via stdin (no synchronous output; inspect logs with `mcpm logs`)
+```
+
+重定向（非终端）下通过 stdin 投递时，在 `stderr` 输出：
+
+```text
+sent via stdin (no synchronous output)
+```
+
+#### JSON
+
+结构定义：
+
+```ts
+type ExecResult = {
+  run_id: string;
+  domain: "server" | "node";
+  command_id: string;
+  command: string;
+  status: "accepted" | "exited";
+  channel: "rcon" | "stdin";
+  outcome: "completed" | "sent" | "unknown";
+  output: string | null; // RCON 同步返回正文；stdin 投递时为 null
+  diagnostic: string | null; // 通道降级等附加说明；无则为 null
+};
+```
+
+示例：
+
+```json
+{
+  "run_id": "8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123",
+  "domain": "server",
+  "command_id": "save-001",
+  "command": "list",
+  "status": "accepted",
+  "channel": "rcon",
+  "outcome": "completed",
+  "output": "There are 0 of a max of 20 players online:",
+  "diagnostic": null
+}
+```
+
+### 备注
+
+- **就绪要求与通道**：默认要求服务端处于 `Running · Done` 状态（`-f` 可覆盖）；实例已退出时返回错误。仅发送服务端命令，不解析 `@stop`/`@detach` 等交互内置指令（启停请使用 [`mcpm stop` / `mcpm kill`](control.md)）。
+- **单行与长度限制**：命令按单行转发，最大 16 KiB。
+- **跨进程幂等**：同一次运行内使用相同的 `--command-id` 与相同命令文本重试时，返回已记录的结果而不重复执行；相同 ID 搭配不同命令文本时返回错误。
+
+---
+
+## `mcpm exec -i`
+
+从标准输入逐行读取多条非空命令并按顺序串行执行，遇到首个错误时停止。
+
+```text
+mcpm exec [OPTIONS] -i
+```
+
+### 选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `-s`, `--server <PATH>` | 已登记的服务端目录、Remote 工作区或 `@route[/subroute...]` 集群子节点，默认 `.` |
+| `-i`, `--stdin` | 从标准输入逐行读取非空命令串行执行，与 `<COMMAND...>`、`--command-id` 互斥 |
+| `-r`, `--require-rcon` | 要求每条命令均通过 RCON 执行 |
+| `-f`, `--force` | 允许在服务端尚未到达 `Done` 阶段时发送命令 |
+
+全局选项见 [总览](../README.md)。
+
+### 示例
+
+```sh
+# 通过管道顺序执行多条 RCON 命令
+printf 'say Maintenance soon\nsave-all\n' | mcpm exec -s ./server -r -i
+
+# 以 NDJSON 流逐条获取回执
+printf 'list\nsave-all\n' | mcpm exec -s ./server -r -i --json
+```
+
+### 输出模式
+
+| 模式 | 选择方式 | 说明 |
+| --- | --- | --- |
+| `console` | 终端默认、重定向默认、`--console` | 逐条按单命令规则输出响应或投递提示 |
+| `json` | `--json` / `--format json` | 每条命令完成后立即输出一行紧凑 NDJSON |
+
+### 输出格式
+
+#### Console
+
+按输入顺序逐条输出每条命令的 RCON 响应（或 `stderr` 投递提示）：
+
+```text
+There are 0 of a max of 20 players online:
+Saved the game
+```
+
+#### JSON
+
+与 [`mcpm exec`](#json) 使用相同的 `ExecResult` 结构，每条命令输出一行紧凑 NDJSON：
+
+```json
+{"run_id":"8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123","domain":"server","command_id":"cmd-1","command":"list","status":"accepted","channel":"rcon","outcome":"completed","output":"There are 0 of a max of 20 players online:","diagnostic":null}
+```
+
+```json
+{"run_id":"8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123","domain":"server","command_id":"cmd-2","command":"save-all","status":"accepted","channel":"rcon","outcome":"completed","output":"Saved the game","diagnostic":null}
+```
+
+### 备注
+
+- **空行与错误中止**：标准输入中的空白行自动跳过；任意一条命令失败时立即中止后续执行并返回退出码 `1`。

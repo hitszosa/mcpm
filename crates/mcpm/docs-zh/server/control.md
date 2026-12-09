@@ -1,104 +1,329 @@
-# 停止、强杀与状态等待
+# 停机、强杀与等待（`stop`、`kill`、`wait`）
 
-`mcpm stop`、`mcpm kill` 和 `mcpm wait` 提供非交互的服务端生命周期控制与同步等待，适合与 `mcpm launch -D`、[`mcpm logs`](logs.md)、[`mcpm exec`](exec.md) 及 [`mcpm status`](status.md) 组合使用。
+用于对托管 Minecraft 服务端执行优雅停机、强制终止和事件驱动状态等待，适合与 `mcpm launch -D`、[`mcpm status`](status.md)、[`mcpm logs`](logs.md) 及 [`mcpm exec`](exec.md) 组合使用。
 
-> **Velocity 节点自动路由**：当 `[PATH]` 在目标 Host 上解析为 Velocity 节点工作区时，`stop`（发送 `shutdown`）、`kill` 与 `wait` 自动路由至 [Velocity 节点运维](../node/operations.md#mcpm-node-stop)（`wait -u rcon` 报错拒绝）。
+对 Velocity 节点工作区执行这些命令会自动路由至 [Velocity 节点停机、强杀与等待](../node/control.md#mcpm-node-stop)。
 
-目标选择见 [README](README.md)。
+[English](../../docs/server/control.md)
+
+---
 
 ## `mcpm stop`
+
+向运行中的 Minecraft 服务端发送 `stop` 优雅停机，或在 `Restarting` 状态下取消待执行的自动重启。
 
 ```text
 mcpm stop [OPTIONS] [PATH]
 ```
 
-向运行中的服务端发送 `stop`，或在等待自动重启（`Restarting`）期间取消待执行的重启。
-
 ### 选项
 
 | 选项 | 说明 |
 | --- | --- |
-| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
-| `-w`, `--wait <MODE>` | 等待模式：`self`（仅等待当前目标进程退出，Minecraft 服务端默认）、`none`（派发停止请求后立即返回）或 `all`（等待 Velocity 节点及按 `onStop` 策略被级联关停的所有集群子节点退出，Velocity 节点默认；仅限 Velocity 节点，对 Minecraft 服务端报错拒绝）。 |
-| `-W`, `--no-wait` | `--wait none` 的简写：发送停止请求后立即返回，不等待进程退出；与 `-w`、`-t`、`--kill-on-timeout` 互斥。 |
-| `-t`, `--timeout <DURATION>` | 等待退出的全局最长时间（如 `30s`、`2m`、`1m30s`、`500ms` 或纯秒数 `30`）；与 `-W` 及 `-w none` 互斥。 |
-| `--kill-on-timeout` | 超过 `--timeout` 仍未退出时，对尚未退出的目标升级为强制终止；要求同时指定 `-t`。 |
+| `[PATH]` | 已登记的服务端目录、Remote 工作区或 `@route[/subroute...]` 集群子节点，默认 `.` |
+| `-w`, `--wait <MODE>` | 等待模式：`self`（Minecraft 服务端默认）、`none`（不等待）或 `all`（Velocity 节点默认，含级联子服） |
+| `-W`, `--no-wait` | `--wait none` 简写，与 `-w`、`-t`、`--kill-on-timeout` 互斥 |
+| `-t`, `--timeout <DURATION>` | 最大等待时长（如 `30s`、`2m`、`1m30s`、`500ms`），与 `-W` 及 `-w none` 互斥 |
+| `--kill-on-timeout` | 超过 `--timeout` 仍未退出时升级为强制终止，需配合 `-t` |
 
-### 行为
+全局选项见 [总览](../README.md)。
 
-- 默认在 Minecraft 服务端上等待自身退出（`self`），在 Velocity 节点上等待自身及所有级联关停子节点退出（`all`），返回 `0` 后可安全执行备份或 `stash` 切换。
-- 等待期间在终端 stderr 实时展示当前正在等待退出的服务器；全部退出后自动清除等待提示，在 stdout 输出简洁汇总结果。
-- **幂等**：若目标（以及 `all` 模式下被级联关停的子节点）已经停止或尚无托管运行记录，命令以退出码 `0` 返回。
-- 超过 `--timeout` 时，默认以非零状态失败并在 stderr 逐条列出所有尚未退出的服务器，不会擅自强杀；显式传入 `--kill-on-timeout` 时，在 stderr 列出超时目标并升级为强制终止。
-- 等待期间按 `Ctrl+C` 仅停止等待（退出码 `130`），后台停机流程继续完成，不升级强杀。
+### 示例
+
+```sh
+# 优雅停止服务端并等待退出完成
+mcpm stop ./server
+
+# 设置 60 秒超时并在超时后强制终止
+mcpm stop ./server -t 60s --kill-on-timeout
+
+# 发送停机指令后立即返回
+mcpm stop ./server -W
+
+# 输出 JSON 结果
+mcpm stop ./server --json
+```
+
+### 输出模式
+
+| 模式 | 选择方式 | 说明 |
+| --- | --- | --- |
+| `console` | 终端默认、重定向默认、`--console` | 终端等待期间在 `stderr` 显示等待进度，完成后在 `stdout` 输出单行结果 |
+| `json` | `--json` / `--format json` | 输出单个 JSON 对象 |
+
+### 输出格式
+
+#### Console
+
+终端下在 `stdout` 输出单行停机结果：
+
+```text
+Stopped · Clean exit (exit code 0) (run 8f3c1e2a)
+```
+
+目标已停止或传入 `-W` 时示例：
+
+```text
+Server is already stopped (Clean exit (exit code 0))
+```
+
+```text
+Stop sent (run 8f3c1e2a)
+```
+
+重定向（非终端）下输出紧凑键值对摘要：
+
+```text
+Stopped server (exit=EXITED(0), run_id=8f3c1e2a)
+```
+
+#### JSON
+
+结构定义：
+
+```ts
+type StopOutput = {
+  action: "stopped" | "stop_sent" | "cancelled_restart" | "already_stopped" | "killed";
+  state: "exited" | "no_managed_run" | "exiting" | "stopping";
+  domain: "server" | "node";
+  run_id: string | null;
+  cancelled_restart: boolean;
+  root_killed_on_timeout: boolean;
+  subnodes_stopped: number;
+  killed_subnodes: {
+    path: string;
+    run_id: string;
+    domain: "server" | "node";
+    route: string | null;
+  }[];
+  exit: ExitReason | null;
+};
+
+type ExitReason = {
+  kind: "exited" | "crashed" | "killed_by_kacco" | "killed_by_user";
+  shell_code: number;
+  exit_code: number | null;
+  signal: number | null;
+  crash_reports: {
+    path: string;
+    type: string | null;
+    desc: string | null;
+    time: string | null;
+    error: string | null;
+  }[];
+};
+```
+
+示例：
+
+```json
+{
+  "action": "stopped",
+  "state": "exited",
+  "domain": "server",
+  "run_id": "8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123",
+  "cancelled_restart": false,
+  "root_killed_on_timeout": false,
+  "subnodes_stopped": 0,
+  "killed_subnodes": [],
+  "exit": {
+    "kind": "exited",
+    "shell_code": 0,
+    "exit_code": 0,
+    "signal": null,
+    "crash_reports": []
+  }
+}
+```
+
+### 备注
+
+- **幂等性**：目标已停止或无托管运行记录时以退出码 `0` 返回。
+- **超时与中断**：超过 `--timeout` 且未传 `--kill-on-timeout` 时命令失败并在 `stderr` 列出尚未退出的目标；传入 `--kill-on-timeout` 时对超时目标升级强杀。等待期间按 `Ctrl+C` 时客户端以退出码 `130` 退出，后台停机流程继续完成。
+
+---
 
 ## `mcpm kill`
+
+立即强制终止运行中的托管 Java 进程，或取消等待中的自动重启。
 
 ```text
 mcpm kill [OPTIONS] [PATH]
 ```
 
-立即强制终止托管 Java 进程，或取消等待中的自动重启。
-
 ### 选项
 
 | 选项 | 说明 |
 | --- | --- |
-| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
-| `-W`, `--no-wait` | 发出强杀请求后立即返回，不等待退出回执落盘。 |
+| `[PATH]` | 已登记的服务端目录、Remote 工作区或 `@route[/subroute...]` 集群子节点，默认 `.` |
+| `-W`, `--no-wait` | 派发强杀后立即返回，不等待最终退出 |
 
-若实例已退出或无托管运行记录，幂等返回 `0`。
+全局选项见 [总览](../README.md)。
+
+### 示例
+
+```sh
+# 立即强制终止并等待进程退出
+mcpm kill ./server
+
+# 派发强杀后立即返回
+mcpm kill ./server -W
+
+# 输出 JSON 结果
+mcpm kill ./server --json
+```
+
+### 输出模式
+
+| 模式 | 选择方式 | 说明 |
+| --- | --- | --- |
+| `console` | 终端默认、重定向默认、`--console` | `stdout` 输出单行结果 |
+| `json` | `--json` / `--format json` | 输出单个 JSON 对象 |
+
+### 输出格式
+
+#### Console
+
+终端下：
+
+```text
+Killed · Killed by kacco (exit code 137) (run 8f3c1e2a)
+```
+
+重定向（非终端）下：
+
+```text
+Killed server (exit=KilledByKacco(SIGKILL), run_id=8f3c1e2a)
+```
+
+#### JSON
+
+结构定义（`ExitReason` 见 [`mcpm stop`](#json)）：
+
+```ts
+type KillOutput = {
+  action: "killed" | "kill_sent" | "already_exited";
+  state: "exited" | "no_managed_run" | "killing";
+  domain: "server" | "node";
+  server: string;
+  run_id: string | null;
+  exit: ExitReason | null;
+};
+```
+
+示例：
+
+```json
+{
+  "action": "killed",
+  "state": "exited",
+  "domain": "server",
+  "server": "/srv/mc/survival",
+  "run_id": "8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123",
+  "exit": {
+    "kind": "killed_by_kacco",
+    "shell_code": 137,
+    "exit_code": null,
+    "signal": 9,
+    "crash_reports": []
+  }
+}
+```
+
+### 备注
+
+- **幂等性**：进程已退出或无托管运行记录时以退出码 `0` 返回。
+
+---
 
 ## `mcpm wait`
 
-```text
-mcpm wait [OPTIONS] -u <STATE> [PATH]
-```
+事件驱动只读等待 Minecraft 服务端到达指定的目标生命周期状态。
 
-基于事件订阅只读等待服务端到达目标状态，不在客户端做周期性轮询。
+```text
+mcpm wait [OPTIONS] -u <done|rcon|exited> [PATH]
+```
 
 ### 选项
 
 | 选项 | 说明 |
 | --- | --- |
-| `[PATH]` | 已登记的服务端目录、Remote workspace 或 `@route[/subroute...]` 集群子节点，默认 `.`。 |
-| `-u`, `--until <STATE>` | 目标状态：`done`（Minecraft 启动完成）、`rcon`（RCON 已连接）或 `exited`（进程已退出）。 |
-| `-t`, `--timeout <DURATION>` | 最长等待时间（如 `60s`、`2m`）。 |
+| `[PATH]` | 已登记的服务端目录、Remote 工作区或 `@route[/subroute...]` 集群子节点，默认 `.` |
+| `-u`, `--until <STATE>` | 必填，目标状态：`done`（启动完成）、`rcon`（RCON 已连接）或 `exited`（进程已退出） |
+| `-t`, `--timeout <DURATION>` | 最大等待时长（如 `60s`、`2m`） |
 
-### 行为
+全局选项见 [总览](../README.md)。
 
-- 等待 `done` 或 `rcon` 期间，如果 Java 提前退出或崩溃，命令立即以非零状态失败并汇报退出原因。
-- 等待 `rcon` 时，若当前运行未启用 RCON 或配置不可用，命令立即报错退出。
-- 等待 `exited` 时，若当前已无托管运行记录，立即返回 `0`。
-- 等待期间按 Ctrl+C 退出客户端（退出码 `130`），不影响运行中的服务端。
-
-## 典型自动化流程
+### 示例
 
 ```sh
-# 后台启动并等待启动完成
-mcpm launch ./server -D -w done
+# 等待服务端加载完成（最长 2 分钟）
+mcpm wait ./server -u done -t 2m
 
-# 等待 RCON 就绪后执行命令
+# 等待 RCON 连接就绪
 mcpm wait ./server -u rcon -t 30s
-mcpm exec -s ./server -r "say Server is live"
 
-# 优雅停服，超时 60 秒后强杀
-mcpm stop ./server -t 60s --kill-on-timeout
+# 等待服务端完全退出并输出 JSON
+mcpm wait ./server -u exited --json
 ```
 
-## 输出模式
+### 输出模式
 
-- **Console**：stdout 输出简洁状态结果；幂等提示与超时升级警告写入 stderr。
-- **Raw**（`--raw` 或 stdout 重定向）：stdout 输出单行 4 列制表符分隔值（TSV）：`action\tstate\trun_id\tdetail`。
+| 模式 | 选择方式 | 说明 |
+| --- | --- | --- |
+| `console` | 终端默认、重定向默认、`--console` | `stdout` 输出单行到达回执 |
+| `json` | `--json` / `--format json` | 输出单个 JSON 对象 |
 
-| 命令 | `action` | `state` | 说明 |
-| --- | --- | --- | --- |
-| `stop` | `already_stopped` | `no_managed_run` 或 `exited` | 目标（及 `all` 模式下的级联子节点）已处于停止状态 |
-| `stop` | `stop_sent` | `stopping` | 已发送停止请求（`-w none` / `-W`） |
-| `stop` | `cancelled_restart` | `exiting` 或 `exited` | 已取消待执行的自动重启 |
-| `stop` | `stopped` | `exited` | 目标（及 `all` 模式下的级联子节点）已正常或异常退出 |
-| `stop` | `killed` | `exited` | 目标或任一级联子节点在超时后通过 `--kill-on-timeout` 强制终止 |
-| `kill` | `already_exited` | `no_managed_run` 或 `exited` | 服务端已退出 |
-| `kill` | `kill_sent` | `killing` | 已发送强杀请求（`-W`） |
-| `kill` | `killed` | `exited` | 服务端已被强制终止并完成收尾 |
-| `wait` | `reached` | `done`、`rcon` 或 `exited` | 已到达目标状态 |
+### 输出格式
+
+#### Console
+
+终端下：
+
+```text
+Reached done (run 8f3c1e2a)
+```
+
+重定向（非终端）下：
+
+```text
+Reached done (domain=server, state=running, stage=done, rcon=connected, run_id=8f3c1e2a)
+```
+
+#### JSON
+
+结构定义（`ExitReason` 见 [`mcpm stop`](#json)）：
+
+```ts
+type WaitOutput = {
+  target: "done" | "rcon" | "exited";
+  domain: "server" | "node";
+  server: string;
+  run_id: string | null;
+  state: "no_managed_run" | "running" | "stopping" | "killing" | "restarting" | "exited";
+  stage: string | null;
+  rcon_status: "connected" | "unavailable" | "unknown" | null;
+  exit: ExitReason | null;
+};
+```
+
+示例：
+
+```json
+{
+  "target": "done",
+  "domain": "server",
+  "server": "/srv/mc/survival",
+  "run_id": "8f3c1e2a-4b12-4d9a-9c10-2e7f91b0a123",
+  "state": "running",
+  "stage": "done",
+  "rcon_status": "connected",
+  "exit": null
+}
+```
+
+### 备注
+
+- **提前退出与 RCON 不可用**：等待 `done` 或 `rcon` 期间若进程提前退出或崩溃，命令立即返回错误并附带退出原因；等待 `rcon` 且当前运行未启用 RCON 或配置无效时立即返回错误。
+- **无活跃运行**：服务端当前无活跃托管运行时，等待 `exited` 立即返回退出码 `0`。
+- **客户端中断**：等待期间按 `Ctrl+C` 以退出码 `130` 退出客户端，不影响服务端运行。

@@ -1,148 +1,165 @@
-# Launch and attach
+# Launch and attach (`launch`, `attach`)
 
-`mcpm launch` starts a Minecraft server. `mcpm attach` connects to a running server. Both use the same log, status, and command interface.
+Launch a managed Minecraft server into an interactive console, start it in the background with `-D`, or attach to a running server to view live logs and enter commands interactively.
 
-> **Velocity Node auto-routing**: When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm launch` and `mcpm attach` automatically route to [Velocity Node launch/attach](../node/operations.md#mcpm-node-launch) (supporting `-A`/`--auth`, `--auth-jar-policy`, `--mirrors`, and `--mirror-timeout`, while rejecting Server-only flags such as `--world`, `-c`/`--communication`, and `-w rcon`). In Inline TUI mode, Velocity `launch`/`attach` displays a framed dynamic status panel between live logs and the input box. Conversely, `--no-cluster` is Velocity Node only and is rejected on Minecraft Server workspaces.
+Running `mcpm launch` or `mcpm attach` against a Velocity node workspace automatically routes to [Velocity node launch and attach](../node/launch.md#mcpm-node-launch).
 
-## Quick start
+[简体中文](../../docs-zh/server/launch.md)
 
-```sh
-mcpm init ./server --start-script run.sh
-mcpm launch ./server
-```
-
-To run the server in the background:
-
-```sh
-mcpm launch ./server --detach
-```
-
-The command prints a run ID and returns. Reconnect with `mcpm attach ./server`, or inspect the current state without attaching using [`mcpm status`](status.md).
+---
 
 ## `mcpm launch`
+
+Read `launch.toml` and `conf.toml` to start a managed Java server and open the foreground interactive console to view live logs, runtime status, and enter Minecraft console commands.
 
 ```text
 mcpm launch [OPTIONS] [PATH]
 ```
 
-Reads `launch.toml` and `conf.toml`, builds the Java command, and starts the server. Before launch, it checks Java, prepares authentication, and validates required files. On success, it enters the interactive interface by default.
-
-If a server instance is already running, `launch` reports an error. Attach and stop the old instance first.
-
 ### Options
 
-#### Target
-
 | Option | Description |
 | --- | --- |
-| `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to the current directory. |
+| `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child; defaults to `.` |
+| `-j`, `--java <EXECUTABLE>` | Temporarily override `java.executable` |
+| `-m`, `--memory <[INITIAL:]MAXIMUM>` | Temporarily override maximum heap size (`INITIAL:MAXIMUM` overrides initial heap as well) |
+| `-G`, `--gc <COLLECTOR>` | Temporarily override garbage collector (`serial` / `parallel` / `g1` / `zgc` / `shenandoah` / `epsilon`) |
+| `-p`, `--port <PORT>` | Temporarily override `server.port` (`1`–`65535`) |
+| `--world <DIRECTORY>` | Temporarily override `server.world` |
+| `-E`, `--extra <ARGUMENT>` | Append a verbatim JVM argument after `-O` overrides |
+| `-O`, `--override <KEY=VALUE>` | Temporarily override a `conf.toml` field (supports `=`, `+=`, `:=`) |
+| `-A`, `--auth <API_URL>` | Temporarily override `authlib-injector.apiUrl` |
+| `--auth-jar-policy <POLICY>` | Managed auth JAR policy: `auto` (default), `local`, or `refresh` |
+| `--mirrors <MIRROR,...>` | Mirror order for downloading managed `authlib-injector` |
+| `--mirror-timeout <CONNECT[:READ]>` | Connection and read timeouts (seconds) for managed `authlib-injector` downloads |
+| `-c`, `--communication <MODE>` | Command channel policy: `auto` (default, prefers RCON), `rcon`, or `stdin` |
+| `--no-cluster` | Skip `[cluster]` child orchestration (Velocity nodes only) |
+| `--input-height <LINES>` | Initial height of the TUI command input area (minimum `3`, default `4`) |
 
-#### Launch overrides
-
-| Option | Description |
-| --- | --- |
-| `-j`, `--java <EXECUTABLE>` | Java executable. |
-| `-m`, `--memory <[INITIAL:]MAXIMUM>` | Maximum heap; optionally also the initial heap. |
-| `-G`, `--gc <COLLECTOR>` | Garbage collector. |
-| `-p`, `--port <PORT>` | Server port. |
-| `--world <DIRECTORY>` | World directory. |
-| `-E`, `--extra <ARGUMENT>` | Append one JVM argument. |
-| `-O`, `--override <KEY=VALUE>` | Override any configuration field. |
-
-See [Temporary overrides](#temporary-overrides) for syntax.
-
-#### Authentication
-
-| Option | Description |
-| --- | --- |
-| `-A`, `--auth <API_URL>` | authlib-injector API URL for this launch. |
-| `--auth-jar-policy <POLICY>` | Managed authentication JAR policy: `auto`, `local`, or `refresh`. |
-
-See [Authentication](#authentication) for configuration details.
-
-#### Mirrors
-
-| Option | Description |
-| --- | --- |
-| `--mirrors <MIRROR1,MIRROR2,...>` | Ordered mirrors/sources used when downloading managed `authlib-injector` artifacts (for example `bmclapi,mcim,official` or `official`). Replaces the Host's `backend/download.toml` order for this launch. |
-| `--mirror-timeout <CONNECT[:READ]>` | Positive integer seconds for managed `authlib-injector` downloads. `CONNECT` alone sets `READ` to `3 * CONNECT`. |
-
-#### Runtime and interface
-
-| Option | Description |
-| --- | --- |
-| `-c`, `--communication <MODE>` | Command channel: `auto` (default), `rcon`, or `stdin`. |
-| `--no-cluster` | Skip `[cluster]` child orchestration and launch only the target Velocity node (Velocity Node only; rejected on Minecraft Server workspaces). |
-| `-D`, `--detach` | Print a run ID and return without entering the interactive interface. |
-| `-w`, `--wait [STATE]` | With `-D`, wait until the server reaches `done` (default) or `rcon` before printing the run ID and returning. |
-| `--wait-timeout <DURATION>` | Maximum time to wait for `--wait` (for example `30s`, `2m`, `500ms`). Requires `--wait`. |
-| `--no-ui` | Use Console/Raw output instead of the TUI input area. |
-| `--input-height <LINES>` | Initial TUI input height, at least 3 lines. Defaults to 4. |
-
-Common options `--ssh`, `--ssh-daemon`, `--raw`, `--log-level`, and `--remote-logs` are described in the [README](../README.md).
+See [Overview](../README.md) for global options.
 
 ### Examples
 
 ```sh
+# Launch the server and open the interactive console
 mcpm launch ./server
-mcpm launch ./server --detach
+
+# Temporarily override Java, heap memory, GC, and listen port
+mcpm launch ./server -j /opt/jdk/bin/java -m 1G:4G -G g1 -p 25566
+
+# Append a JVM argument or override a config field with -O
+mcpm launch ./server -E '-Dfile.encoding=UTF-8' -Ojvm.threadStack=2M
+
+# Launch with the RCON command channel policy
 mcpm launch ./server --communication rcon
+
+# Output NDJSON event stream
+mcpm launch ./server --json
+
+# Launch a remote server
 mcpm --ssh 'ssh user@host' launch /srv/minecraft
 ```
 
-### Temporary overrides
+### Output modes
 
-Overrides apply to this launch only and are not written back to `conf.toml`.
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `tui` | Terminal default, `--tui` | Full-screen console displaying live logs, status bar, and command input with completion |
+| `console` | Redirect default, `--console` | Streaming text log output accepting commands line by line from standard input |
+| `json` | `--json` / `--format json` | Line-flushed NDJSON event stream |
 
-The most common settings have shortcut options:
+### Output format
 
-```sh
-mcpm launch ./server -j /opt/jdk/bin/java -m 1G:4G -p 25566
-mcpm launch ./server -G g1 --world another-world
-mcpm launch ./server -E '-Dfile.encoding=UTF-8'
+#### TUI
+
+In a terminal, opens a multi-region interactive console arranged from top to bottom:
+
+1. **Live log area**: Continuously scrolls server `stdout` and `stderr` output, RCON command receipts, and `@` built-in command results.
+2. **Bottom status bar**: Displays Java lifecycle state, server runtime stage, command channel, and communication status (showing live throughput below it when `@speed` is enabled).
+3. **Command input area**: Supports Minecraft command and `/gamerule` completion hints (up to 5 suggestions, `Tab` to complete, `Enter` to submit, `↑`/`↓` on an empty input box to browse command history).
+
+See [`mcpm attach` · Built-in commands and shortcuts](#built-in-commands-and-shortcuts) for built-in commands and keybindings.
+
+#### Console
+
+Streams server log lines (Java `stderr` lines carry a `[java stderr] ` prefix) and accepts server commands or `@` built-in commands line by line from standard input:
+
+```text
+[12:00:01] [Server thread/INFO]: Starting minecraft server version 1.21.4
+[12:00:03] [Server thread/INFO]: Done (2.148s)! For help, type "help"
 ```
 
-Use `-O` to override any configuration field:
+#### JSON
 
-| Form | Behavior |
-| --- | --- |
-| `-Okey=value` | Set a scalar; append one item or array to a list. |
-| `-Okey+=value` | Append a list item or array. |
-| `-Okey:=value` | Clear the list, then set the new value; omit the value to clear. |
+Emits one compact JSON event per line (NDJSON). Schema definition (see [Status query](status.md#json) and [Stop, kill, and wait](control.md#json) for `StatusOutput`, `ExitReason`, and `Restarting`):
+
+```ts
+type AttachEvent =
+  | { event: "launch_progress"; message: string; bytes_received: number | null; bytes_total: number | null }
+  | { event: "launch_warning"; kind: "jvm_override" | "cluster_auth_overridden"; message: string }
+  | { event: "cluster_issue"; parent: string; route: string; target: string | null; message: string }
+  | { event: "launch_starting" }
+  | { event: "launched"; run_id: string; domain: "server" | "node"; server: string; route: string | null; initial_cursor: number; state: RuntimeState }
+  | { event: "focus"; run_id: string; domain: "server" | "node"; server: string; route: string | null; channel: string | null; actual_channel: string; state: RuntimeState }
+  | { event: "history_meta"; run_id: string; history_cursor: number; incremental: boolean; omitted_lines: number; gap: { from: number; to: number } | null }
+  | { event: "log"; seq: number; source: "stdout" | "stderr"; text: string; terminated: boolean }
+  | { event: "log_gap"; from: number; to: number }
+  | { event: "state"; run_id: string; channel: string | null; actual_channel: string; state: RuntimeState }
+  | { event: "restarting"; run_id: string; previous_exit: ExitReason; rule: string; attempt: number; delay_ms: number; remaining_ms: number }
+  | { event: "restart_started"; run_id: string; rule: string; attempt: number; delay_ms: number }
+  | { event: "command"; listener_id: string; from_other_listener: boolean; command_id: string; command: string; status: string; channel: string; outcome: string; output: string | null; diagnostic: string | null }
+  | { event: "command_gap"; missed: number }
+  | { event: "status"; label: string | null; status: StatusOutput }
+  | { event: "notice"; source: string; message: string }
+  | { event: "error"; source: string; error: ErrorDetail }
+  | { event: "exit"; run_id: string; domain: "server" | "node"; route: string | null; exit: ExitReason }
+  | { event: "detached"; run_id: string; domain: "server" | "node"; route: string | null };
+
+type RuntimeState = {
+  state: "running" | "stopping" | "killing" | "restarting" | "exited";
+  stage: string | null;
+  chunk_progress: number | null;
+  rcon_status: string | null;
+  restarting: Restarting | null;
+  exit: ExitReason | null;
+};
+```
 
 Examples:
 
-```sh
-mcpm launch ./server -Ojvm.threadStack=2M
-mcpm launch ./server '-Ojvm.extraArguments:=["-Dfirst=1"]'
-mcpm launch ./server '-Ojvm.extraArguments=-Dsecond=2'
+```json
+{"event":"launch_starting"}
 ```
 
-Configuration keys use the full path and casing from `conf.toml`. The target field determines the value type: `server.world=123` is a string, while `server.port=123` is a number. Pass a TOML array for multiple list items at once. Quote the whole argument when it contains spaces.
+```json
+{"event":"launched","run_id":"8f3c1e2a","domain":"server","server":"/srv/mc/survival","route":null,"initial_cursor":0,"state":{"state":"running","stage":"starting_or_unknown","chunk_progress":null,"rcon_status":"unknown","restarting":null,"exit":null}}
+```
 
-A scalar may be set only once, including across `-O` and shortcuts. List operations are applied in `-O` order; `-E` appends one literal argument after them. See `mcpm launch --help` for available shortcuts.
+```json
+{"event":"focus","run_id":"8f3c1e2a","domain":"server","server":"/srv/mc/survival","route":null,"channel":"auto","actual_channel":"rcon","state":{"state":"running","stage":"done","chunk_progress":null,"rcon_status":"connected","restarting":null,"exit":null}}
+```
 
-### Configuration files
+```json
+{"event":"log","seq":0,"source":"stdout","text":"[12:00:03] [Server thread/INFO]: Done (2.148s)! For help, type \"help\"","terminated":true}
+```
 
-| File | Contents |
-| --- | --- |
-| `launch.toml` | JVM arguments, entry point, fixed application arguments, working directory, and environment variables. |
-| `conf.toml` | Java, memory, GC, authentication, Minecraft launch arguments, and user-supplied arguments. |
-| `.mcpm/server.json` | Minecraft and Loader identity registration. |
+```json
+{"event":"detached","run_id":"8f3c1e2a","domain":"server","route":null}
+```
 
-`launch` reads `launch.toml` and `conf.toml` from the target directory. If either file is missing, `launch` reports an error.
+### Notes
 
-`launch.toml` is normally generated by `mcpm init` from the start script. `conf.toml` holds persistent user settings and can be edited directly.
+- **Configuration files**: Requires `launch.toml`, `conf.toml`, and `.mcpm/server.json`. Minimal example:
 
 ```toml
-# launch.toml: JAR server
+# launch.toml
 [entry]
 type = "jar"
 path = "server.jar"
 ```
 
 ```toml
-# conf.toml: Java and memory settings
+# conf.toml
 [java]
 executable = "java"
 
@@ -154,158 +171,218 @@ maximum = "4G"
 nogui = true
 ```
 
-After changing the start script, run `mcpm init --force` to regenerate the launch configuration. `--force` preserves the existing `conf.toml` by default. Add `--foverride-conf` to rebuild `conf.toml` as well.
+- **Temporary overrides and argument order**: Shortcut flags and `-O` apply to the current launch only without modifying `conf.toml`. `-Okey=value` sets a scalar or appends to a list, `-Okey+=value` appends to a list, and `-Okey:=value` replaces a list (omitting the value clears it). Specify each scalar field once per launch. JVM arguments are assembled in order from `jvm.extraArguments` in `launch.toml`, structured `[jvm]` fields in `conf.toml`, `jvm.extraArguments` in `conf.toml` (including `-E`), and `[authlib-injector]`; if extra arguments duplicate structured fields, a warning is printed to `stderr` and launch continues.
+- **authlib-injector authentication**: Enabled by setting `[authlib-injector] apiUrl` in `conf.toml` or passing `-A <API_URL>`. When `jar` is omitted, mcpm manages the JAR according to `--auth-jar-policy` (`auto` reuses a valid local file or downloads one, `local` uses a local file only, `refresh` downloads the latest release). When `jar` is set explicitly, that server-relative file path is used directly.
+- **Command channels and RCON**: `auto` (default) and `rcon` prefer RCON from `server.properties` (falling back to stdin if connection or authentication is unavailable); `stdin` uses Java standard input only. RCON returns complete synchronous output, while stdin responses appear in the log stream.
+- **Single-instance rule**: One managed instance runs per server directory at a time; use `attach` to connect to a running instance or `stop` before launching again.
 
-### Paths and arguments
+---
 
-- `process.workingDirectory` sets the Java working directory and defaults to the server root. `server.properties` is read from this directory.
-- A bare `java.executable` name is resolved through `PATH`. A relative path is resolved from the server root.
-- Each string in an argument array is one argv entry and is passed without shell expansion.
-- Entry points support `class`, `jar`, and `module`.
-- `server.port` and `server.world` only produce launch arguments. They do not modify `server.properties`; the server decides whether to accept them.
-- An explicit `auto` value for memory or GC returns an error. Omitting these fields lets the JVM decide.
-- JVM arguments are passed in order: `launch.toml` `jvm.extraArguments`, structured `conf.toml` `[jvm]` fields, `conf.toml` `jvm.extraArguments` (including `-E`), and `[authlib-injector]`.
-- If an option in `launch.toml` or `conf.toml` `jvm.extraArguments` targets the same setting as an active structured `conf.toml` field, `launch` prints a non-blocking warning to stderr and still passes all arguments in order to Java.
+## `mcpm launch -D`
 
-### Startup progress
+Start a managed Minecraft server in the background, output a launch receipt (optionally waiting for readiness), and return to the shell immediately for scripts and automation.
 
-During preparation, stderr shows the current step: reading configuration, checking Java, preparing authentication, and starting Java. When the terminal supports dynamic drawing, all steps update in one progress area; downloads show their source, progress, and speed. `--raw` or redirected stderr switches to line-by-line output.
-
-After Java starts, the progress area is cleared and the command enters the interactive interface or returns a run ID. Preparation completion only means the Java process exists; whether Minecraft is ready is determined by the game itself.
-
-### Authentication
-
-Add an API URL to `conf.toml` to enable authlib-injector:
-
-```toml
-[authlib-injector]
-apiUrl = "https://example.com/api/yggdrasil/"
+```text
+mcpm launch -D [OPTIONS] [PATH]
 ```
 
-| Field | Behavior |
+### Options
+
+Supports all launch override, authentication, mirror, and channel options from [`mcpm launch`](#options), plus the following background control options:
+
+| Option | Description |
 | --- | --- |
-| `jar` omitted or empty | mcpm manages the authentication JAR and selects a local copy or downloads one. |
-| `jar = "libraries/custom-agent.jar"` | Use the specified file, relative to the server root. Only checks that the file exists and is readable. |
+| `-D`, `--detach` | Launch in the background and return directly |
+| `-w`, `--wait [STATE]` | Wait until the server reaches `done` (default) or `rcon` before returning |
+| `--wait-timeout <DURATION>` | Maximum duration for `--wait` (such as `30s`, `2m`); requires `--wait` |
 
-`-A` overrides the API URL for this launch only; other authentication settings remain unchanged.
+See [Overview](../README.md) for global options.
 
-`--auth-jar-policy` controls the managed JAR:
+### Examples
 
-| Policy | Behavior |
-| --- | --- |
-| `auto` (default) | Use the local file when valid; download the latest release when it is missing, damaged, or its digest does not match. |
-| `local` | Use only the local file; report an error when repair is required. |
-| `refresh` | Download the latest release again. |
+```sh
+# Launch in the background and return immediately
+mcpm launch ./server -D
 
-- `--auth-jar-policy` applies only to the managed JAR. It is an error to specify a policy when using a manual JAR or when authentication is disabled.
-- A download or verification failure blocks launch and preserves existing files.
-- Cancelling launch stops the download and removes temporary files.
+# Launch in the background and wait for Minecraft to finish loading (up to 2 minutes)
+mcpm launch ./server -D -w done --wait-timeout 2m
+
+# Launch in the background, wait for RCON readiness, and output JSON
+mcpm launch ./server -D -w rcon --json
+
+# Launch in the background on a remote host
+mcpm --ssh 'ssh user@host' launch /srv/minecraft -D -w done
+```
+
+### Output modes
+
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `console` | Terminal default, redirect default, `--console` | Prints a single-line launch receipt on `stdout`, and preparation progress and warnings on `stderr` |
+| `json` | `--json` / `--format json` | Outputs a single JSON object |
+
+### Output format
+
+#### Console
+
+`stdout` prints a single-line launch summary:
+
+```text
+Launched server · Running · Starting (run 8f3c1e2a)
+```
+
+With `-w done` after readiness is reached:
+
+```text
+Launched server · Running · Done · waited for done (run 8f3c1e2a)
+```
+
+#### JSON
+
+Schema definition (see [`mcpm launch`](#json) for `RuntimeState`):
+
+```ts
+type LaunchDetachedOutput = {
+  run_id: string;
+  domain: "server" | "node";
+  server: string;
+  route: string | null;
+  initial_cursor: number;
+  cursor: number;
+  waited: "done" | "rcon" | null;
+  channel: "auto" | "rcon" | "stdin" | null;
+  actual_channel: "rcon" | "stdin" | null;
+  state: RuntimeState;
+  warnings: {
+    kind: "jvm_override" | "cluster_auth_overridden";
+    message: string;
+  }[];
+  cluster_issues: {
+    parent: string;
+    route: string;
+    target: string | null;
+    message: string;
+  }[];
+};
+```
+
+Example:
+
+```json
+{
+  "run_id": "8f3c1e2a",
+  "domain": "server",
+  "server": "/srv/mc/survival",
+  "route": null,
+  "initial_cursor": 0,
+  "cursor": 14820,
+  "waited": "done",
+  "channel": "auto",
+  "actual_channel": "rcon",
+  "state": {
+    "state": "running",
+    "stage": "done",
+    "chunk_progress": null,
+    "rcon_status": "connected",
+    "restarting": null,
+    "exit": null
+  },
+  "warnings": [],
+  "cluster_issues": []
+}
+```
+
+### Notes
+
+- **Early exit while waiting**: With `-w done` or `-w rcon`, if the process exits or crashes before reaching the target state, the command returns an error immediately with the exit reason.
+- **Subsequent operations**: After a background launch, manage the instance with `mcpm attach`, `mcpm status`, `mcpm logs`, `mcpm exec`, and `mcpm stop`.
+
+---
 
 ## `mcpm attach`
+
+Connect to a running Minecraft server, replay recent log history, stream live output, inspect status, and send commands interactively.
 
 ```text
 mcpm attach [OPTIONS] [PATH]
 ```
 
-Connects to a running server. After connecting, you can view logs and status and send commands.
-
-By default, it replays the most recent screen of logs and then continues with live output. `--history-lines 0` disables replay and shows only live output. If the instance has exited, `attach` reports an error; use `launch` to create a new instance.
-
 ### Options
 
 | Option | Description |
 | --- | --- |
-| `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child. Defaults to the current directory. |
-| `-n`, `--history-lines <LINES>` | Number of history lines to replay. Defaults to the terminal height, or 24 when unavailable. |
-| `--input-height <LINES>` | Initial TUI input height, at least 3 lines. Defaults to 4. |
-| `--no-ui` | Use Console/Raw output instead of the TUI input area. |
+| `[PATH]` | Registered server directory, Remote workspace, or `@route[/subroute...]` cluster child; defaults to `.` |
+| `-n`, `--history-lines <LINES>` | Maximum number of historical log lines to replay; defaults to terminal height (`24` if unavailable), `0` for live output only |
+| `--input-height <LINES>` | Initial height of the TUI command input area (minimum `3`, default `4`) |
+
+See [Overview](../README.md) for global options.
 
 ### Examples
 
 ```sh
+# Attach to a running server
 mcpm attach ./server
+
+# Replay the last 100 log lines and set the input area height
 mcpm attach ./server --history-lines 100 --input-height 5
+
+# Attach with an NDJSON event stream
+mcpm attach ./server --json
+
+# Attach to a running remote server
 mcpm --ssh 'ssh user@host' attach /srv/minecraft
 ```
 
-## Output modes
+### Output modes
 
-| Mode | Selection | Output |
+| Mode | Selection | Description |
 | --- | --- | --- |
-| TUI | Default in a terminal | Bottom input area; logs appear in the terminal history above it. |
-| Console | `--no-ui` | Ordinary line-based output with line-based command input. |
-| Raw | `--raw`, or stdout is redirected | No interaction, formatting, or colors; raw output. |
+| `tui` | Terminal default, `--tui` | Full-screen console with live logs, status bar, and command input with completion |
+| `console` | Redirect default, `--console` | Streaming text log output and standard input command execution |
+| `json` | `--json` / `--format json` | Line-flushed NDJSON event stream |
 
-TUI requires both stdout and stderr to be terminals. Java stdout is treated as the game log; stderr and RCON responses are labeled separately. Diagnostics, progress, and hints use stderr and never occupy stdout.
+### Output format
 
-## Command input and hints
+#### TUI
 
-When the input is nonempty, the interface shows command hints:
+Matches [`mcpm launch` · TUI](#tui), opening the interactive console and replaying the most recent screen of historical logs (separated from live output by a `History` marker).
 
-- Tab fills the selected candidate. Enter sends the current input.
-- Up to five candidates are shown. Full matches come first, and long syntax wraps.
-- With empty input, Up/Down browses recently submitted commands. Editing returns to hint mode.
-- Recognized `/gamerule` syntax enables rule and value hints. Unknown rules are marked in red, and Enter still sends the original input.
-- After connecting over RCON, the server help is loaded automatically. If loading fails, the hint area shows `Failed to fetch help`.
-- Console and Raw accept line input and do not draw the hint panel.
+##### Built-in commands and shortcuts
 
-## Built-in commands
-
-| Command | Behavior |
+| Input / Shortcut | Behavior |
 | --- | --- |
-| `@detach`, Ctrl+D, stdin EOF | Disconnect the current interface; the server keeps running. |
-| `@status` | Render a framed `Status` card (or Raw TSV on stderr in Raw mode) for the current server. |
-| `@stop` | Send a normal stop. |
-| `@kill` | Force-stop Java immediately. |
-| `@speed` | Toggle the compact and full rate displays. |
-| `@@detach`, `@@status`, `@@stop`, `@@kill`, `@@speed` | Send the corresponding command to the server as literal text. |
+| `@detach`, `Ctrl+D`, stdin EOF | Detach the current client while the server keeps running in the background |
+| `@status` | Display the current live status summary |
+| `@stop` | Send a graceful stop command (or cancel a pending auto-restart) |
+| `@kill` | Force-terminate the Java process immediately (or cancel a pending auto-restart) |
+| `@speed` | Toggle throughput display (compact/full) in TUI; print a single snapshot in Console |
+| `@@<command>` | Send a console command starting with `@` verbatim (for example, `@@stop`) |
+| `Ctrl+C` | First press requests graceful shutdown; pressing again while stopping force-kills immediately |
 
-When disconnecting, mcpm waits for submitted command results to finish before closing the current client.
+Once connected over RCON, server `help` completion candidates load automatically; if loading fails, `Failed to fetch help` is shown.
 
-The first Ctrl+C sends a normal stop; pressing Ctrl+C again while stopping force-stops Java. Force-stop has no automatic timeout. Java's exit code is returned as the command result.
+#### Console
 
-## Rate display
+Matches [`mcpm launch` · Console](#console), streaming sanitized log lines and reading commands from standard input; when redirected, `@status`, command receipts, and exit reports are written to `stderr`.
 
-In the TUI, `@speed` toggles the rate line below the status bar.
+#### JSON
 
-- Compact mode shows the average send and receive rates over the last 100ms.
-- Full mode shows 100ms and 1000ms peaks and averages.
-- Console and Raw have no persistent rate line; `@speed` prints one snapshot.
+Uses the same `AttachEvent` NDJSON schema as [`mcpm launch` · JSON](#json) (without `launch_*` preparation events), emitting `focus`, `history_meta`, and live `log`, `state`, `command`, `status`, `exit`, and `detached` events:
 
-## Multiple clients
+```json
+{"event":"focus","run_id":"8f3c1e2a","domain":"server","server":"/srv/mc/survival","route":null,"channel":"auto","actual_channel":"rcon","state":{"state":"running","stage":"done","chunk_progress":null,"rcon_status":"connected","restarting":null,"exit":null}}
+```
 
-Multiple clients can connect to the same server and send commands. mcpm executes normal commands in order.
+```json
+{"event":"history_meta","run_id":"8f3c1e2a","history_cursor":14820,"incremental":false,"omitted_lines":0,"gap":null}
+```
 
-- Results from other clients use a green border and the `Executed by another Listener` label.
-- Console shows the same border; Raw keeps only the source label.
-- A new connection receives only command results produced after it connects; earlier results are not replayed.
-- If a client falls behind, the interface reports the number of missed results while the server keeps running.
+```json
+{"event":"log","seq":14700,"source":"stdout","text":"[12:00:03] [Server thread/INFO]: Done (2.148s)! For help, type \"help\"","terminated":true}
+```
 
-## Logs
+### Notes
 
-- Java stdout and stderr are labeled separately; both streams are received continuously.
-- Only recent log output is retained; older content is reported as missing.
-- A `History` divider appears before replayed lines.
-- Timestamps are gray. Level blocks are colored by INFO, WARN, ERROR, DEBUG, and TRACE; bodies at WARN and below are gray.
-- RCON responses use a bordered block titled `RCON: <command>`.
-- Raw preserves Java stdout bytes. Log colors, the history divider, and RCON borders appear only in other modes.
-- `NO_COLOR` disables colors.
-
-## Status and RCON
-
-The status bar shows the Java lifecycle, server communication state, and the active command channel.
-
-| Channel | Behavior |
-| --- | --- |
-| `auto` (default) | Prefer RCON; fall back to stdin when connection or authentication fails. |
-| `rcon` | Use the existing RCON configuration; fall back to stdin when connection or authentication fails. |
-| `stdin` | Use Java stdin only. |
-
-- RCON requires existing server configuration.
-- RCON commands return complete responses synchronously. stdin only acknowledges that a command was sent; read the response from Java stdout.
-- If the connection drops or times out after sending, the result is marked unknown and is not replayed.
-- Successful authentication shows `Server RCON Connected`; this state does not mean Minecraft is ready.
-- When RCON is disabled, its configuration is missing, or `stdin` is selected, the state shows `Server Unknown`.
-- If the status connection is lost, `attach` reports an error and keeps the state unknown.
-- A connection failure only means the server is temporarily unreachable; Java may still be running.
-- Only one running instance is allowed per server. A conflicting instance identifier causes the new launch to be rejected.
+- **Multiple concurrent clients**: Multiple clients can `attach` to the same server simultaneously; commands execute sequentially, and receipts triggered by another client are labeled `Executed by another Listener`. Newly attached clients receive command receipts generated after connection.
+- **Detach completion**: Running `@detach` or disconnecting waits for receipts of already-submitted commands to finish printing before exiting.
+- **Exited instances**: Attaching to an exited instance returns an error; inspect retained logs with [`mcpm logs`](logs.md) or restart with `mcpm launch`.
