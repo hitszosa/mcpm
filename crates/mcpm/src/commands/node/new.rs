@@ -1,6 +1,9 @@
 //! Creates a new Velocity proxy node in a missing or empty directory via `node.new`.
 
-use std::{io, path::PathBuf};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -10,15 +13,12 @@ use kacco_rich::rich;
 use crate::{
     cli::mirror::MirrorArgs,
     commands::{CommandOutcome, confirm, execution::Runtime},
-    display::{
-        console::ConsoleWriter,
-        node::{NodeDownloadProgress, write_new_installed, write_new_preview},
-        rich::block,
-        style::OutputStyle,
-    },
     help::{self, Help},
+    output::{
+        self, OUTPUT_OPTIONS_HEADING, OutputFormat,
+        node::new::{NodeDownloadProgress, write_cancelled, write_new_preview},
+    },
     ssh::SshArgs,
-    terminal,
 };
 
 fn after_help() -> clap::builder::StyledStr {
@@ -31,7 +31,7 @@ fn after_help() -> clap::builder::StyledStr {
             - The parent directory must exist; the target must be missing or empty.
             - Downloads the SHA-256 verified Velocity proxy JAR as `velocity.jar` and writes `.mcpm/node.json`, `node.toml`, and `.mcpm/mcpm.json`.
             - Does not synthesize `velocity.toml` or `forwarding.secret`; Velocity generates them natively on first boot.
-            - Console shows the resolved Velocity build and asks for confirmation unless `-y`/`--yes` is passed; Raw installs directly.
+            - Interactive Console shows the resolved Velocity build and asks for confirmation unless `-y`/`--yes` is passed; non-interactive and JSON runs install directly.
             "
         ),
     );
@@ -59,7 +59,12 @@ fn after_help() -> clap::builder::StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console (with confirmation unless `-y`); Raw with `--raw` or redirected stdout (9 tab-separated columns)."),
+        &rich!(
+            "
+            - [Console](primary) (default on terminals and redirected output): previews the Velocity build and asks for confirmation on interactive terminals unless `-y`/`--yes` is passed, or emits plain untruncated key-value output when redirected.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`node`, `git`, `remote`); `stderr` stays empty on success.
+            "
+        ),
     );
     help.finish()
 }
@@ -101,15 +106,16 @@ pub(super) struct NewArgs {
     #[arg(short = 'g', long, conflicts_with = "no_git", help_heading = "Git options")]
     git: bool,
     /// Show the complete generated startup command.
-    #[arg(long, help_heading = "Result options")]
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
     full_command: bool,
 }
 
 pub(super) fn run(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
-    Runtime::new()?.block_on(run_async(args, ssh))
+    let format = output::resolve("node new", output::node::new::MODE)?;
+    Runtime::new()?.block_on(run_async(args, format, ssh))
 }
 
-async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+async fn run_async(args: NewArgs, format: OutputFormat, ssh: SshArgs) -> Result<CommandOutcome> {
     let mirror_overrides = args.mirror.mirror_overrides()?;
     let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
     let path = path.context("node creation requires a directory path")?;
@@ -125,7 +131,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     )
     .await?;
 
-    if terminal::stdout_is_tty() && !args.yes {
+    if output::prompts_enabled() && !args.yes {
         write_new_preview(&mut io::stderr().lock(), &summary)
             .context("failed to write Velocity release preview")?;
         let proceed = confirm::prompt_default_yes_tty(
@@ -133,12 +139,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             "node creation confirmation",
         )?;
         if !proceed {
-            let mut stderr = io::stderr().lock();
-            let _ = block(
-                &mut ConsoleWriter::new(&mut stderr),
-                &rich!("[Node creation cancelled.](muted)"),
-                &OutputStyle::stderr(),
-            );
+            write_cancelled();
             return Ok(CommandOutcome::Completed);
         }
     }
@@ -175,7 +176,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                 drop(stream);
                 tokio::task::yield_now().await;
                 drop(executor);
-                bail!("Velocity node creation cancelled");
+                return Err(output::InterruptedError("Velocity node creation cancelled").into());
             }
             next = stream.next() => {
                 let Some(event) = next else {
@@ -201,8 +202,17 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     drop(progress);
 
     let installed = result.context("node creation stream ended without its result")?;
-    write_new_installed(&installed, args.full_command, remote.as_ref())
+    let out = output::node::new::Output {
+        installed: &installed,
+        full_command: args.full_command,
+        remote: remote.as_ref(),
+    };
+    let mut stdout = io::stdout().lock();
+    output::render_console_json(&mut stdout, &out, format)
         .context("failed to write created node information")?;
+    stdout
+        .flush()
+        .context("failed to flush created node information")?;
     Ok(CommandOutcome::Completed)
 }
 

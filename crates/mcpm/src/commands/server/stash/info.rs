@@ -2,18 +2,30 @@
 
 use std::io::Write;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use clap::builder::StyledStr;
 use kacco::operations::server::stash::{Info, InfoInput};
 use kacco_rich::rich;
 
 use super::{Context, columns, input, query};
-use crate::{display::stash, help::Help};
+use crate::{
+    commands::CommandOutcome,
+    help::Help,
+    output::{
+        self, OUTPUT_OPTIONS_HEADING, OutputFormat, TsvHeaderArgs,
+        server::stash::info as stash_info,
+    },
+};
 
-pub(super) async fn run(info: InfoArgs, context: &Context, mut out: &mut impl Write) -> Result<()> {
+pub(super) async fn run(
+    info: InfoArgs,
+    context: &Context,
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let selectors = info.selection.read()?;
     let columns = info.columns.selected()?;
-    let include_manifest = (info.details && crate::terminal::stdout_is_tty())
+    let include_manifest = context.format == OutputFormat::Json
+        || (info.details && context.format == OutputFormat::Console)
         || columns.iter().any(|column| column.needs_manifest());
     let result = context
         .executor
@@ -23,30 +35,31 @@ pub(super) async fn run(info: InfoArgs, context: &Context, mut out: &mut impl Wr
             include_manifest,
         })
         .await?;
-    let mut failures = 0;
-    let head = query::observed_head(result.head, &mut failures);
+    let mut errors = Vec::new();
+    let head = query::observed_head(result.head, &mut errors);
     let mut entries = Vec::new();
-    for result in result.entries {
-        match result {
-            Ok(entry) => entries.push(stash::Entry {
+    for entry in result.entries {
+        match entry {
+            Ok(entry) => entries.push(stash_info::Row {
                 head: head.map(|head| head == Some(entry.stash.id)),
                 stash: entry.stash,
-                backup: entry.backup_path,
+                backup_path: entry.backup_path,
                 manifest: entry.manifest,
             }),
-            Err(error) => query::report(error, &mut failures),
+            Err(error) => errors.push(error.into_inner()),
         }
     }
-    stash::entries(
-        &mut out,
-        &entries,
-        &columns,
-        context.headers,
-        info.details,
-        true,
-    )?;
-    ensure!(failures == 0, "{failures} stash queries failed");
-    Ok(())
+    let model = stash_info::Output {
+        entries: &entries,
+        columns: &columns,
+        details: info.details,
+    };
+    output::render_table(out, &model, context.format, &columns, info.header.headers)?;
+    out.flush()?;
+    if let Some(error) = output::json::fold_errors(errors) {
+        return Err(error);
+    }
+    Ok(CommandOutcome::Completed)
 }
 
 fn after_help() -> StyledStr {
@@ -66,13 +79,19 @@ fn after_help() -> StyledStr {
             "
             - Reads selected stash indices and manifests without verifying backup file contents.
             - Explicit columns replace the default full column set (`name`, `id`, `time`, `head`, `backup`, `path`, `checksum`, `files`, `size`).
-            - `--details` appends per-file manifest records in Console mode only and does not change selected summary fields.
+            - `--details` includes per-file manifest records in Console and populates `files` in JSON (ignored by TSV).
             "
         ),
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+        &rich!(
+            "
+            - [Console](primary) (terminal default): labeled fields; `--details` appends per-file manifest records.
+            - [TSV](primary) (`--tsv` or redirected stdout default): tab-separated rows in column order; `-H`/`--headers` prints column names and `-C`/`--columns`/`--column` select columns.
+            - [JSON](primary) (`--json`): JSON array of detailed snapshot objects (`checksum`, `file_count`, `size`; `files` populated only with `--details`).
+            "
+        ),
     );
     help.finish()
 }
@@ -82,9 +101,11 @@ fn after_help() -> StyledStr {
 pub(super) struct InfoArgs {
     #[command(flatten, next_help_heading = "Selection options")]
     selection: input::Multiple,
-    #[command(flatten, next_help_heading = "Output options")]
+    #[command(flatten)]
+    header: TsvHeaderArgs,
+    #[command(flatten)]
     columns: columns::InfoColumns,
-    /// Append per-file manifest records in Console only; does not change selected summary fields.
-    #[arg(long, help_heading = "Output options")]
+    /// Include per-file manifest records in Console and `files` in JSON; ignored by TSV.
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
     details: bool,
 }

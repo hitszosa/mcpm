@@ -10,6 +10,7 @@ mod diagnostics;
 mod display;
 mod help;
 mod logging;
+mod output;
 mod program;
 mod progress;
 mod server;

@@ -24,7 +24,7 @@ fn run(root: &Path, cache: &Path, arguments: &[&str], input: Option<&str>) -> Ou
     let mut command = Command::new(env!("CARGO_BIN_EXE_mcpm-tools"));
     command
         .args([
-            "--raw",
+            "--json",
             "--log-level",
             "off",
             "mods",
@@ -55,10 +55,8 @@ fn run(root: &Path, cache: &Path, arguments: &[&str], input: Option<&str>) -> Ou
 }
 
 fn rows(output: &Output) -> Vec<Value> {
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    report["files"].as_array().unwrap().clone()
 }
 
 fn setup() -> (tempfile::TempDir, ModsCacheDir) {
@@ -212,11 +210,24 @@ fn import_and_identification_failures_continue_and_unrecognized_remains_a_positi
         ],
         None,
     );
-    assert!(!output.status.success());
-    let records = rows(&output);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr for JSON partial failures, got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"]["failed_files"], 3);
+    assert_eq!(report["selection_errors"].as_array().unwrap().len(), 0);
+    let records = report["files"].as_array().unwrap();
     assert_eq!(records.len(), 5, "{records:?}");
     assert_eq!(records[0]["failed_stage"], "import");
     assert!(records[0]["id"].is_null());
+    assert!(records[0]["error"]["message"].is_string());
+    assert_eq!(records[0]["error"]["remote"], false);
+    assert!(records[0]["error"]["causes"].is_array());
+    assert!(records[0]["error"]["branches"].is_array());
+    assert!(records[0]["error"]["tips"].is_array());
     assert_eq!(records[1]["failed_stage"], "metadata");
     assert_eq!(records[1]["published"], true);
     let broken_id = records[1]["id"].as_str().unwrap().parse().unwrap();
@@ -288,4 +299,34 @@ fn explicit_hard_link_and_metadata_completion_preserve_existing_identity_and_uns
         ));
     }
     assert_eq!(cache.list_metadata().unwrap().len(), 1);
+}
+
+#[test]
+fn non_tty_defaults_to_plain_console_and_rejects_tsv() {
+    let (root, cache) = setup();
+    fs::copy(fixture("complex-mod.jar"), root.path().join("good.jar")).unwrap();
+
+    let plain = Command::new(env!("CARGO_BIN_EXE_mcpm-tools"))
+        .args(["--log-level", "off", "mods", "cache", "--cache-dir"])
+        .arg(cache.path())
+        .args(["--metas", "meta", "--details", "good.jar"])
+        .current_dir(root.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    let stdout = String::from_utf8_lossy(&plain.stdout);
+    assert!(!stdout.contains("\x1b["), "unexpected ANSI in plain stdout: {stdout}");
+    assert!(stdout.contains("Summary: 1 files, 1 objects added"), "{stdout}");
+
+    let tsv = Command::new(env!("CARGO_BIN_EXE_mcpm-tools"))
+        .args(["--tsv", "--log-level", "off", "mods", "cache", "--cache-dir"])
+        .arg(cache.path())
+        .args(["--metas", "meta", "good.jar"])
+        .current_dir(root.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(tsv.status.code(), Some(2), "{tsv:?}");
+    assert!(tsv.stdout.is_empty());
 }

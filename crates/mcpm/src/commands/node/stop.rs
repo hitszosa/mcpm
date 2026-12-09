@@ -16,6 +16,7 @@ use crate::{
         },
     },
     help::{self, Help},
+    output::{self, node::stop as stop_output},
     ssh::SshArgs,
 };
 
@@ -37,8 +38,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): live waiting list on stderr, concise stop summary on terminal stdout; idempotent notices and timeout warnings on stderr.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `action\\tstate\\trun_id\\tdetail` (`action` becomes `killed` when any target is force-killed on timeout); unexited targets on timeout failure are listed on stderr.
+            - [Console](primary) (default on terminals and redirected output): live waiting list and timeout warnings on stderr, concise stop summary (including idempotent notices and escalated subnodes) on stdout.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`action`, `state`, `domain`, `run_id`, `cancelled_restart`, `root_killed_on_timeout`, `subnodes_stopped`, `killed_subnodes`, `exit`); `stderr` stays empty on success.
             "
         ),
     );
@@ -89,6 +90,7 @@ pub(super) struct StopArgs {
 }
 
 pub(super) fn run(args: StopArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("node stop", stop_output::MODE)?;
     let wait = if args.no_wait {
         StopWaitMode::None
     } else {
@@ -101,6 +103,7 @@ pub(super) fn run(args: StopArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             wait: Some(wait),
             timeout: args.timeout,
             kill_on_timeout: args.kill_on_timeout,
+            format,
         },
         ssh,
     )

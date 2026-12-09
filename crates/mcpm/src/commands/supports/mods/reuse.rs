@@ -39,28 +39,3 @@ pub(in crate::commands) struct QueryArgs {
     #[arg(long)]
     pub no_cache: bool,
 }
-
-/// Common summary text for Console and TUI; Raw output uses structured completion data.
-pub(in crate::commands) fn summary_line(
-    summary: kacco::operations::mods::loading::scan::CacheSummary,
-) -> String {
-    format!(
-        "{} fully cached · {} partially cached · {} total items",
-        summary.fully_cached, summary.partially_cached, summary.total
-    )
-}
-
-pub(in crate::commands) fn write_summary(
-    output: &mut impl std::io::Write,
-    summary: kacco::operations::mods::loading::scan::CacheSummary,
-) -> std::io::Result<()> {
-    if crate::terminal::stdout_is_tty() {
-        writeln!(output)?;
-        writeln!(
-            output,
-            "{}",
-            crate::display::style::OutputStyle::new().muted(summary_line(summary))
-        )?;
-    }
-    Ok(())
-}

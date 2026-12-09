@@ -1,23 +1,28 @@
 //! Server-scoped explicit mod caching; the file-owning host resolves selection and storage.
 
-use super::input::FileArgs;
-use crate::{
-    cli::mirror::MirrorArgs,
-    commands::source_support::SourcesArgs,
-    commands::supports::mods::{
-        cache::{
-            self,
-            args::WriteArgs,
-            output::{DisplayArgs, Presentation},
-        },
-        selection,
-    },
-    help::Help,
-    ssh::SshArgs,
-};
 use anyhow::Result;
 use clap::Args;
 use kacco_rich::rich;
+
+use super::input::FileArgs;
+use crate::{
+    cli::mirror::MirrorArgs,
+    commands::{
+        CommandOutcome,
+        source_support::SourcesArgs,
+        supports::mods::{
+            cache::{
+                self,
+                args::WriteArgs,
+                output::{DisplayArgs, Presentation},
+            },
+            selection,
+        },
+    },
+    help::Help,
+    output,
+    ssh::SshArgs,
+};
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -33,7 +38,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - Identifies metadata using only the server's declared loader and stores the full outer JAR, deduplicated by BLAKE3.
             - `--metas`/`--meta` select `meta` and `ident` (default: both); `--no-metas` imports content only. `--sources`/`--source` select providers (default: both); explicit selections replace defaults.
-            - `-f`/`--force` refreshes requested results. Completed writes are retained when later files fail, and any failure exits non-zero.
+            - `-f`/`--force` refreshes requested results even when cached entries exist. Completed writes are retained when later files fail, and any failure exits non-zero.
             - With `--ssh` or a registered Remote workspace, file access, cache storage, provider requests, and API keys run on the target host.
             "
         ),
@@ -42,8 +47,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): per-stage progress and a summary; `--details` adds per-file records.
-            - [Raw](primary) (`--raw` or redirected stdout): NDJSON, one JSON object per selected file.
+            - [Console](primary) (default on TTY and non-TTY): per-stage progress on interactive TTYs and a summary (`--details` adds per-file records); plain uncolored text when redirected.
+            - [JSON](primary) (`--json`): JSON object with `files` (full per-file records), `selection_errors`, and `summary`.
             "
         ),
     );
@@ -65,7 +70,8 @@ pub(super) struct CacheArgs {
     display: DisplayArgs,
 }
 
-pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
+pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("mods cache", output::server::mods::cache::MODE)?;
     let (path, selected) = args.files.read()?;
     selection::ensure_non_empty(&selected)?;
     let specifications = args.sources.selected()?;
@@ -80,7 +86,7 @@ pub(super) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
             kacco::operations::mods::loading::selection::SelectionInput::from_selection(
                 selected,
             )?;
-        let output = Presentation::new(args.display);
+        let output = Presentation::new(args.display, format);
         cache::run(
             &executor,
             scope,

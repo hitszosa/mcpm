@@ -8,13 +8,17 @@ use kacco::operations::server::stash::{Rename, RenameInput};
 use kacco_rich::rich;
 
 use super::{Context, input};
-use crate::{display::stash, help::Help};
+use crate::{
+    commands::CommandOutcome,
+    help::Help,
+    output::{self, server::stash::rename as stash_rename},
+};
 
 pub(super) async fn run(
     rename: RenameArgs,
     context: &Context,
-    mut out: &mut impl Write,
-) -> Result<()> {
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let stash = context
         .executor
         .call::<Rename>(RenameInput {
@@ -23,15 +27,9 @@ pub(super) async fn run(
             new_name: rename.new_name,
         })
         .await?;
-    stash::operation(
-        &mut out,
-        "rename",
-        Some(&stash),
-        &stash.id.to_string(),
-        "renamed",
-        context.headers,
-    )?;
-    Ok(())
+    let model = stash_rename::Output { stash: &stash };
+    output::render_console_json(out, &model, context.format)?;
+    Ok(CommandOutcome::Completed)
 }
 
 fn after_help() -> StyledStr {
@@ -52,7 +50,12 @@ fn after_help() -> StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+        &rich!(
+            "
+            - [Console](primary) (TTY and non-TTY default): operation, snapshot name, status, and full identifiers in plain mode.
+            - [JSON](primary) (`--json`): JSON object with `id`, `name`, `created_at`, and `backup_id`.
+            "
+        ),
     );
     help.finish()
 }

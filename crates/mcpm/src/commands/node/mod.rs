@@ -26,29 +26,29 @@ pub(crate) struct NodeArgs {
 
 #[derive(Subcommand, Debug)]
 enum NodeCommand {
-    /// Create a Velocity proxy node in a new or empty directory (Console, Raw).
+    /// Create a Velocity proxy node in a new or empty directory (Console, JSON).
     New(new::NewArgs),
-    /// Register a Local Velocity Node or a Remote workspace (Console, Raw).
+    /// Register a Local Velocity Node or a Remote workspace (Console, JSON).
     Init(Box<init::InitArgs>),
-    /// Show Velocity node metadata, node.toml, and velocity.toml summary (Console, Raw).
+    /// Show Velocity node metadata, node.toml, and velocity.toml summary (Console, JSON).
     Info(info::InfoArgs),
-    /// Launch the Velocity node as an independent background process and attach by default (TUI, Console, Raw).
+    /// Launch the Velocity node as an independent background process and attach by default (TUI, Console, JSON).
     Launch(launch::LaunchArgs),
-    /// Attach to an existing Velocity node instance without starting it (TUI, Console, Raw).
+    /// Attach to an existing Velocity node instance without starting it (TUI, Console, JSON).
     Attach(attach::AttachArgs),
-    /// Show current Velocity node status and cluster topology; supports dynamic watch (TUI, Console, Raw).
+    /// Show current Velocity node status and cluster topology; supports dynamic watch (TUI, Console, TSV, JSON).
     Status(status::StatusArgs),
-    /// Reload Velocity configuration and reconcile direct cluster children (Console, Raw).
+    /// Reload Velocity configuration and reconcile direct cluster children (Console, JSON).
     Reload(reload::ReloadArgs),
-    /// Inspect or follow managed Velocity node logs without sending commands (Console, Raw).
+    /// Inspect or follow managed Velocity node logs without sending commands (Console, JSON).
     Logs(logs::LogsArgs),
-    /// Execute Velocity console commands without entering attach (Console, Raw).
+    /// Execute Velocity console commands without entering attach (Console, JSON).
     Exec(exec::ExecArgs),
-    /// Gracefully shut down a running Velocity node or cancel a pending auto-restart (Console, Raw).
+    /// Gracefully shut down a running Velocity node or cancel a pending auto-restart (Console, JSON).
     Stop(stop::StopArgs),
-    /// Force-kill a managed Velocity node process or cancel a pending auto-restart (Console, Raw).
+    /// Force-kill a managed Velocity node process or cancel a pending auto-restart (Console, JSON).
     Kill(kill::KillArgs),
-    /// Wait until a managed Velocity node reaches done or exited (Console, Raw).
+    /// Wait until a managed Velocity node reaches done or exited (Console, JSON).
     Wait(wait::WaitArgs),
 }
 

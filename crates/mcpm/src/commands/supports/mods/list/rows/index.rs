@@ -75,7 +75,7 @@ pub(in crate::commands::supports::mods::list) fn align(rows: &mut [Row]) {
                 }
                 for (position, part) in parts.iter().enumerate().skip((*shared).max(1)) {
                     let style = if position == 1 {
-                        loader.clone().unwrap_or_default()
+                        loader.clone().unwrap_or(Paint::Plain)
                     } else {
                         Paint::Plain
                     };

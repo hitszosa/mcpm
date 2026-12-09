@@ -14,16 +14,19 @@ use tracing_subscriber::{
 
 #[derive(Debug)]
 pub(super) struct Console {
-    local: Format<Compact, ()>,
+    local_ansi: Format<Compact, ()>,
+    local_plain: Format<Compact, ()>,
 }
 
 impl Default for Console {
     fn default() -> Self {
+        let base = tracing_subscriber::fmt::format()
+            .compact()
+            .without_time()
+            .with_target(false);
         Self {
-            local: tracing_subscriber::fmt::format()
-                .compact()
-                .without_time()
-                .with_target(false),
+            local_ansi: base.clone().with_ansi(true),
+            local_plain: base.with_ansi(false),
         }
     }
 }
@@ -39,6 +42,7 @@ where
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
+        let ansi = crate::output::stderr_color_enabled() && writer.has_ansi_escapes();
         if event.metadata().target() != super::REMOTE_TARGET {
             let metadata = event.metadata();
             let source = metadata.module_path().unwrap_or(metadata.target());
@@ -51,10 +55,16 @@ where
                 write!(writer, "{part}")?;
             }
             write!(writer, "] ")?;
-            return self.local.format_event(ctx, writer, event);
+            if ansi {
+                return self.local_ansi.format_event(ctx, writer, event);
+            }
+            let mut plain = String::new();
+            self.local_plain
+                .format_event(ctx, Writer::new(&mut plain), event)?;
+            return writer.write_str(&plain);
         }
         let level = event.metadata().level();
-        if writer.has_ansi_escapes() {
+        if ansi {
             let style = match *level {
                 Level::ERROR => Style::new().red(),
                 Level::WARN => Style::new().yellow(),
@@ -64,10 +74,15 @@ where
             }
             .italic();
             write!(writer, "{:>5} ", level.as_str().style(style))?;
+            ctx.format_fields(writer.by_ref(), event)?;
+            writeln!(writer)
         } else {
-            write!(writer, "{level:>5} ")?;
+            let mut plain = String::new();
+            let mut plain_writer = Writer::new(&mut plain);
+            write!(plain_writer, "{level:>5} ")?;
+            ctx.format_fields(plain_writer.by_ref(), event)?;
+            writeln!(plain_writer)?;
+            writer.write_str(&plain)
         }
-        ctx.format_fields(writer.by_ref(), event)?;
-        writeln!(writer)
     }
 }

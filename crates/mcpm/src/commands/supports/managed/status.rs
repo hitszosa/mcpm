@@ -1,10 +1,10 @@
 //! Shared static and dynamic managed-workspace status execution flows.
 //!
-//! Handles single-shot Console/Raw status for Minecraft Server and Velocity Node workspaces,
+//! Handles single-shot Console/TSV/JSON status for Minecraft Server and Velocity Node workspaces,
 //! as well as Velocity-only dynamic status monitoring (`--dynamic`) for `mcpm [node] status -d`.
 
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, Write},
     path::PathBuf,
     time::Duration,
 };
@@ -15,10 +15,14 @@ use kacco::{operations::status::StatusQueryOutput, workspace::HostDomain};
 use super::{attach, shim_support};
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
-    display::node::dynamic_status::{self, DynamicExitAction, DynamicStatusContext},
-    server::RemoteInfo,
+    output::{
+        self, OutputFormat, TsvArgs,
+        shared::managed::{
+            dynamic_status::{self, DynamicExitAction, DynamicStatusContext},
+            status::{self as status_contract, StatusColumn},
+        },
+    },
     ssh::SshArgs,
-    terminal,
 };
 
 /// Default polling delay between completed dynamic status snapshots.
@@ -43,13 +47,14 @@ pub(crate) struct StatusRequest {
     pub(crate) no_graph: bool,
     pub(crate) dynamic: bool,
     pub(crate) interval: Option<Duration>,
-    pub(crate) no_ui: bool,
-    pub(crate) headers: bool,
+    pub(crate) tsv: TsvArgs<StatusColumn>,
     pub(crate) input_height: u16,
+    pub(crate) format: OutputFormat,
 }
 
 /// Runs Host-routed static or dynamic status for `mcpm [node] status`.
 pub(crate) fn run(request: StatusRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = request.format;
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
         let (executor, server, remote) = shim_support::connect(ssh, request.server).await?;
@@ -61,7 +66,15 @@ pub(crate) fn run(request: StatusRequest, ssh: SshArgs) -> Result<CommandOutcome
                 request.no_graph,
             )
             .await?;
-            write_static(&status, remote.as_ref(), request.headers)?;
+            let columns = request.tsv.selected(StatusColumn::defaults_for(&status));
+            let out = status_contract::Output {
+                status: &status,
+                remote: remote.as_ref(),
+            };
+            let mut stdout = io::stdout().lock();
+            output::render_table(&mut stdout, &out, format, &columns, request.tsv.headers())
+                .context("failed to write status")?;
+            stdout.flush().context("failed to flush status")?;
             return Ok(CommandOutcome::Completed);
         }
 
@@ -74,10 +87,12 @@ pub(crate) fn run(request: StatusRequest, ssh: SshArgs) -> Result<CommandOutcome
         .await?;
         ensure_velocity_domain(&initial)?;
 
+        let columns = request.tsv.selected(StatusColumn::defaults_for(&initial));
         let ctx = DynamicStatusContext {
             remote: remote.as_ref(),
             interval: request.interval.unwrap_or(DEFAULT_DYNAMIC_INTERVAL),
-            headers: request.headers,
+            headers: request.tsv.headers(),
+            columns: &columns,
             can_attach: |status| attach::focus::select_next_focus(status, &[]).is_some(),
         };
         let no_graph = request.no_graph;
@@ -93,35 +108,37 @@ pub(crate) fn run(request: StatusRequest, ssh: SshArgs) -> Result<CommandOutcome
             }
         };
 
-        if !terminal::stdout_is_tty() {
-            dynamic_status::run_raw(initial, &ctx, fetch).await?;
-            return Ok(CommandOutcome::Completed);
-        }
-
-        let interactive_tui = !request.no_ui
-            && io::stdin().is_terminal()
-            && terminal::stderr_is_tty()
-            && !console::is_dumb();
-        if !interactive_tui {
-            dynamic_status::run_console(initial, &ctx, fetch).await?;
-            return Ok(CommandOutcome::Completed);
-        }
-
-        match dynamic_status::run_inline_tui(initial, &ctx, fetch).await? {
-            DynamicExitAction::Exit => Ok(CommandOutcome::Completed),
-            DynamicExitAction::Attach(status) => {
-                let history_lines =
-                    crossterm::terminal::size().map_or(24, |(_, height)| height as usize);
-                attach::flow_from_cluster_status(
-                    executor,
-                    server,
-                    remote,
-                    *status,
-                    history_lines,
-                    false,
-                    request.input_height,
-                )
-                .await
+        match format {
+            OutputFormat::Tsv => {
+                dynamic_status::run_tsv(initial, &ctx, fetch).await?;
+                Ok(CommandOutcome::Completed)
+            }
+            OutputFormat::Json => {
+                dynamic_status::run_json(initial, &ctx, fetch).await?;
+                Ok(CommandOutcome::Completed)
+            }
+            OutputFormat::Console => {
+                dynamic_status::run_console(initial, &ctx, fetch).await?;
+                Ok(CommandOutcome::Completed)
+            }
+            OutputFormat::Tui => {
+                match dynamic_status::run_inline_tui(initial, &ctx, fetch).await? {
+                    DynamicExitAction::Exit => Ok(CommandOutcome::Completed),
+                    DynamicExitAction::Attach(status) => {
+                        let history_lines =
+                            crossterm::terminal::size().map_or(24, |(_, height)| height as usize);
+                        attach::flow_from_cluster_status(
+                            executor,
+                            server,
+                            remote,
+                            *status,
+                            history_lines,
+                            true,
+                            request.input_height,
+                        )
+                        .await
+                    }
+                }
             }
         }
     })
@@ -131,33 +148,9 @@ fn ensure_velocity_domain(status: &StatusQueryOutput) -> Result<()> {
     if let StatusQueryOutput::Single(single) = status
         && single.domain() == HostDomain::Server
     {
-        bail!("--dynamic is only supported for Velocity Node workspaces, not Minecraft Server workspaces");
+        bail!(
+            "--dynamic is only supported for Velocity Node workspaces, not Minecraft Server workspaces"
+        );
     }
-    Ok(())
-}
-
-fn write_static(
-    status: &StatusQueryOutput,
-    remote: Option<&RemoteInfo>,
-    headers: bool,
-) -> Result<()> {
-    let mut stdout = io::stdout().lock();
-    match status {
-        StatusQueryOutput::Single(single) => match single.domain() {
-            HostDomain::Server => {
-                crate::display::server::status::write(&mut stdout, single, remote, headers)
-                    .context("failed to write server status")?;
-            }
-            HostDomain::Node => {
-                crate::display::node::status::write(&mut stdout, single, remote, headers)
-                    .context("failed to write node status")?;
-            }
-        },
-        StatusQueryOutput::Cluster(cluster) => {
-            crate::display::node::graph::write(&mut stdout, cluster, remote, headers)
-                .context("failed to write cluster status")?;
-        }
-    }
-    stdout.flush().context("failed to flush status")?;
     Ok(())
 }

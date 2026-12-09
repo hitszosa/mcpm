@@ -10,7 +10,7 @@ use serde_json::Value;
 
 fn run(root: &Path, cache: &Path, arguments: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_mcpm-tools"))
-        .args(["--raw", "--log-level", "off", "cache", "--directory"])
+        .args(["--log-level", "off", "cache", "--directory"])
         .arg(cache)
         .args(arguments)
         .current_dir(root)
@@ -20,21 +20,14 @@ fn run(root: &Path, cache: &Path, arguments: &[&std::ffi::OsStr]) -> Output {
         .unwrap()
 }
 
-fn imports(output: &Output) -> Vec<Value> {
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| {
-            let cells: Vec<_> = line.split('\t').collect();
-            serde_json::json!({"id":cells[0], "data_path":cells[1], "published":cells[2] == "true",
-                "method": if cells[3].is_empty() { Value::Null } else { Value::String(cells[3].into()) }})
-        })
-        .collect()
+fn imports_json(output: &Output) -> Vec<Value> {
+    serde_json::from_slice::<Vec<Value>>(&output.stdout).unwrap()
 }
 
 fn batch(root: &Path, cache: &Path, arguments: &[&str], input: &str) -> Output {
     use std::io::Write;
     let mut child = Command::new(env!("CARGO_BIN_EXE_mcpm-tools"))
-        .args(["--raw", "--log-level", "off", "cache", "--directory"])
+        .args(["--log-level", "off", "cache", "--directory"])
         .arg(cache)
         .args(arguments)
         .current_dir(root)
@@ -108,6 +101,12 @@ fn batch_refresh_and_queries_keep_content_and_named_metadata_independent() {
         &format!("{second}\n\n{first}\n"),
     );
     assert!(refreshed.status.success(), "{refreshed:?}");
+    let refreshed_stdout = String::from_utf8(refreshed.stdout).unwrap();
+    assert!(!refreshed_stdout.contains('\x1b'), "{refreshed_stdout:?}");
+    assert!(
+        refreshed_stdout.contains("Refresh (meta): 2 selected, 2 succeeded, 0 failed"),
+        "{refreshed_stdout:?}"
+    );
     assert_eq!(cache.mod_metadata(second).status(), &CacheStatus::Available);
     assert_eq!(
         cache
@@ -145,6 +144,13 @@ fn batch_refresh_and_queries_keep_content_and_named_metadata_independent() {
         "",
     );
     assert!(identified.status.success(), "{identified:?}");
+    let identified_stdout = String::from_utf8(identified.stdout).unwrap();
+    assert!(!identified_stdout.contains('\x1b'), "{identified_stdout:?}");
+    assert!(
+        identified_stdout
+            .contains("Refresh (ident): 1 selected, 1 succeeded, 0 partial_failed, 0 failed"),
+        "{identified_stdout:?}"
+    );
     assert_eq!(fs::read(ident.path()).unwrap(), original_ident);
     let info = batch(
         root.path(),
@@ -259,6 +265,12 @@ fn all_selection_rejects_mixed_inputs_and_includes_orphan_and_invalid_entries() 
         "",
     );
     assert!(refreshed.status.success(), "{refreshed:?}");
+    let refreshed_stdout = String::from_utf8(refreshed.stdout).unwrap();
+    assert!(!refreshed_stdout.contains('\x1b'), "{refreshed_stdout:?}");
+    assert!(
+        refreshed_stdout.contains("Refresh (meta): 2 selected, 2 succeeded, 0 failed"),
+        "{refreshed_stdout:?}"
+    );
     for id in ids {
         let metadata = cache.mod_metadata(id);
         assert_eq!(metadata.status(), &CacheStatus::Available);
@@ -354,9 +366,25 @@ fn verification_and_autoremove_continue_after_content_and_removal_failures() {
         let verified = batch(root.path(), cache.path(), &arguments, "");
         assert!(!verified.status.success(), "{verified:?}");
         let output = String::from_utf8(verified.stdout).unwrap();
-        // Both later failures must be checked after the invalid first entry.
-        assert!(output.contains(&format!("{corrupt}\tunavailable\t\n")));
-        assert!(output.contains(&format!("{orphan}\tnot_found\t\n")));
+        // Both later failures must be checked after the invalid first entry, with non-empty reasons.
+        let rows: Vec<Vec<&str>> = output
+            .lines()
+            .map(|line| line.split('\t').collect())
+            .collect();
+        let corrupt_row = rows
+            .iter()
+            .find(|cells| cells[0] == corrupt.to_string())
+            .expect("corrupt row");
+        assert_eq!(corrupt_row.len(), 3);
+        assert_eq!(corrupt_row[1], "unavailable");
+        assert!(!corrupt_row[2].is_empty(), "{corrupt_row:?}");
+        let orphan_row = rows
+            .iter()
+            .find(|cells| cells[0] == orphan.to_string())
+            .expect("orphan row");
+        assert_eq!(orphan_row.len(), 3);
+        assert_eq!(orphan_row[1], "not_found");
+        assert!(!orphan_row[2].is_empty(), "{orphan_row:?}");
         assert!(!output.contains(&valid.to_string()));
         assert!(cache.content_path(&corrupt).is_file());
         assert!(
@@ -368,11 +396,30 @@ fn verification_and_autoremove_continue_after_content_and_removal_failures() {
                 .any(|metadata| metadata.name == "custom")
         );
 
-        arguments.extend(["--autoremove", "--details"]);
+        arguments.extend([
+            "--autoremove",
+            "--details",
+            "--columns",
+            "blake3,status,reason,removal",
+        ]);
         let removed = batch(root.path(), cache.path(), &arguments, "");
         assert!(!removed.status.success(), "{removed:?}");
         let output = String::from_utf8(removed.stdout).unwrap();
-        assert!(output.contains(&format!("{valid}\tavailable\t\n")));
+        assert!(output.contains(&format!("{valid}\tavailable\t\t\n")));
+        let removed_rows: Vec<Vec<&str>> = output
+            .lines()
+            .map(|line| line.split('\t').collect())
+            .collect();
+        let corrupt_removed = removed_rows
+            .iter()
+            .find(|cells| cells[0] == corrupt.to_string())
+            .expect("corrupt removed row");
+        assert_eq!(corrupt_removed[3], "removed");
+        let invalid_removed = removed_rows
+            .iter()
+            .find(|cells| cells[0] == invalid.to_string())
+            .expect("invalid removal row");
+        assert_eq!(invalid_removed[3], "failed");
         assert!(cache.content_path(&valid).is_file());
         let metadata = cache.inspect(&valid).unwrap().metadata;
         assert_eq!(metadata.len(), 1);
@@ -434,10 +481,15 @@ fn remove_all_deletes_content_and_orphan_metadata_through_cache_inventory() {
     assert!(removed.status.success(), "{removed:?}");
     let mut expected = [content, orphan];
     expected.sort();
-    let rows: Vec<_> = String::from_utf8(removed.stdout)
-        .unwrap()
+    let stdout = String::from_utf8(removed.stdout).unwrap();
+    assert!(!stdout.contains('\x1b'), "{stdout:?}");
+    let rows: Vec<_> = stdout
         .lines()
-        .map(|line| line.split('\t').next().unwrap().to_owned())
+        .map(|line| {
+            let (id, status) = line.split_once("  ").expect("plain remove line");
+            assert_eq!(status, "removed");
+            id.to_owned()
+        })
         .collect();
     assert_eq!(rows, expected.map(|id| id.to_string()));
     assert!(cache.scan().unwrap().is_empty());
@@ -464,20 +516,25 @@ fn batches_preserve_input_order_and_completed_items_when_a_later_item_fails() {
     let imported = run(
         root.path(),
         &cache,
-        &["import".as_ref(), first.as_os_str(), second.as_os_str()],
+        &[
+            "import".as_ref(),
+            "--json".as_ref(),
+            first.as_os_str(),
+            second.as_os_str(),
+        ],
     );
     assert!(imported.status.success(), "{imported:?}");
-    let imported = imports(&imported);
+    let imported = imports_json(&imported);
     assert_eq!(imported.len(), 2);
     assert_eq!(
-        fs::read(imported[0]["data_path"].as_str().unwrap()).unwrap(),
+        fs::read(imported[0]["file"].as_str().unwrap()).unwrap(),
         b"first content"
     );
     assert_eq!(
-        fs::read(imported[1]["data_path"].as_str().unwrap()).unwrap(),
+        fs::read(imported[1]["file"].as_str().unwrap()).unwrap(),
         b"second content"
     );
-    let id = imported[0]["id"].as_str().unwrap();
+    let id = imported[0]["blake3"].as_str().unwrap();
     let first_copy = root.path().join("copy one.jar");
     let second_copy = root.path().join("copy two.jar");
     let copied = run(
@@ -523,11 +580,27 @@ fn batches_preserve_input_order_and_completed_items_when_a_later_item_fails() {
         ],
     );
     assert!(!partial.status.success());
-    let reused = imports(&partial);
-    assert_eq!(reused.len(), 1);
-    assert_eq!(reused[0]["id"], imported[1]["id"]);
-    assert_eq!(reused[0]["published"], false);
-    assert!(reused[0]["method"].is_null());
+    let partial_stdout = String::from_utf8(partial.stdout).unwrap();
+    assert_eq!(partial_stdout.lines().count(), 1);
+    assert!(
+        partial_stdout.starts_with(&format!("{}  reused  ", imported[1]["blake3"].as_str().unwrap())),
+        "{partial_stdout:?}"
+    );
+    let partial_json = run(
+        root.path(),
+        &cache,
+        &[
+            "import".as_ref(),
+            "--json".as_ref(),
+            second.as_os_str(),
+            missing.as_os_str(),
+            first.as_os_str(),
+        ],
+    );
+    assert!(!partial_json.status.success());
+    assert!(partial_json.stdout.is_empty(), "{partial_json:?}");
+    let err_env: Value = serde_json::from_slice(&partial_json.stderr).unwrap();
+    assert!(err_env["error"]["message"].is_string(), "{err_env:?}");
     let listed = run(root.path(), &cache, &["list".as_ref()]);
     assert!(listed.status.success());
     assert_eq!(String::from_utf8_lossy(&listed.stdout).lines().count(), 2);
@@ -539,4 +612,120 @@ fn batches_preserve_input_order_and_completed_items_when_a_later_item_fails() {
     );
     assert!(!rejected.status.success());
     assert!(!protected_target.exists());
+}
+
+#[test]
+fn output_modes_reject_tsv_on_writes_and_preserve_json_stderr_purity() {
+    use kacco_lib::local::cache::hash::Blake3Hash;
+
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("cache");
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complex-mod.jar");
+    let sample_str = sample.to_str().unwrap();
+    let dummy_id = Blake3Hash::new([7; 32]).to_string();
+    let export_dest = root.path().join("out.jar");
+    let export_dest_str = export_dest.to_str().unwrap();
+
+    // All 6 write/maintenance commands reject --tsv with exit code 2.
+    for args in [
+        vec!["--tsv", "init"],
+        vec!["--tsv", "import", sample_str],
+        vec!["--tsv", "export", &dummy_id, export_dest_str],
+        vec!["--tsv", "remove", "--all", "--yes"],
+        vec!["--tsv", "rebuild-index"],
+        vec!["--tsv", "refresh", "--all", "meta"],
+        vec!["--tsv", "refresh", "--all", "ident"],
+    ] {
+        let out = batch(root.path(), &cache, &args, "");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+    }
+
+    // init --json returns version 3; rebuild-index --json returns indexed count.
+    let init_out = batch(root.path(), &cache, &["init", "--json"], "");
+    assert!(init_out.status.success(), "{init_out:?}");
+    assert!(init_out.stderr.is_empty());
+    let init_json: Value = serde_json::from_slice(&init_out.stdout).unwrap();
+    assert_eq!(init_json["version"], 3);
+
+    let import_out = batch(root.path(), &cache, &["import", "--json", sample_str], "");
+    assert!(import_out.status.success(), "{import_out:?}");
+    let imported = imports_json(&import_out);
+    let id = imported[0]["blake3"].as_str().unwrap().to_owned();
+
+    let rebuild_out = batch(root.path(), &cache, &["rebuild-index", "--json"], "");
+    assert!(rebuild_out.status.success(), "{rebuild_out:?}");
+    let rebuild_json: Value = serde_json::from_slice(&rebuild_out.stdout).unwrap();
+    assert_eq!(rebuild_json["indexed"], 1);
+
+    // list --json omits decoded metadatas (null), while list --json --details decodes them ([]).
+    let list_light = batch(root.path(), &cache, &["list", "--json"], "");
+    assert!(list_light.status.success(), "{list_light:?}");
+    let light_json: Vec<Value> = serde_json::from_slice(&list_light.stdout).unwrap();
+    assert_eq!(light_json.len(), 1);
+    assert!(light_json[0]["metadata_names"].is_array());
+    assert!(light_json[0]["metadatas"].is_null());
+
+    let list_details = batch(root.path(), &cache, &["list", "--json", "--details"], "");
+    assert!(list_details.status.success(), "{list_details:?}");
+    let details_json: Vec<Value> = serde_json::from_slice(&list_details.stdout).unwrap();
+    assert!(details_json[0]["metadatas"].is_array());
+
+    // verify --json on failure: exit code 1, valid JSON on stdout, strictly 0 bytes on stderr.
+    let verify_fail = batch(root.path(), &cache, &["verify", &dummy_id, "--json"], "");
+    assert_eq!(verify_fail.status.code(), Some(1), "{verify_fail:?}");
+    assert!(verify_fail.stderr.is_empty(), "{verify_fail:?}");
+    let verify_json: Value = serde_json::from_slice(&verify_fail.stdout).unwrap();
+    assert_eq!(verify_json["ok"], false);
+    assert_eq!(verify_json["summary"]["failed"], 1);
+    assert_eq!(verify_json["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(verify_json["entries"][0]["blake3"], dummy_id);
+    assert!(verify_json["entries"][0]["error"].is_string());
+
+    // refresh meta --json on missing item: exit code 1, full JSON report, 0 bytes on stderr.
+    let meta_fail = batch(
+        root.path(),
+        &cache,
+        &["refresh", &id, &dummy_id, "meta", "--json"],
+        "",
+    );
+    assert_eq!(meta_fail.status.code(), Some(1), "{meta_fail:?}");
+    assert!(meta_fail.stderr.is_empty(), "{meta_fail:?}");
+    let meta_json: Value = serde_json::from_slice(&meta_fail.stdout).unwrap();
+    assert_eq!(meta_json["kind"], "meta");
+    assert_eq!(
+        meta_json["loaders"],
+        serde_json::json!(["fabric", "forge", "neoforge"])
+    );
+    assert_eq!(meta_json["summary"]["total"], 2);
+    assert_eq!(meta_json["summary"]["succeeded"], 1);
+    assert_eq!(meta_json["summary"]["failed"], 1);
+    assert_eq!(meta_json["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(meta_json["entries"][1]["status"], "failed");
+    assert!(meta_json["entries"][1]["error"]["message"].is_string());
+
+    // refresh ident --json on missing item: sanitizes API key in sources, exit code 1, 0 bytes on stderr.
+    let ident_fail = batch(
+        root.path(),
+        &cache,
+        &[
+            "refresh",
+            &dummy_id,
+            "ident",
+            "--source",
+            "curseforge@secret-api-key",
+            "--json",
+        ],
+        "",
+    );
+    assert_eq!(ident_fail.status.code(), Some(1), "{ident_fail:?}");
+    assert!(ident_fail.stderr.is_empty(), "{ident_fail:?}");
+    let ident_stdout = String::from_utf8(ident_fail.stdout).unwrap();
+    assert!(!ident_stdout.contains("secret-api-key"), "{ident_stdout:?}");
+    let ident_json: Value = serde_json::from_str(&ident_stdout).unwrap();
+    assert_eq!(ident_json["kind"], "ident");
+    assert_eq!(ident_json["sources"], serde_json::json!(["curseforge"]));
+    assert_eq!(ident_json["summary"]["preparation_failed"], 1);
+    assert_eq!(ident_json["entries"][0]["overall_status"], "failed");
+    assert!(ident_json["entries"][0]["error"]["message"].is_string());
 }

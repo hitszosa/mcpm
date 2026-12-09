@@ -50,8 +50,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): stdin-delivery and diagnostic notices go to stderr; inspect output via `{node} logs`.
-            - [Raw](primary) (`--raw` or redirected stdout): stdin-delivery and diagnostic notices go to stderr.
+            - [Console](primary) (default on TTY and when redirected): stdin-delivery and diagnostic notices go to stderr; inspect output via `{node} logs`.
+            - [JSON](primary) (`--json`): outputs a single JSON Object for one command or one flushed NDJSON line per command for `-i`/`--stdin` (`run_id`, `domain`, `command_id`, `command`, `status`, `channel`, `outcome`, `output`, `diagnostic`); `stderr` stays empty on success.
             "
         ),
     );

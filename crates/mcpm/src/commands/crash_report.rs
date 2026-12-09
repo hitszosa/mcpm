@@ -10,7 +10,15 @@ use clap::{Args, Subcommand};
 use kacco::operations::crashreport::{Analyse, AnalyseInput};
 use kacco_rich::rich;
 
-use crate::{commands::execution::Runtime, display::crash_report, help::Help, ssh::SshArgs};
+use crate::{
+    commands::execution::Runtime,
+    help::Help,
+    output::{
+        self, TsvArgs,
+        crash_report::{INFO_MODE, InfoColumn, InfoOutput},
+    },
+    ssh::SshArgs,
+};
 
 fn info_after_help() -> clap::builder::StyledStr {
     let server = &crate::program::roots().server;
@@ -29,7 +37,9 @@ fn info_after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - `{server} crash-report info ./crash-reports/crash.txt`
-            - `{server} --raw crash-report info ./crash-reports/crash.txt`
+            - `{server} crash-report info --tsv -H ./crash-reports/crash.txt`
+            - `{server} crash-report info --tsv -H --columns type,time,description,path ./crash-reports/crash.txt`
+            - `{server} crash-report info --json ./crash-reports/crash.txt`
             "
         ),
     );
@@ -38,7 +48,8 @@ fn info_after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [Console](primary) (terminal default): formatted summary fields.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `type`, `time`, and `description`.
+            - [TSV](primary) (redirected stdout default, or `--tsv`): tab-separated `type`, `time`, `description` (optional `path`); supports `-H`/`--headers` and `--columns`/`--column`.
+            - [JSON](primary) (`--json`): structured crash report object on stdout with ISO 8601 `time`.
             "
         ),
     );
@@ -53,7 +64,7 @@ pub(crate) struct CrashReportArgs {
 
 #[derive(Subcommand, Debug)]
 enum CrashReportCommand {
-    /// Inspect a Minecraft crash report file (Console, Raw).
+    /// Inspect a Minecraft crash report file (Console, TSV, JSON).
     Info(InfoArgs),
 }
 
@@ -63,6 +74,8 @@ struct InfoArgs {
     /// Path to the Minecraft crash report file on the selected host.
     #[arg(value_name = "FILE")]
     file: PathBuf,
+    #[command(flatten)]
+    tsv: TsvArgs<InfoColumn>,
 }
 
 pub(crate) fn run(args: CrashReportArgs, ssh: SshArgs) -> Result<()> {
@@ -72,6 +85,9 @@ pub(crate) fn run(args: CrashReportArgs, ssh: SshArgs) -> Result<()> {
 }
 
 fn run_info(args: InfoArgs, ssh: SshArgs) -> Result<()> {
+    let format = output::resolve("crash-report info", INFO_MODE)?;
+    let columns = args.tsv.selected(InfoColumn::DEFAULTS);
+    let headers = args.tsv.headers();
     let runtime = Runtime::new()?;
     let analysis = runtime.block_on(async {
         let (executor, _, _) = ssh.create_executor(None).await?;
@@ -81,8 +97,12 @@ fn run_info(args: InfoArgs, ssh: SshArgs) -> Result<()> {
             })
             .await
     })?;
+    let report = InfoOutput {
+        path: &args.file,
+        analysis: &analysis,
+    };
     let mut stdout = io::stdout().lock();
-    crash_report::write_analysis(&mut stdout, &args.file, &analysis)?;
+    output::render_table(&mut stdout, &report, format, &columns, headers)?;
     stdout.flush()?;
     Ok(())
 }

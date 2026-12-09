@@ -62,20 +62,7 @@ pub(crate) fn write_styled_lines(
         for seg in line {
             match &seg.tone {
                 Tone::Plain => write!(output, "{}", seg.text)?,
-                Tone::Role(role) => {
-                    let rendered = match role {
-                        Role::Normal => style.normal(&seg.text),
-                        Role::Primary => style.primary(&seg.text),
-                        Role::Secondary => style.secondary(&seg.text),
-                        Role::Muted => style.muted(&seg.text),
-                        Role::Important => style.important(&seg.text),
-                        Role::Success => style.success(&seg.text),
-                        Role::Warning => style.warning(&seg.text),
-                        Role::Danger => style.danger(&seg.text),
-                        Role::Code => style.code(&seg.text),
-                    };
-                    write!(output, "{rendered}")?;
-                }
+                Tone::Role(role) => write!(output, "{}", style.role(*role, &seg.text))?,
                 Tone::Loader(id) => write!(output, "{}", style.loader(id, &seg.text))?,
             }
         }

@@ -5,7 +5,8 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-use kacco_exec::service::control::BroadcastRecord;
+use kacco_exec::service::control::{BroadcastLevel, BroadcastRecord};
+use kacco_rich::Role;
 
 use crate::{
     display::{self, console::ConsoleWriter, style::OutputStyle},
@@ -22,11 +23,28 @@ pub(crate) fn handle(record: &BroadcastRecord) {
     if !TRACKER.should_emit(record.key.as_deref()) {
         return;
     }
+    if crate::output::is_json_mode() {
+        let plain = display::rich::line(&record.message, &OutputStyle::plain());
+        match record.level {
+            kacco_exec::service::control::BroadcastLevel::Notice => {
+                tracing::info!(key = ?record.key, "{plain}");
+            }
+            kacco_exec::service::control::BroadcastLevel::Warning => {
+                tracing::warn!(key = ?record.key, "{plain}");
+            }
+        }
+        return;
+    }
+    let (role, label) = match record.level {
+        BroadcastLevel::Notice => (Role::Primary, "Notice:"),
+        BroadcastLevel::Warning => (Role::Warning, "Warning:"),
+    };
     let style = OutputStyle::stderr();
     let mut bytes = Vec::new();
     {
         let mut writer = ConsoleWriter::new(&mut bytes);
-        if display::rich::broadcast(&mut writer, record.level, &record.message, &style).is_err() {
+        if display::rich::labeled_block(&mut writer, role, label, &record.message, &style).is_err()
+        {
             return;
         }
     }

@@ -1,7 +1,7 @@
 //! Rich text rendering into Clap [`StyledStr`] using the active semantic theme.
 //!
 //! Styles are encoded with [`clap::builder::styling::Style`] so Clap and `anstream` preserve
-//! colors on interactive terminals and strip them cleanly in `--raw`, `NO_COLOR`, redirected
+//! colors on interactive terminals and strip them cleanly in `--tsv`, `--json`, `NO_COLOR`, redirected
 //! output, and `debug all-help` without adding backticks around [`Role::Code`].
 
 use std::fmt;

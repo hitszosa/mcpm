@@ -22,7 +22,7 @@ use super::{
     focus::{FocusTarget, SeenCursors},
     watch::ActiveWatch,
 };
-use crate::{commands::supports::managed::shim_support, display::workspace::format_exit};
+use crate::{commands::supports::managed::shim_support, output::shared::workspace::format_exit};
 
 /// Result of a session-level one-shot focus control action (`@kill` or `Ctrl+C`).
 pub(super) enum FocusAction {

@@ -44,9 +44,11 @@ fn help() -> StyledStr {
 }
 
 pub(super) fn run(args: RemoveArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format =
+        crate::output::resolve("mods remove", crate::output::server::mods::remove::MODE)?;
     let (server, selection) = args.files.read()?;
     Runtime::new()?.block_on(async move {
         let (executor, scope) = resolve_server_scope(server, args.cache.no_cache, ssh).await?;
-        lifecycle::remove::run(scope, selection, args.options, &executor).await
+        lifecycle::remove::run(scope, selection, args.options, format, &executor).await
     })
 }

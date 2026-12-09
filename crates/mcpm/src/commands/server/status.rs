@@ -15,6 +15,7 @@ use crate::{
         },
     },
     help::{self, Help, NODE_ONLY_TAG},
+    output::{self, TsvArgs, server::status as status_output},
     ssh::SshArgs,
 };
 
@@ -48,12 +49,8 @@ pub(super) struct StatusArgs {
         ))
     )]
     no_graph: bool,
-    /// Disable the inline TUI in `--dynamic` mode and use Console/Raw output.
-    #[arg(long)]
-    no_ui: bool,
-    /// Include column names in Raw output; ignored in TUI/Console.
-    #[arg(short = 'H', long)]
-    headers: bool,
+    #[command(flatten)]
+    tsv: TsvArgs<status_output::Column>,
 }
 
 fn after_help() -> StyledStr {
@@ -74,8 +71,9 @@ fn after_help() -> StyledStr {
         &rich!(
             "
             - [Inline TUI](primary) (terminal default with `-d`/`--dynamic`): auto-sized inline Ratatui viewport preserving scrollback above; never enters the alternate screen.
-            - [Console](primary) (default without `-d`, or `-d --no-ui`): human-readable state, process, ports, and domain details (plus cluster topology tree when `[cluster]` is configured) on terminal stdout.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated columns (15 for Server, 13 for single Velocity Node, 17 for Velocity cluster topology); with `-d`, emits blank-line-separated snapshots. Pass `-H`/`--headers` to include column names.
+            - [Console](primary) (default without `-d`, or `-d --console`): styled state, process, ports, and cluster tree on TTY, or plain untruncated `key: value` output when redirected.
+            - [TSV](primary) (`--tsv` or redirected stdout): unified 27-column schema (default 15 columns for Server, 13 for single Velocity Node, 17 for Velocity cluster topology); with `-d`, emits blank-line-separated snapshots. Supports `-H`/`--headers` and `--columns`/`--column`.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`mode: \"single\" | \"cluster\"`); with `-d`, emits one compact NDJSON snapshot per refresh frame and flushes immediately; single-frame refresh errors emit a single-line JSON error envelope on `stderr`.
             "
         ),
     );
@@ -83,6 +81,11 @@ fn after_help() -> StyledStr {
 }
 
 pub(super) fn run(args: StatusArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = if args.dynamic {
+        output::resolve_with_stdin_tui("status --dynamic", status_output::DYNAMIC_MODE)?
+    } else {
+        output::resolve("status", status_output::MODE)?
+    };
     managed_status::run(
         StatusRequest {
             server: args.target.server,
@@ -90,9 +93,9 @@ pub(super) fn run(args: StatusArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             no_graph: args.no_graph,
             dynamic: args.dynamic,
             interval: args.interval,
-            no_ui: args.no_ui,
-            headers: args.headers,
+            tsv: args.tsv,
             input_height: crate::config::get().server.attach.input_height,
+            format,
         },
         ssh,
     )

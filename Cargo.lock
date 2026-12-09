@@ -1725,6 +1725,7 @@ dependencies = [
  "indicatif",
  "kacco",
  "kacco-exec",
+ "kacco-json",
  "kacco-lib",
  "kacco-rich",
  "libc",

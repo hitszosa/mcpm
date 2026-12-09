@@ -6,7 +6,7 @@ use kacco_rich::rich;
 
 use super::super::input::FileArgs;
 use crate::{
-    commands::{execution::Runtime, source_support::identify},
+    commands::{CommandOutcome, execution::Runtime, source_support::identify},
     help::Help,
     ssh::SshArgs,
 };
@@ -41,7 +41,8 @@ fn after_help() -> StyledStr {
             - `{server} mods source identify -s ./my-server -a`
             - `{server} mods source identify create.jar --sources modrinth,curseforge -f`
             - `{server} mods source identify --modid create --source modrinth --columns path,source,project,id,status`
-            - `printf '%s\\n' create | {server} mods source identify --input modid -H`
+            - `printf '%s\\n' create | {server} mods source identify --input modid --tsv -H`
+            - `{server} mods source identify -a --json`
             "
         ),
     )
@@ -50,7 +51,8 @@ fn after_help() -> StyledStr {
         &rich!(
             "
             - [Console](primary) (terminal default): grouped fields; `-C`/`--columns`/`--column` filter fields.
-            - [Raw](primary) (TSV; `--raw` or redirected stdout): `-H`/`--headers` adds a header row; optional columns `query_status`, `cache_coverage`, and `origin` report lookup details.
+            - [TSV](primary) (`--tsv` or redirected stdout): tab-separated rows; `-H`/`--headers` prints column names, `-C`/`--columns`/`--column` select columns, and optional columns `query_status`, `cache_coverage`, and `origin` report lookup details.
+            - [JSON](primary) (`--json`): JSON object containing `summary`, `diagnostics`, and per-file `items` with nested `sources` matches and hashes.
             "
         ),
     );
@@ -66,7 +68,8 @@ pub(super) struct IdentifyArgs {
     options: identify::IdentifyOptions,
 }
 
-pub(super) fn run(args: IdentifyArgs, ssh: SshArgs) -> Result<()> {
+pub(super) fn run(args: IdentifyArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = identify::resolve_format()?;
     let (server, selection) = args.files.read()?;
     ensure!(
         !selection.is_empty(),
@@ -82,6 +85,7 @@ pub(super) fn run(args: IdentifyArgs, ssh: SshArgs) -> Result<()> {
         &mut scope, ssh,
     ))?;
     identify::run_selection_at(
+        format,
         args.options,
         scope,
         SelectionInput::from_selection(selection)?,

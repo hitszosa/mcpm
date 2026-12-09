@@ -17,7 +17,14 @@ use kacco_exec::{error::TippedError, service::Executor};
 use kacco_rich::{Rich, rich};
 use thiserror::Error;
 
-use crate::{help::Help, progress::Progress, terminal};
+use crate::{
+    help::Help,
+    output::{
+        self, ConsoleMode, OutputFormat,
+        shared::mods::dep_graph::build::{self as build_output},
+    },
+    progress::Progress,
+};
 
 use super::selector::{ExternalSelector, into_external_inputs};
 
@@ -37,18 +44,24 @@ pub(in crate::commands) struct BuildOptions {
     include_disabled: bool,
 }
 
+/// Resolves and validates the active output format for `mods dep-graph build` before contacting any Host.
+pub(in crate::commands) fn resolve_format() -> Result<OutputFormat> {
+    Ok(output::resolve("mods dep-graph build", build_output::MODE)?)
+}
+
 impl BuildOptions {
     /// Rejects dumping raw graph JSON directly to an interactive terminal before contacting the Host.
-    pub(in crate::commands) fn ensure_export_target(&self) -> Result<()> {
-        validate_export_target(self.output.is_some(), terminal::stdout_is_tty())
+    pub(in crate::commands) fn ensure_export_target(&self, format: OutputFormat) -> Result<()> {
+        validate_export_target(self.output.is_some(), format, output::console_mode())
     }
 
     pub(in crate::commands) async fn run(
         self,
         scope: ScopeInput,
         executor: &Executor,
+        format: OutputFormat,
     ) -> Result<()> {
-        self.ensure_export_target()?;
+        self.ensure_export_target(format)?;
         let graph = build_graph(
             executor,
             BuildInput {
@@ -60,6 +73,7 @@ impl BuildOptions {
                 include_snapshot: true,
                 include_problems: false,
             },
+            format,
         )
         .await?;
         if let Some(path) = self.output {
@@ -71,11 +85,23 @@ impl BuildOptions {
             output
                 .flush()
                 .with_context(|| format!("failed to flush dependency graph output {path:?}"))?;
+
+            let mut stdout = io::stdout().lock();
+            let receipt = build_output::Output {
+                path: &path,
+                bytes: graph.snapshot.len(),
+                identification_failures: graph.identification_failures,
+            };
+            output::render_console_json(&mut stdout, &receipt, format)
+                .context("failed to write dependency graph build summary")?;
+            stdout
+                .flush()
+                .context("failed to flush dependency graph build summary")?;
         } else {
-            let mut output = io::stdout().lock();
-            write_export(&graph.snapshot, &mut output)
+            let mut stdout = io::stdout().lock();
+            build_output::write_snapshot(&graph.snapshot, &mut stdout)
                 .context("failed to write dependency graph to stdout")?;
-            output
+            stdout
                 .flush()
                 .context("failed to flush dependency graph stdout")?;
         }
@@ -85,24 +111,32 @@ impl BuildOptions {
 
 pub(in crate::commands) fn after_help(scope_note: Rich) -> StyledStr {
     let mut help = Help::new();
-    help.section(
-        "Output",
+    help.section("Behavior", &scope_note).section(
+        "Modes",
         &rich!(
-            "Writes the dependency graph JSON to `-o <FILE>` when specified, or to stdout when redirected or when `--raw` is passed.\n\n\
-             When stdout is an interactive terminal and `-o` is omitted, the command stops before building the graph to avoid flooding the terminal."
+            "
+            - [Console](primary) (default): on an interactive terminal, requires `-o`/`--output <FILE>` and prints a confirmation summary (refuses to dump raw JSON to a TTY). When stdout is piped or redirected, writes the versioned graph JSON snapshot directly to stdout if `-o` is omitted, or prints a plain summary if `-o` is given.
+            - [JSON](primary) (`--json`): writes the versioned graph JSON snapshot directly to stdout when `-o` is omitted (even on a terminal), or writes a JSON receipt object (`output`, `bytes`, `identification_failures`) when `-o` is given; keeps stderr silent for per-file identification failures.
+            "
         ),
     );
-    help.section("Behavior", &scope_note);
     help.finish()
 }
 
-/// Validates whether exporting raw graph JSON to the chosen target is safe for the current terminal.
-pub(crate) fn validate_export_target(has_output_file: bool, stdout_is_tty: bool) -> Result<()> {
-    if !has_output_file && stdout_is_tty {
+/// Validates whether exporting raw graph JSON to the chosen target is safe for the resolved mode.
+pub(crate) fn validate_export_target(
+    has_output_file: bool,
+    format: OutputFormat,
+    console_mode: ConsoleMode,
+) -> Result<()> {
+    if !has_output_file
+        && format == OutputFormat::Console
+        && console_mode == ConsoleMode::Interactive
+    {
         return Err(TippedError::new(
             anyhow::Error::new(InteractiveStdoutBlocked),
             Some(rich!(
-                "Pass `-o <FILE>` to write a file, pipe or redirect stdout, or pass `--raw` to print JSON to the terminal."
+                "Pass `-o <FILE>` to write a file, pipe or redirect stdout, or pass `--json` to print JSON to the terminal."
             )),
             None,
         )
@@ -114,6 +148,7 @@ pub(crate) fn validate_export_target(has_output_file: bool, stdout_is_tty: bool)
 pub(in crate::commands) async fn build_graph(
     executor: &Executor,
     input: BuildInput,
+    format: OutputFormat,
 ) -> Result<BuildOutput> {
     let mut stream = executor.call::<Build>(input).await?;
     let progress = Progress::new("Scanning mod directory...", "Identifying mods");
@@ -126,7 +161,14 @@ pub(in crate::commands) async fn build_graph(
                 }
                 progress.set_position(completed);
             }
-            BuildEvent::Diagnostic(error) => progress.report(&error.into_inner()),
+            BuildEvent::Diagnostic(error) => {
+                let err = error.into_inner();
+                if format == OutputFormat::Json {
+                    crate::logging::record_error(&err);
+                } else {
+                    progress.report(&err);
+                }
+            }
             BuildEvent::Finished(output) => result = Some(output),
         }
     }
@@ -136,3 +178,29 @@ pub(in crate::commands) async fn build_graph(
 #[derive(Debug, Error)]
 #[error("refusing to write dependency graph JSON directly to an interactive terminal")]
 struct InteractiveStdoutBlocked;
+
+#[cfg(test)]
+mod tests {
+    use super::validate_export_target;
+    use crate::output::{ConsoleMode, OutputFormat};
+
+    #[test]
+    fn export_target_guard_only_blocks_interactive_console_without_output_file() {
+        for (has_file, format, mode, expected_ok) in [
+            (false, OutputFormat::Console, ConsoleMode::Interactive, false),
+            (false, OutputFormat::Console, ConsoleMode::Plain, true),
+            (false, OutputFormat::Json, ConsoleMode::Interactive, true),
+            (false, OutputFormat::Json, ConsoleMode::Plain, true),
+            (true, OutputFormat::Console, ConsoleMode::Interactive, true),
+            (true, OutputFormat::Console, ConsoleMode::Plain, true),
+            (true, OutputFormat::Json, ConsoleMode::Interactive, true),
+            (true, OutputFormat::Json, ConsoleMode::Plain, true),
+        ] {
+            assert_eq!(
+                validate_export_target(has_file, format, mode).is_ok(),
+                expected_ok,
+                "case has_file={has_file} format={format:?} mode={mode:?}"
+            );
+        }
+    }
+}

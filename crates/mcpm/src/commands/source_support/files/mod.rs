@@ -10,17 +10,23 @@ use kacco::{
         Configuration, Description, ProjectTarget, files::Project, server::Context as ServerContext,
     },
 };
-use kacco_lib::source::{FilePage, FileQuery, ProjectFile};
+use kacco_lib::source::FileQuery;
 use kacco_rich::rich;
 
 use super::{Channel, SourcesArgs};
 use crate::{
     cli::mirror::MirrorArgs,
+    commands::CommandOutcome,
     help::{self, Help},
+    output::{
+        self as output_mode, OUTPUT_OPTIONS_HEADING, OutputFormat, ToConsole,
+        json as json_output,
+        shared::source::files as files_contract,
+        tsv::write_columns_header,
+    },
 };
 
 mod columns;
-mod output;
 pub(super) mod tui;
 pub(in crate::commands) use tui::open_selected;
 
@@ -52,11 +58,12 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - `{tools} mods source files sodium`
-            - `{tools} mods source files modrinth:sodium curseforge:238222 -N`
+            - `{tools} mods source files modrinth:sodium curseforge:238222 --console`
             - `{tools} mods source files --source 'curseforge@KEY' create-steam-n-rails`
             - `printf '%s\\n' create create-steam-n-rails | {tools} mods source files`
             - `{tools} mods source files sodium --selected yaoBL9D9`
-            - `{tools} --raw mods source files -H 688231`
+            - `{tools} mods source files --tsv -H 688231`
+            - `{tools} mods source files --json sodium`
 
             `{tools} mods source files 688231 -l fabric -g 1.21.1 --columns id,filename,dependencies`
             "
@@ -67,8 +74,9 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [TUI](primary) (terminal default for a single project): interactive file browser.
-            - [Console](primary) (`--no-ui`, multiple projects, or explicit `-C`/`--columns`): formatted file list.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows (`-H`/`--headers` adds a header row).
+            - [Console](primary) (`--console`, multiple projects, or explicit `-C`/`--columns`/`--column`): formatted file list.
+            - [TSV](primary) (`--tsv` or redirected stdout): tab-separated rows (`-H`/`--headers` prints column names; `-C`/`--columns`/`--column` select columns).
+            - [JSON](primary) (`--json`): JSON object containing pagination metadata, `projects`, and `items`.
             "
         ),
     );
@@ -122,13 +130,10 @@ pub(in crate::commands) struct FilesArgs {
         ))
     )]
     limit: Option<u32>,
-    /// Disable interactive browsing and print numbered file summaries.
-    #[arg(short = 'N', long, help_heading = "Mode options")]
-    no_ui: bool,
-    /// Include one header row in Raw TSV output; ignored by Console and TUI.
-    #[arg(short = 'H', long, help_heading = "Output options")]
+    /// Include one header row in TSV output; ignored by Console, TUI, and JSON.
+    #[arg(short = 'H', long, help_heading = OUTPUT_OPTIONS_HEADING)]
     headers: bool,
-    #[command(flatten, next_help_heading = "Output options")]
+    #[command(flatten)]
     columns: columns::ColumnArgs,
 }
 
@@ -146,7 +151,6 @@ struct PreparedFiles {
     projects: Vec<ProjectTarget>,
     selected: Option<String>,
     query: FileQuery,
-    no_ui: bool,
     headers: bool,
     columns: columns::ColumnArgs,
 }
@@ -195,18 +199,20 @@ impl FilesArgs {
             projects: self.projects,
             selected: self.selected,
             query,
-            no_ui: self.no_ui,
             headers: self.headers,
             columns: self.columns,
         })
     }
 }
 
-pub(in crate::commands) fn run(args: FilesArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
-    let prepared = args.prepare()?;
+pub(in crate::commands) fn run(
+    args: FilesArgs,
+    ssh: crate::ssh::SshArgs,
+) -> Result<CommandOutcome> {
+    let (format, prepared) = resolve_and_prepare(args)?;
     let runtime = crate::commands::execution::Runtime::new()?;
     let (executor, _, _) = runtime.block_on(ssh.create_executor(None))?;
-    run_prepared(prepared, &executor, None)
+    run_prepared(format, prepared, &executor, None)
 }
 
 pub(in crate::commands) fn run_server(
@@ -214,37 +220,54 @@ pub(in crate::commands) fn run_server(
     server_path: std::path::PathBuf,
     make_context: impl FnOnce(std::path::PathBuf) -> ServerContext,
     ssh: crate::ssh::SshArgs,
-) -> Result<()> {
-    let prepared = args.prepare()?;
+) -> Result<CommandOutcome> {
+    let (format, prepared) = resolve_and_prepare(args)?;
     let runtime = crate::commands::execution::Runtime::new()?;
     let resolved = runtime.block_on(ssh.connect_workspace(server_path))?;
     let context = make_context(resolved.path);
-    run_prepared(prepared, &resolved.executor, Some(context))
+    run_prepared(format, prepared, &resolved.executor, Some(context))
+}
+
+fn resolve_and_prepare(args: FilesArgs) -> Result<(OutputFormat, PreparedFiles)> {
+    let initial_single = args.projects.len() <= 1;
+    let explicit_columns = args.columns.is_explicit();
+    let mut format = output_mode::resolve(
+        "mods source files",
+        files_contract::mode(initial_single, explicit_columns),
+    )?;
+    let prepared = args.prepare()?;
+    if initial_single && prepared.projects.len() > 1 {
+        format = output_mode::resolve(
+            "mods source files",
+            files_contract::mode(false, prepared.columns.is_explicit()),
+        )?;
+    }
+    Ok((format, prepared))
 }
 
 fn run_prepared(
+    format: OutputFormat,
     prepared: PreparedFiles,
     executor: &kacco_exec::service::Executor,
     server: Option<ServerContext>,
-) -> Result<()> {
+) -> Result<CommandOutcome> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    let mut failed = 0;
-    let interactive = !prepared.no_ui
-        && !prepared.columns.is_explicit()
-        && prepared.projects.len() == 1
-        && crate::terminal::stdout_is_tty()
-        && crate::terminal::stderr_is_tty();
+    let mut failed = 0usize;
+    let interactive = format == OutputFormat::Tui;
     let configs: Vec<Configuration> = prepared
         .sources
         .iter()
         .map(|(configuration, _)| configuration.clone())
         .collect();
+    let selected_columns = prepared.columns.selected();
+    let explicit_columns = prepared.columns.is_explicit();
     let mut projects = Vec::new();
     let mut winning_source = None;
     let mut selected_file = None;
+    let mut json_entries = Vec::new();
     let mut output = io::stdout().lock();
     let mut wrote_headers = false;
     for target in prepared.projects {
@@ -273,31 +296,68 @@ fn run_prepared(
                         .map(|(configuration, _)| configuration.clone());
                     projects.push((target.raw, reference, page));
                     selected_file = selected;
+                } else if format == OutputFormat::Json {
+                    json_entries.push(files_contract::ProjectEntry {
+                        input: target.raw,
+                        outcome: files_contract::ProjectOutcome::Ok {
+                            project: reference,
+                            page,
+                            selected,
+                        },
+                    });
                 } else {
-                    if !wrote_headers {
-                        output::write_headers(
-                            &mut output,
-                            &prepared.columns.selected(),
-                            prepared.headers,
-                        )?;
-                        wrote_headers = true;
+                    let view = files_contract::ProjectView {
+                        project: &reference,
+                        page: &page,
+                        selected_file: selected.as_ref(),
+                        console_columns: &selected_columns,
+                        explicit_columns,
+                    };
+                    if format == OutputFormat::Tsv {
+                        if !wrote_headers {
+                            write_columns_header(&mut output, prepared.headers, &selected_columns)?;
+                            wrote_headers = true;
+                        }
+                        view.write_tsv_rows(&mut output, &selected_columns)?;
+                    } else {
+                        view.to_console(&mut output, output_mode::console_mode())?;
                     }
-                    output::write_files(
-                        &mut output,
-                        &reference,
-                        &page,
-                        selected.as_ref(),
-                        &prepared.columns,
-                    )?;
                 }
             }
             Err(error) => {
-                crate::diagnostics::error(
-                    &error.context(format!("failed to list files for project {:?}", target.raw)),
-                );
+                let contextual =
+                    error.context(format!("failed to list files for project {:?}", target.raw));
+                if format == OutputFormat::Json {
+                    crate::logging::record_error(&contextual);
+                    json_entries.push(files_contract::ProjectEntry {
+                        input: target.raw,
+                        outcome: files_contract::ProjectOutcome::Err {
+                            source: target.source,
+                            error: crate::diagnostics::to_error_json(&contextual),
+                        },
+                    });
+                } else {
+                    crate::diagnostics::error(&contextual);
+                }
                 failed += 1;
             }
         }
+    }
+    if format == OutputFormat::Json {
+        let report = files_contract::Output {
+            offset: prepared.query.offset,
+            limit: prepared.query.limit,
+            projects: json_entries,
+            console_columns: &selected_columns,
+            explicit_columns,
+        };
+        json_output::write_value(&mut output, &report)?;
+        output.flush()?;
+        return Ok(if failed > 0 {
+            CommandOutcome::Exited(1)
+        } else {
+            CommandOutcome::Completed
+        });
     }
     output.flush()?;
     drop(output);
@@ -316,15 +376,5 @@ fn run_prepared(
         )?;
     }
     ensure!(failed == 0, "failed to list files for {failed} project(s)");
-    Ok(())
-}
-
-/// Keeps provider pagination and numbering intact while hiding the pinned file.
-fn other_files<'a>(
-    page: &'a FilePage,
-    selected: Option<&'a ProjectFile>,
-) -> impl Iterator<Item = (usize, &'a ProjectFile)> {
-    page.files.iter().enumerate().filter(move |(_, file)| {
-        selected.is_none_or(|selected| file.reference != selected.reference)
-    })
+    Ok(CommandOutcome::Completed)
 }

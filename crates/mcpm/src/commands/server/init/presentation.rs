@@ -264,7 +264,7 @@ fn append_powershell_arg(command: &mut String, value: &str) {
 
 pub(super) fn ambiguous(candidates: &[Candidate]) -> anyhow::Error {
     let mut tip = rich!(
-        "Run init in an interactive terminal without --raw to choose a launch, or supply complete version and loader options to initialize manually without importing a startup script."
+        "Run init in interactive Console mode on a terminal to choose a launch, or supply complete version and loader options to initialize manually without importing a startup script."
     );
     for candidate in candidates {
         let Summary {

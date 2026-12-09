@@ -1,8 +1,11 @@
 //! Shared force-kill and auto-restart cancellation execution flow.
 
-use std::path::PathBuf;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use kacco::{
     operations::shim::{ExitReason, FullStatusOutput, KillResult, State},
     workspace::HostDomain,
@@ -11,7 +14,10 @@ use kacco::{
 use super::shim_support::{self, WaitOutcome, WaitTarget};
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
-    display::server::control as display,
+    output::{
+        self, OutputFormat,
+        shared::managed::kill::{self as kill_contract, KillOutcome},
+    },
     ssh::SshArgs,
 };
 
@@ -21,6 +27,7 @@ pub(crate) struct KillRequest {
     pub(crate) server: PathBuf,
     pub(crate) expected_domain: Option<HostDomain>,
     pub(crate) no_wait: bool,
+    pub(crate) format: OutputFormat,
 }
 
 /// Dispatches force-kill and waits until Java exits unless `no_wait` is set.
@@ -30,20 +37,40 @@ pub(crate) fn run(request: KillRequest, ssh: SshArgs) -> Result<CommandOutcome> 
 }
 
 async fn run_async(request: KillRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = request.format;
     let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
     let status = shim_support::full_status(&executor, server, request.expected_domain).await?;
     let domain = status.domain();
     let FullStatusOutput::Managed(full) = status else {
-        display::write_already_stopped(domain, "already_exited", None, None)?;
+        let server = match status {
+            FullStatusOutput::NoManagedRun { server, .. } => server,
+            FullStatusOutput::Managed(_) => unreachable!(),
+        };
+        render_output(
+            &kill_contract::Output {
+                domain,
+                server: &server,
+                outcome: KillOutcome::AlreadyExited {
+                    run_id: None,
+                    reason: None,
+                },
+            },
+            format,
+        )?;
         return Ok(CommandOutcome::Completed);
     };
     let reference = full.snapshot.reference;
     if let State::Exited { reason } = &full.snapshot.state {
-        display::write_already_stopped(
-            domain,
-            "already_exited",
-            Some(&reference.run_id),
-            Some(reason),
+        render_output(
+            &kill_contract::Output {
+                domain,
+                server: &reference.server,
+                outcome: KillOutcome::AlreadyExited {
+                    run_id: Some(&reference.run_id),
+                    reason: Some(reason),
+                },
+            },
+            format,
         )?;
         return Ok(CommandOutcome::Completed);
     }
@@ -61,11 +88,16 @@ async fn run_async(request: KillRequest, ssh: SshArgs) -> Result<CommandOutcome>
         let final_snap =
             shim_support::inspect(&executor, reference.server.clone(), Some(domain)).await?;
         if let Some(reason) = final_snap.state.exit_reason() {
-            display::write_already_stopped(
-                domain,
-                "already_exited",
-                Some(&final_snap.reference.run_id),
-                Some(reason),
+            render_output(
+                &kill_contract::Output {
+                    domain,
+                    server: &final_snap.reference.server,
+                    outcome: KillOutcome::AlreadyExited {
+                        run_id: Some(&final_snap.reference.run_id),
+                        reason: Some(reason),
+                    },
+                },
+                format,
             )?;
             return Ok(CommandOutcome::Completed);
         }
@@ -73,7 +105,16 @@ async fn run_async(request: KillRequest, ssh: SshArgs) -> Result<CommandOutcome>
     }
 
     if request.no_wait {
-        display::write_dispatched("kill_sent", "killing", "Kill sent", &reference.run_id)?;
+        render_output(
+            &kill_contract::Output {
+                domain,
+                server: &reference.server,
+                outcome: KillOutcome::Dispatched {
+                    run_id: &reference.run_id,
+                },
+            },
+            format,
+        )?;
         return Ok(CommandOutcome::Completed);
     }
 
@@ -94,6 +135,24 @@ async fn run_async(request: KillRequest, ssh: SshArgs) -> Result<CommandOutcome>
         .exit_reason()
         .cloned()
         .unwrap_or(ExitReason::Exited);
-    display::write_exited("killed", &reference.run_id, &reason)?;
+    render_output(
+        &kill_contract::Output {
+            domain,
+            server: &reference.server,
+            outcome: KillOutcome::Killed {
+                run_id: &reference.run_id,
+                reason: &reason,
+            },
+        },
+        format,
+    )?;
     Ok(CommandOutcome::Completed)
+}
+
+fn render_output(out: &kill_contract::Output<'_>, format: OutputFormat) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    output::render_console_json(&mut stdout, out, format)
+        .context("failed to write kill output")?;
+    stdout.flush().context("failed to flush kill output")?;
+    Ok(())
 }

@@ -2,7 +2,7 @@
 
 use kacco::{operations::cluster::parse_route_segments, workspace::HostDomain};
 
-use crate::display::attach::{BuiltinHint, BuiltinSyntax, RoutePreference, ValidityPolicy};
+use super::ui::{BuiltinHint, BuiltinSyntax, RoutePreference, ValidityPolicy};
 
 /// Explicit target selector for cluster-aware attach commands (`root`, `/`, or a subserver route).
 #[derive(Clone, Debug, PartialEq, Eq)]

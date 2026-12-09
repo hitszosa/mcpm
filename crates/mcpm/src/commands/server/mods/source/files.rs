@@ -4,7 +4,10 @@ use anyhow::Result;
 use clap::{Args, builder::StyledStr};
 use kacco_rich::rich;
 
-use crate::{commands::source_support::files, help::Help};
+use crate::{
+    commands::{CommandOutcome, source_support::files},
+    help::Help,
+};
 
 fn after_help() -> StyledStr {
     let server = &crate::program::roots().server;
@@ -27,8 +30,9 @@ fn after_help() -> StyledStr {
             "
             - `{server} mods source files sodium -s ./my-server`
             - `{server} mods source files 688231 --all-versions`
-            - `{server} mods source files create -N --columns id,filename,dependencies`
-            - `printf '%s\\n' modrinth:sodium curseforge:238222 | {server} mods source files -H`
+            - `{server} mods source files create --console --columns id,filename,dependencies`
+            - `printf '%s\\n' modrinth:sodium curseforge:238222 | {server} mods source files --tsv -H`
+            - `{server} mods source files sodium --json`
             "
         ),
     )
@@ -37,8 +41,9 @@ fn after_help() -> StyledStr {
         &rich!(
             "
             - [TUI](primary) (terminal default for a single project): interactive file browser.
-            - [Console](primary) (`-N`/`--no-ui`, multiple projects, or explicit `-C`/`--columns`): formatted file list.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows (`-H`/`--headers` adds a header row).
+            - [Console](primary) (`--console`, multiple projects, or explicit `-C`/`--columns`/`--column`): formatted file list.
+            - [TSV](primary) (`--tsv` or redirected stdout): tab-separated rows (`-H`/`--headers` prints column names; `-C`/`--columns`/`--column` select columns).
+            - [JSON](primary) (`--json`): JSON object containing pagination metadata, `projects`, and `items`.
             "
         ),
     );
@@ -54,7 +59,7 @@ pub(super) struct ServerFilesArgs {
     files: files::FilesArgs,
 }
 
-pub(super) fn run(args: ServerFilesArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+pub(super) fn run(args: ServerFilesArgs, ssh: crate::ssh::SshArgs) -> Result<CommandOutcome> {
     let server = args.server.path.clone();
     files::run_server(args.files, server, |path| args.server.context(path), ssh)
 }

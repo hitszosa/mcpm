@@ -1,11 +1,17 @@
 //! Backup command dispatch; Host workflows and local presentation have independent owners.
 
-use crate::{commands::execution::Runtime, help::Help, ssh::SshArgs};
 use anyhow::Result;
 use clap::{Args, Subcommand, builder::StyledStr};
 use kacco_exec::service::Executor;
 use kacco_rich::rich;
 use tokio::sync::OnceCell;
+
+use crate::{
+    commands::{CommandOutcome, execution::Runtime},
+    help::Help,
+    output::{OUTPUT_OPTIONS_HEADING, TsvArgs, TsvColumn},
+    ssh::SshArgs,
+};
 
 mod apply;
 mod checksum;
@@ -28,7 +34,13 @@ fn after_help() -> StyledStr {
     )
     .section(
         "Modes",
-        &rich!("Console; Raw with `--raw` or redirected stdout."),
+        &rich!(
+            "
+            - [Console](primary) (terminal default; also non-TTY default for `create`, `apply`, `delete`): formatted summaries and stderr progress.
+            - [TSV](primary) (`verify`, `checksum`, `verify-with`; `--tsv` or redirected stdout): tab-separated rows (`-H`/`--headers` prints column names; `--columns`/`--column` select columns).
+            - [JSON](primary) (`--json`): structured JSON on stdout and JSON errors on stderr.
+            "
+        ),
     );
     help.finish()
 }
@@ -42,21 +54,23 @@ pub(crate) struct BackupArgs {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Create a verified, read-only file backup (Console, Raw).
+    /// Create a verified, read-only file backup (Console, JSON).
     Create(create::CreateArgs),
-    /// Verify and apply a file backup to a directory (Console, Raw).
+    /// Verify and apply a file backup to a directory (Console, JSON).
     Apply(apply::ApplyArgs),
-    /// Verify one or more backups without applying them (Console, Raw).
+    /// Verify one or more backups without applying them (Console, TSV, JSON).
     Verify(verify::VerifyArgs),
-    /// Compute backup-compatible checksums for directories (Console, Raw).
+    /// Compute backup-compatible checksums for directories (Console, TSV, JSON).
     Checksum(checksum::ChecksumArgs),
-    /// Compare a directory with backup manifests or checksums (Console, Raw).
+    /// Compare a directory with backup manifests or checksums (Console, TSV, JSON).
     VerifyWith(verify_with::VerifyWithArgs),
-    /// Delete one or more backups while preserving cached content (Console, Raw).
+    /// Delete one or more backups while preserving cached content (Console, JSON).
     Delete(delete::DeleteArgs),
 }
 
-pub(crate) fn run(args: BackupArgs, ssh: SshArgs) -> Result<()> {
+/// Runs the requested `mods backup` subcommand and returns its structured [`CommandOutcome`].
+///
+pub(crate) fn run(args: BackupArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     let context = Context {
         ssh,
         executor: OnceCell::new(),
@@ -78,6 +92,7 @@ struct Context {
     ssh: SshArgs,
     executor: OnceCell<Executor>,
 }
+
 impl Context {
     async fn executor(&self) -> Result<&Executor> {
         self.executor
@@ -89,12 +104,20 @@ impl Context {
     }
 }
 
+/// Console-only `--details` option for `[Console, JSON]` transfer commands (`create`, `apply`).
 #[derive(Debug, Args)]
-struct DisplayArgs {
-    /// Include per-file fields in Console output; ignored by Raw.
-    #[arg(long)]
+struct DetailsArg {
+    /// Include per-file fields in Console output; ignored by JSON.
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
     details: bool,
-    /// Include the header in Raw TSV output; ignored by Console.
-    #[arg(short = 'H', long)]
-    headers: bool,
+}
+
+/// Console `--details` combined with TSV options for tabular commands (`verify`, `checksum`, `verify-with`).
+#[derive(Debug, Args)]
+struct DetailsTsvArgs<C: TsvColumn> {
+    /// Include per-file fields in Console output; ignored by TSV and JSON.
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
+    details: bool,
+    #[command(flatten)]
+    tsv: TsvArgs<C>,
 }

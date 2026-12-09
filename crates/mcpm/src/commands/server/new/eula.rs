@@ -10,14 +10,14 @@ use crate::{
         rich::{Choice, line, panel, prompt},
         style::OutputStyle,
     },
-    terminal,
+    output,
 };
 
 /// Validates interactive TTY availability before asking the Host to fetch the live EULA.
 pub(super) fn ensure_interactive() -> Result<()> {
     ensure!(
-        terminal::stdout_is_tty() && terminal::stderr_is_tty(),
-        "--eula requires an interactive terminal; omit --eula to install without accepting the EULA"
+        output::prompts_enabled(),
+        "--eula requires interactive Console mode on a terminal; omit --eula to install without accepting the EULA"
     );
     Ok(())
 }

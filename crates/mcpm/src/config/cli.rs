@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use kacco_lib::config::{ensure_version, expand_tilde};
 use serde::{Deserialize, Serialize};
 
-use crate::logging::LogLevel;
+use crate::{logging::LogLevel, output::NonTtyFormat};
 
 pub(crate) const DEFAULT_LOGS_DIR: &str = "~/.mcpm/logs";
 pub(crate) const DEFAULT_CONFIRM_THRESHOLD: usize = 80;
@@ -90,6 +90,7 @@ impl Default for CliLoggingConfig {
 pub(crate) struct CliOutputConfig {
     pub(crate) confirm_threshold: usize,
     pub(crate) cache_refresh_short_threshold: usize,
+    pub(crate) non_tty_format: Option<NonTtyFormat>,
 }
 
 impl Default for CliOutputConfig {
@@ -97,6 +98,7 @@ impl Default for CliOutputConfig {
         Self {
             confirm_threshold: DEFAULT_CONFIRM_THRESHOLD,
             cache_refresh_short_threshold: DEFAULT_CACHE_REFRESH_SHORT_THRESHOLD,
+            non_tty_format: None,
         }
     }
 }

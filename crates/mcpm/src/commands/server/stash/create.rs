@@ -9,15 +9,19 @@ use kacco_rich::rich;
 
 use super::{Context, options::WorkArgs};
 use crate::{
-    display::stash::{self, FileProgress},
+    commands::CommandOutcome,
     help::Help,
+    output::{
+        self,
+        server::stash::{create as stash_create, shared::FileProgress},
+    },
 };
 
 pub(super) async fn run(
     create: CreateArgs,
     context: &Context,
-    mut out: &mut impl Write,
-) -> Result<()> {
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let mut stream = context
         .executor
         .call::<Create>(CreateInput {
@@ -36,15 +40,9 @@ pub(super) async fn run(
     }
     progress.clear();
     let stash = created.context("stash create stream ended without its result")?;
-    stash::operation(
-        &mut out,
-        "create",
-        Some(&stash),
-        &stash.id.to_string(),
-        "created",
-        context.headers,
-    )?;
-    Ok(())
+    let model = stash_create::Output { stash: &stash };
+    output::render_console_json(out, &model, context.format)?;
+    Ok(CommandOutcome::Completed)
 }
 
 fn after_help() -> StyledStr {
@@ -60,13 +58,15 @@ fn after_help() -> StyledStr {
             "
         ),
     );
-    help.section(
-        "Examples",
-        &rich!("`mcpm stash create before-update`"),
-    );
+    help.section("Examples", &rich!("`mcpm stash create before-update`"));
     help.section(
         "Modes",
-        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+        &rich!(
+            "
+            - [Console](primary) (TTY and non-TTY default): operation, snapshot name, status, and full identifiers in plain mode.
+            - [JSON](primary) (`--json`): JSON object with `id`, `name`, `created_at`, and `backup_id`.
+            "
+        ),
     );
     help.finish()
 }

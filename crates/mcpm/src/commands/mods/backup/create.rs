@@ -1,19 +1,31 @@
 //! CLI policy for creating a content-only Mod backup through the library workflow.
 
-use std::{io, num::NonZeroUsize, path::PathBuf};
+use std::{
+    io::{self, Write},
+    num::NonZeroUsize,
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
 use kacco::operations::mods::backup::{
     Create, CreateInput, CreateStorage, PublicationEvent,
 };
+use kacco_lib::local::mcmod::backup::Event;
 use kacco_rich::rich;
 
-use super::DisplayArgs;
+use super::DetailsArg;
 use crate::{
-    commands::cache_support::FileStrategy,
-    display::backup::{self as display, Presentation},
+    commands::{CommandOutcome, cache_support::FileStrategy},
     help::Help,
+    output::{
+        self, OutputFormat,
+        mods::backup::{
+            create as create_out,
+            shared::{FileProgress, write_stage_done},
+        },
+        render_console_json,
+    },
 };
 
 fn after_help() -> StyledStr {
@@ -36,7 +48,7 @@ fn after_help() -> StyledStr {
             "
             - `--cache-only` writes only `manifest.mcbackup` without `data/` and conflicts with an explicit `--mode`.
             - [Manifest-only backups depend on the referenced cache contents](warning): cache cleanup, loss, or corruption can make restoration impossible, and copying the manifest does not copy content or prevent cache removal. Empty manifests have no cache dependency.
-            - Cache-dependency notices are written to stderr, including in Raw mode and with logging disabled.
+            - In Console mode, cache-dependency notices are written to stderr; in JSON mode, `storage: \"cache_only\"` and `cache_dir` are returned in the stdout JSON object and stderr stays empty.
             "
         ),
     )
@@ -44,8 +56,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): per-stage progress and backup summary; `--details` adds per-file fields.
-            - [Raw](primary) (`--raw` or redirected stdout): single-row 9-column TSV (`operation`, `destination`, `files`, `size`, `actual_size`, `shared_size`, `checksum`, `copied`, `hard_linked`); `-H`/`--headers` prints column names.
+            - [Console](primary) (default on TTY and non-TTY): per-stage progress (TTY) and backup summary; `--details` adds per-file fields.
+            - [JSON](primary) (`--json`): JSON object containing `operation`, `storage`, `destination`, `cache_dir`, `checksum`, summary counts/sizes, and `files`.
             "
         ),
     );
@@ -72,12 +84,13 @@ pub(super) struct CreateArgs {
     #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
-    display: DisplayArgs,
+    display: DetailsArg,
 }
 
-pub(super) async fn run(args: CreateArgs, context: &super::Context) -> Result<()> {
-    if args.cache_only {
-        display::cache_only_warning()?;
+pub(super) async fn run(args: CreateArgs, context: &super::Context) -> Result<CommandOutcome> {
+    let format = output::resolve("mods backup create", create_out::MODE)?;
+    if args.cache_only && format == OutputFormat::Console {
+        create_out::write_cache_only_warning()?;
     }
     let mut stream = context
         .executor()
@@ -94,25 +107,41 @@ pub(super) async fn run(args: CreateArgs, context: &super::Context) -> Result<()
             parallelism: args.parallelism,
         })
         .await?;
-    let mut display = Presentation::new(
-        io::stdout().lock(),
-        args.display.details,
-        args.display.headers,
-    );
+    let mut out = io::stdout().lock();
+    let mut progress = FileProgress::default();
     let mut result = None;
     while let Some(event) = stream.next().await {
         match event? {
-            PublicationEvent::Progress(event) => display.event(event.into())?,
+            PublicationEvent::Progress(event) => {
+                let event: Event = event.into();
+                progress.event(event);
+                if let Event::StageDone(stage) = event
+                    && format == OutputFormat::Console
+                {
+                    write_stage_done(&mut out, stage, output::console_mode())?;
+                }
+            }
             PublicationEvent::Finished { outcome, cache } => result = Some((outcome, cache)),
         }
     }
+    progress.clear();
     let (outcome, cache) = result.context("backup creation ended without a result")?;
-    display.finish(&outcome)?;
-    if args.cache_only {
-        display::cache_only_created(
-            &cache.context("cache-only backup creation ended without a cache location")?,
-            outcome.manifest().files().is_empty(),
-        )?;
+    let cache_path = if args.cache_only {
+        Some(cache.context("cache-only backup creation ended without a cache location")?)
+    } else {
+        None
+    };
+    let report = create_out::Output {
+        outcome: &outcome,
+        cache_dir: cache_path.as_deref(),
+        details: args.display.details,
+    };
+    render_console_json(&mut out, &report, format)?;
+    out.flush()?;
+    if let Some(cache_path) = cache_path
+        && format == OutputFormat::Console
+    {
+        create_out::write_cache_only_created(&cache_path, outcome.manifest().files().is_empty())?;
     }
-    Ok(())
+    Ok(CommandOutcome::Completed)
 }

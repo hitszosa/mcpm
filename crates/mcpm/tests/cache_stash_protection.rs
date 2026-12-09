@@ -46,7 +46,7 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mcpm-tools"));
         command
             .current_dir(self.root.path())
-            .args(["--raw", "--log-level", "off", "cache"])
+            .args(["--log-level", "off", "cache"])
             .stdin(Stdio::null());
         command
     }
@@ -94,6 +94,13 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 fn mutation_preflight_preserves_stash_and_override_allows_explicit_changes() {
     let fixture = Fixture::new();
     protected(fixture.run(&["init"]));
+    let json_protected = fixture.run(&["init", "--json"]);
+    assert_eq!(json_protected.status.code(), Some(1), "{json_protected:?}");
+    assert!(json_protected.stdout.is_empty(), "{json_protected:?}");
+    let stderr_str = String::from_utf8(json_protected.stderr).unwrap();
+    assert_eq!(stderr_str.lines().count(), 1, "{stderr_str:?}");
+    let envelope: serde_json::Value = serde_json::from_str(stderr_str.trim()).unwrap();
+    assert!(envelope["error"]["message"].is_string(), "{envelope:?}");
     assert!(!fixture.blob.exists());
     assert!(!fixture.root.path().join(".mcpm/stash").exists());
     success(fixture.run(&["init", "--no-protect-stash"]));

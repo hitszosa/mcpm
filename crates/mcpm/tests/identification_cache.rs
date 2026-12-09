@@ -51,7 +51,7 @@ fn run(root: &Path, cache: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mcpm-tools"));
     command
         .env("HOME", root.join("home"))
-        .args(["--raw", "--log-level", "off"])
+        .args(["--json", "--log-level", "off"])
         .args(args);
     if !args.windows(2).any(|part| part == ["server", "mods"]) {
         command.arg("--cache-dir").arg(cache);
@@ -64,13 +64,8 @@ fn run(root: &Path, cache: &Path, args: &[&str]) -> Output {
 }
 fn first(output: &Output) -> Value {
     assert!(output.status.success(), "{output:?}");
-    serde_json::from_str(
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap()
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    report["files"][0].clone()
 }
 #[test]
 fn category_and_source_selection_and_identify_leave_independent_snapshots_intact() {
@@ -118,6 +113,27 @@ fn category_and_source_selection_and_identify_leave_independent_snapshots_intact
         record["identification"]["sources"][0]["resolution"]["kind"],
         "cached"
     );
+    assert_eq!(
+        record["identification"]["sources"][0]["resolution"]["file"]["source"],
+        "curseforge"
+    );
+    assert_eq!(
+        record["identification"]["sources"][0]["resolution"]["file"]["project_id"],
+        "project"
+    );
+    assert_eq!(
+        record["identification"]["sources"][0]["resolution"]["file"]["file_id"],
+        "release"
+    );
+    assert_eq!(
+        record["identification"]["sources"][0]["resolution"]["file"]["filename"],
+        "additional.jar"
+    );
+    assert_eq!(
+        record["identification"]["sources"][0]["resolution"]["file"]["role"],
+        "additional"
+    );
+    assert!(record["identification"]["sources"][0]["resolution"]["error"].is_null());
     assert!(!metadata.digest_path().exists());
     let identified = run(
         root.path(),

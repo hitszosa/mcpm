@@ -179,8 +179,8 @@ impl Validator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::supports::mods::cache::{Record, Summary};
-    use kacco::operations::mods::cache::record::Method;
+    use crate::commands::supports::mods::cache::Record;
+    use kacco::operations::mods::cache::{Summary, record::Method};
 
     fn progress(completed: usize) -> Event {
         Event::Progress {

@@ -177,7 +177,7 @@ impl Document {
     }
 }
 
-pub(super) const HELP: &str = r#"Filter rows in TUI, Console and Raw; TUI starts with this editable expression.
+pub(super) const HELP: &str = r#"Filter rows in TUI, Console, TSV, and JSON; TUI starts with this editable expression.
 
 Type: Filter
 
@@ -220,7 +220,7 @@ Examples (quote the entire expression for your shell):
 
 Input selection (--file/--modid/--name/--all for server-scoped mod listing) happens
 before filtering and is independent of this expression. TUI keeps ancestor
-rows as context. Console/Raw print matching declarations; without --expanded,
+rows as context. Console/TSV/JSON print matching declarations; without --expanded,
 only the first matching declaration per input file is printed."#;
 
 #[cfg(test)]
