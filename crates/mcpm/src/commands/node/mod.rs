@@ -4,6 +4,7 @@ use anyhow::Result;
 use clap::{Args, Subcommand};
 
 mod attach;
+mod config;
 mod exec;
 mod info;
 mod init;
@@ -32,6 +33,8 @@ enum NodeCommand {
     Init(Box<init::InitArgs>),
     /// Show Velocity node metadata, node.toml, and velocity.toml summary (Console, JSON).
     Info(info::InfoArgs),
+    /// Inspect, edit, patch, validate, and introspect Velocity Node configuration files (Console, TSV, JSON).
+    Config(config::NodeConfigArgs),
     /// Launch the Velocity node as an independent background process and attach by default (TUI, Console, JSON).
     Launch(launch::LaunchArgs),
     /// Attach to an existing Velocity node instance without starting it (TUI, Console, JSON).
@@ -55,6 +58,7 @@ enum NodeCommand {
 /// Canonical categorized subcommand layout shared by `mcpm node`, `mcpm-server node`, and `mcpm-tools node`.
 const HELP_GROUPS: crate::help::SubcommandGroups = &[
     ("Setup & Inspection", &["new", "init", "info"]),
+    ("Configuration", &["config"]),
     (
         "Node Operations",
         &[
@@ -87,6 +91,7 @@ pub(crate) fn run(
         NodeCommand::New(args) => new::run(args, ssh),
         NodeCommand::Init(args) => init::run(*args, ssh),
         NodeCommand::Info(args) => info::run(args, ssh),
+        NodeCommand::Config(args) => config::run(args, ssh),
         NodeCommand::Launch(args) => launch::run(args, ssh),
         NodeCommand::Attach(args) => attach::run(args, ssh),
         NodeCommand::Status(args) => status::run(args, ssh),

@@ -1,6 +1,7 @@
 //! Output contracts for Velocity Node commands.
 
 pub(crate) mod attach;
+pub(crate) mod config;
 pub(crate) mod exec;
 pub(crate) mod info;
 pub(crate) mod init;

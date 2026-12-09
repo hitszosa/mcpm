@@ -5,6 +5,7 @@ use clap::{Args, Subcommand};
 
 mod add_loader;
 mod attach;
+mod config;
 mod exec;
 mod info;
 mod init;
@@ -35,6 +36,8 @@ enum ServerCommand {
     Init(init::InitArgs),
     /// Install a mod loader onto a registered Vanilla server in place (Console, JSON).
     AddLoader(add_loader::AddLoaderArgs),
+    /// Inspect, edit, patch, validate, and introspect Server or Node configuration files (Console, TSV, JSON).
+    Config(config::ServerConfigArgs),
     /// Launch a Minecraft server or Velocity node and attach by default (TUI, Console, JSON).
     Launch(launch::LaunchArgs),
     /// Attach to an existing managed Minecraft server or Velocity node (TUI, Console, JSON).
@@ -70,7 +73,7 @@ enum ServerCommand {
 /// Canonical categorized subcommand layout shared by `mcpm`, `mcpm-server`, and `mcpm-tools server`.
 const HELP_GROUPS: crate::help::SubcommandGroups = &[
     ("Setup & Inspection", &["new", "init", "info"]),
-    ("Configuration", &["add-loader"]),
+    ("Configuration", &["config", "add-loader"]),
     (
         "Server & Node Operations",
         &[
@@ -124,6 +127,7 @@ pub(crate) fn run(
         ServerCommand::New(args) => return new::run(args, ssh),
         ServerCommand::Init(args) => return init::run(args, ssh),
         ServerCommand::AddLoader(args) => return add_loader::run(args, ssh),
+        ServerCommand::Config(args) => return config::run(args, ssh),
         ServerCommand::Info(args) => return info::run(args, ssh),
         ServerCommand::Status(args) => return status::run(args, ssh),
         ServerCommand::Reload(args) => return reload::run(args, ssh),

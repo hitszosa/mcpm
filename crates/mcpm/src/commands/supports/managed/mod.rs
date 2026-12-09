@@ -10,6 +10,7 @@ use kacco_rich::rich;
 use crate::help;
 
 pub(crate) mod attach;
+pub(crate) mod config;
 pub(crate) mod exec;
 pub(crate) mod kill;
 pub(crate) mod launch;

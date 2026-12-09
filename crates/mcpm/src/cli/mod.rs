@@ -708,4 +708,174 @@ mod tests {
         );
     }
 
+    #[test]
+    fn config_cli_single_tree_parsing_format_compatibility_and_domain_isolation() {
+        init_roots();
+        let parse = |program: Program, argv: &[&str]| {
+            let os = argv.iter().map(OsString::from).collect();
+            try_parse(program, os, ColorChoice::Never)
+        };
+
+        // Top-level `mcpm config` single-tree parsing across bare, target-only, op-only,
+        // target+op, aliases, global flags, and Output options.
+        for accepted in [
+            vec!["mcpm", "config"],
+            vec!["mcpm", "config", "--tsv", "-H"],
+            vec!["mcpm", "config", "--tsv", "-H", "--columns", "key,value"],
+            vec!["mcpm", "config", "--column", "key", "--column", "value_type"],
+            vec!["mcpm", "config", "-s", "./server", "server"],
+            vec!["mcpm", "config", "default", "view", "--json"],
+            vec!["mcpm", "config", "properties", "show", "--raw-file", "--show-secrets"],
+            vec!["mcpm", "config", "launch", "get", "entry.path"],
+            vec!["mcpm", "config", "get", "port", "--default", "-1"],
+            vec!["mcpm", "config", "get", "-i"],
+            vec!["mcpm", "config", "server", "get", "online-mode", "rcon.password"],
+            vec!["mcpm", "config", "set", "port=25566", "jvm.extraArguments+=-Dfoo=1"],
+            vec!["mcpm", "config", "velocity", "set", "show-max-players=500", "--type", "int", "--create", "-f", "--dry-run"],
+            vec!["mcpm", "config", "unset", "server.port"],
+            vec!["mcpm", "config", "del", "-i", "--dry-run"],
+            vec!["mcpm", "config", "server", "rm", "motd"],
+            vec!["mcpm", "config", "patch", r#"{"server":{"port":25570}}"#],
+            vec!["mcpm", "config", "patch", "--file", "patch.json", "--dry-run"],
+            vec!["mcpm", "config", "patch", "-i", "--create", "-f"],
+            vec!["mcpm", "config", "validate"],
+            vec!["mcpm", "config", "check", "--all", "--json"],
+            vec!["mcpm", "config", "schema"],
+            vec!["mcpm", "config", "fields", "jvm"],
+            vec!["mcpm", "config", "path", "--json"],
+            vec!["mcpm", "--format", "json", "config", "server", "path"],
+            vec!["mcpm", "config", "-s", "@lobby", "server", "get", "motd"],
+        ] {
+            assert!(
+                parse(Program::Mcpm, &accepted).is_ok(),
+                "expected {accepted:?} to parse cleanly"
+            );
+        }
+
+        // Global FormatArgs exclusivity works inside `config` subcommands too.
+        assert_eq!(
+            parse(Program::Mcpm, &["mcpm", "config", "--json", "show", "--tsv"])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::ArgumentConflict
+        );
+
+        // Non-TSV `config` subcommands must NOT expose or accept `-H`/`--headers`/`--columns`/`--column`.
+        for rejected_tsv in [
+            vec!["mcpm", "config", "get", "server.port", "-H"],
+            vec!["mcpm", "config", "get", "server.port", "--columns", "key"],
+            vec!["mcpm", "config", "set", "server.port=25566", "-H"],
+            vec!["mcpm", "config", "unset", "server.port", "--column", "key"],
+            vec!["mcpm", "config", "patch", "{}", "--headers"],
+            vec!["mcpm", "config", "validate", "-H"],
+            vec!["mcpm", "config", "schema", "--columns", "key"],
+            vec!["mcpm", "config", "path", "-H"],
+            vec!["mcpm", "node", "config", "path", "--columns", "key"],
+        ] {
+            assert_eq!(
+                parse(Program::Mcpm, &rejected_tsv).unwrap_err().kind(),
+                ErrorKind::UnknownArgument,
+                "expected {rejected_tsv:?} to reject TSV flag"
+            );
+        }
+
+        // `config show` still accepts `-H`/`--columns`/`--column` both on root and on `show`.
+        for accepted_show_tsv in [
+            vec!["mcpm", "config", "show", "--tsv", "-H", "--columns", "key,value"],
+            vec!["mcpm", "config", "launch", "show", "-H", "--column", "key"],
+        ] {
+            assert!(
+                parse(Program::Mcpm, &accepted_show_tsv).is_ok(),
+                "expected {accepted_show_tsv:?} to parse cleanly"
+            );
+        }
+
+        // `patch` requires exactly one mutually exclusive source (`PATCH`, `--file`, `-i/--stdin`).
+        for bad_patch in [
+            vec!["mcpm", "config", "patch"],
+            vec!["mcpm", "config", "patch", "{}", "--stdin"],
+            vec!["mcpm", "config", "patch", "--file", "a.json", "-i"],
+        ] {
+            assert!(
+                parse(Program::Mcpm, &bad_patch).is_err(),
+                "expected {bad_patch:?} to fail"
+            );
+        }
+
+        // Unknown first token lists both valid `[CONF]` targets and valid `[COMMAND]` subcommands.
+        let unknown_err = parse(Program::Mcpm, &["mcpm", "config", "bogus"])
+            .unwrap_err()
+            .to_string();
+        assert!(unknown_err.contains("conf"), "error missing targets: {unknown_err}");
+        assert!(unknown_err.contains("show"), "error missing subcommands: {unknown_err}");
+        assert!(unknown_err.contains("patch"), "error missing subcommands: {unknown_err}");
+
+        // Domain isolation on `node config` across all 3 binaries that expose `node`.
+        for (program, prefix) in [
+            (Program::Mcpm, vec!["mcpm", "node", "config"]),
+            (Program::McpmServer, vec!["mcpm-server", "node", "config"]),
+            (Program::McpmTools, vec!["mcpm-tools", "node", "config"]),
+        ] {
+            let argv = |rest: &[&'static str]| {
+                prefix
+                    .iter()
+                    .copied()
+                    .chain(rest.iter().copied())
+                    .collect::<Vec<_>>()
+            };
+            for ok in [
+                vec![],
+                vec!["conf"],
+                vec!["default", "show", "--tsv", "-H"],
+                vec!["node", "get", "proxy.port"],
+                vec!["velocity", "set", "bind=0.0.0.0:25577", "--create"],
+                vec!["validate", "--all", "--json"],
+            ] {
+                assert!(
+                    parse(program, &argv(&ok)).is_ok(),
+                    "expected {program:?} node config {ok:?} to succeed"
+                );
+            }
+            for rejected in [
+                vec!["launch"],
+                vec!["launch", "show"],
+                vec!["server"],
+                vec!["server", "get", "motd"],
+                vec!["properties"],
+            ] {
+                let err = parse(program, &argv(&rejected)).unwrap_err().to_string();
+                assert!(
+                    err.contains("velocity") && err.contains("show"),
+                    "expected {program:?} node config {rejected:?} error to list node targets and subcommands, got: {err}"
+                );
+            }
+        }
+
+        // Help output shows `[CONF]` and `[COMMAND]` in Usage, and single-tree subcommands once.
+        let mut mcpm = command(Program::Mcpm, ColorChoice::Never);
+        mcpm.build();
+        let server_cfg = mcpm
+            .find_subcommand_mut("config")
+            .expect("mcpm must expose config");
+        let cfg_help = server_cfg.render_long_help().to_string();
+        assert!(
+            cfg_help.contains("Usage: mcpm config [OPTIONS] [CONF] [COMMAND]"),
+            "unexpected config usage:\n{cfg_help}"
+        );
+        assert!(cfg_help.contains("Inspection:"));
+        assert!(cfg_help.contains("Editing:"));
+        assert!(cfg_help.contains("Output options:"));
+        assert!(cfg_help.contains("Config options:"));
+
+        let node_cfg = mcpm
+            .find_subcommand_mut("node")
+            .expect("mcpm must expose node")
+            .find_subcommand_mut("config")
+            .expect("mcpm node must expose config");
+        let node_cfg_help = node_cfg.render_long_help().to_string();
+        assert!(
+            node_cfg_help.contains("Usage: mcpm node config [OPTIONS] [CONF] [COMMAND]"),
+            "unexpected node config usage:\n{node_cfg_help}"
+        );
+    }
 }

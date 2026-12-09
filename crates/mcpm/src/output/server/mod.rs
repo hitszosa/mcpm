@@ -2,6 +2,7 @@
 
 pub(crate) mod add_loader;
 pub(crate) mod attach;
+pub(crate) mod config;
 pub(crate) mod exec;
 pub(crate) mod info;
 pub(crate) mod init;
