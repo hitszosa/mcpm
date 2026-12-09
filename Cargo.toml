@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/mcpm", "crates/kacco-lib", "crates/kacco", "crates/kaccod", "crates/kacco-exec", "crates/kacco-macros", "crates/kacco-rich"]
+members = ["crates/mcpm", "crates/kacco-lib", "crates/kacco", "crates/kaccod", "crates/kacco-exec", "crates/kacco-json", "crates/kacco-macros", "crates/kacco-rich"]
 resolver = "3"
 
 [workspace.package]
@@ -27,6 +27,7 @@ libc = { version = "0.2.190" }
 kacco-lib = { path = "crates/kacco-lib" }
 kacco = { path = "crates/kacco" }
 kacco-exec = { path = "crates/kacco-exec" }
+kacco-json = { path = "crates/kacco-json" }
 kacco-macros = { path = "crates/kacco-macros" }
 kacco-rich = { path = "crates/kacco-rich" }
 md-5 = { version = "0.10" }

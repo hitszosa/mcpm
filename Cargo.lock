@@ -1472,6 +1472,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kacco-json"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "url",
+]
+
+[[package]]
 name = "kacco-lib"
 version = "0.2.0"
 dependencies = [
