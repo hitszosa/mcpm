@@ -5,10 +5,12 @@
 
 use std::{fmt, num::NonZeroU16, str::FromStr};
 
+use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
 use super::parse_nonzero_port;
+use crate::local::managed::schema::{CustomFieldType, FieldType, SchemaNode, bind_auto_string};
 
 /// Canonical set of non-zero TCP ports represented as sorted, merged closed intervals.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +118,17 @@ impl FromStr for PortSet {
     }
 }
 
+/// Errors returned when parsing a [`PortSet`] specification.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PortSetError {
+    #[error("port range specification contains an empty segment")]
+    EmptySegment,
+    #[error("invalid port or range segment {segment:?} (expected 1..=65535 or START-END)")]
+    InvalidSegment { segment: String },
+    #[error("port range start {start} exceeds end {end}")]
+    InvertedRange { start: u16, end: u16 },
+}
+
 impl Serialize for PortSet {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
@@ -142,15 +155,25 @@ impl<'de> Deserialize<'de> for PortSet {
     }
 }
 
-/// Errors returned when parsing a [`PortSet`] specification.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum PortSetError {
-    #[error("port range specification contains an empty segment")]
-    EmptySegment,
-    #[error("invalid port or range segment {segment:?} (expected 1..=65535 or START-END)")]
-    InvalidSegment { segment: String },
-    #[error("port range start {start} exceeds end {end}")]
-    InvertedRange { start: u16, end: u16 },
+/// Schema descriptor for [`PortSet`], delegating validation directly to [`PortSet`]'s Serde
+/// [`Deserialize`] / [`FromStr`] codec.
+pub const PORT_SET_FIELD_TYPE: CustomFieldType = CustomFieldType {
+    name: "port_set",
+    enum_values: None,
+    bind_auto: bind_auto_string,
+    validate_value: validate_port_set_value,
+};
+
+impl SchemaNode for PortSet {
+    fn field_type() -> FieldType {
+        FieldType::Custom(&PORT_SET_FIELD_TYPE)
+    }
+}
+
+fn validate_port_set_value(value: &toml::Value) -> Result<()> {
+    PortSet::deserialize(value.clone())
+        .context("expected a comma-separated port list or ranges (e.g. \"25565-28000,30000\")")?;
+    Ok(())
 }
 
 #[cfg(test)]

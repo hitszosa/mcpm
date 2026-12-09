@@ -1,7 +1,6 @@
 //! Local client profile listing and column selection.
 
-mod columns;
-mod output;
+// Imports
 
 use std::{
     io::{self, Write},
@@ -12,13 +11,22 @@ use anyhow::{Context, Result};
 use clap::Args;
 use kacco_lib::local::{
     loader::LoaderKind,
-    mc::client::{MinecraftDirectory, MinecraftModLoader, MinecraftVersion},
+    mc::client::{MinecraftDirectory, MinecraftVersion},
 };
 use kacco_rich::rich;
-use thiserror::Error;
 
-use super::{input, output as client_output};
-use crate::help::{self, Help};
+use super::input;
+use crate::{
+    commands::CommandOutcome,
+    help::{self, Help},
+    output::{
+        self, OUTPUT_OPTIONS_HEADING, OutputFormat, TsvColumn, TsvColumnsArgs, TsvHeaderArgs,
+        client::{
+            self as client_output,
+            list::{self as list_output, ListColumn, ProfileEntry},
+        },
+    },
+};
 
 fn after_help() -> clap::builder::StyledStr {
     let client = &crate::program::roots().client;
@@ -28,7 +36,7 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - Profiles are reported as [normal](primary), [broken](warning), or [failed](warning) (when loader inspection fails, exiting non-zero).
-            - All columns (`index`, `name`, `state`, `loaders`, `detail`) are included unless filtered with `-C` or `--columns`.
+            - All columns (`index`, `name`, `state`, `loaders`, `detail`) are included unless filtered with `-C`, `--columns`, or `--column`.
             "
         ),
     );
@@ -39,7 +47,8 @@ fn after_help() -> clap::builder::StyledStr {
             - `{client} list`
             - `{client} list ~/.minecraft`
             - `{client} list -C NSL`
-            - `{client} --raw list --columns name,loaders`
+            - `{client} list --tsv -H --columns name,loaders`
+            - `{client} list --json`
             "
         ),
     );
@@ -48,7 +57,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [Console](primary) (terminal default): formatted profile list or selected columns.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows.
+            - [TSV](primary) (redirected stdout default, or `--tsv`): tab-separated rows; supports `-H`/`--headers`, `-C`, `--columns`, and `--column`.
+            - [JSON](primary) (`--json`): JSON array of profile objects on stdout.
             "
         ),
     );
@@ -66,47 +76,59 @@ pub(super) struct ListArgs {
     )]
     path: Option<PathBuf>,
     #[command(flatten)]
-    columns: columns::ColumnArgs,
+    columns: ListColumnArgs,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum State {
-    Normal,
-    Broken,
-    Failed,
+#[derive(Args, Debug)]
+struct ListColumnArgs {
+    #[command(flatten)]
+    header: TsvHeaderArgs,
+    /// Select list columns: I=index, N=name, S=state, L=loaders, D=detail.
+    #[arg(
+        short = 'C',
+        value_name = "COLUMNS",
+        value_parser = parse_letters,
+        help_heading = OUTPUT_OPTIONS_HEADING
+    )]
+    compact: Vec<String>,
+    #[command(flatten)]
+    tsv_columns: TsvColumnsArgs<ListColumn>,
 }
 
-#[derive(Debug)]
-struct Row {
-    name: String,
-    state: State,
-    loaders: Vec<MinecraftModLoader>,
-    detail: Detail,
-}
+impl ListColumnArgs {
+    fn headers(&self) -> bool {
+        self.header.headers
+    }
 
-#[derive(Debug)]
-enum Detail {
-    Description(String),
-    Failure(crate::diagnostics::ErrorReport),
-}
+    fn is_explicit(&self) -> bool {
+        !self.compact.is_empty() || self.tsv_columns.is_explicit()
+    }
 
-impl Detail {
-    fn summary(&self) -> &str {
-        match self {
-            Self::Description(value) => value,
-            Self::Failure(report) if report.message.is_empty() => "independent failures",
-            Self::Failure(report) => &report.message,
+    fn selected(&self) -> Vec<ListColumn> {
+        if !self.is_explicit() {
+            return ListColumn::DEFAULTS.to_vec();
         }
+        ListColumn::ALL
+            .iter()
+            .copied()
+            .filter(|column| {
+                self.tsv_columns.columns.contains(column)
+                    || self.tsv_columns.column.contains(column)
+                    || self.compact.iter().any(|s| s.contains(column.letter()))
+            })
+            .collect()
     }
 }
 
-#[derive(Debug, Error)]
-enum ListError {
-    #[error("failed to inspect mod loaders for {count} client profile(s)")]
-    LoaderInspection { count: usize },
+fn parse_letters(value: &str) -> Result<String, String> {
+    if value.is_empty() || !value.chars().all(|c| "INSLD".contains(c)) {
+        return Err("expected column letters INSLD".into());
+    }
+    Ok(value.to_owned())
 }
 
-pub(super) fn run(args: ListArgs) -> Result<()> {
+pub(super) fn run(args: ListArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("client list", list_output::MODE)?;
     let input = input::resolve(args.path)?;
     let directory = MinecraftDirectory::new(input.path)?;
     if input.inferred {
@@ -114,68 +136,54 @@ pub(super) fn run(args: ListArgs) -> Result<()> {
             &mut io::stderr().lock(),
             directory.path(),
             &crate::program::roots().client.command("list ."),
+            format,
         )
         .context("failed to write Minecraft root hint")?;
     }
-    let mut rows = Vec::new();
-    let mut failed = 0;
-    for version in directory.versions()? {
-        let name = version.name().to_owned();
-        let row = match version {
+    let mut entries = Vec::new();
+    let mut failed_diagnostics = Vec::new();
+    for (idx, version) in directory.versions()?.into_iter().enumerate() {
+        let index = idx + 1;
+        let entry = match version {
             MinecraftVersion::Normal(normal) => match normal.mod_loaders(LoaderKind::ALL) {
-                Ok(loaders) => {
-                    let detail = if loaders.is_empty() {
-                        if normal.is_modded() {
-                            "unrecognized"
-                        } else {
-                            "vanilla"
-                        }
-                    } else {
-                        ""
-                    };
-                    Row {
-                        name,
-                        state: State::Normal,
-                        loaders,
-                        detail: Detail::Description(detail.to_owned()),
-                    }
-                }
+                Ok(loaders) => ProfileEntry::from_normal(index, &normal, &loaders),
                 Err(error) => {
-                    failed += 1;
-                    Row {
-                        name,
-                        state: State::Failed,
-                        loaders: Vec::new(),
-                        detail: Detail::Failure(crate::diagnostics::ErrorReport::capture(&error)),
-                    }
+                    let error_json = crate::diagnostics::to_error_json(&error);
+                    let entry = ProfileEntry::from_failed(index, &normal, error_json);
+                    failed_diagnostics.push((entry.name.clone(), error));
+                    entry
                 }
             },
-            MinecraftVersion::Broken(broken) => Row {
-                name,
-                state: State::Broken,
-                loaders: Vec::new(),
-                detail: Detail::Failure(crate::diagnostics::ErrorReport::capture_std(
-                    broken.error(),
-                )),
-            },
+            MinecraftVersion::Broken(broken) => ProfileEntry::from_broken(index, &broken),
         };
-        rows.push(row);
+        entries.push(entry);
     }
-    for row in &rows {
-        if let Detail::Failure(error) = &row.detail {
+    let selected = args.columns.selected();
+    let explicit_columns = args.columns.is_explicit().then_some(selected.as_slice());
+    let model = list_output::Output {
+        entries: &entries,
+        explicit_columns,
+    };
+    let mut stdout = io::stdout().lock();
+    output::render_table(
+        &mut stdout,
+        &model,
+        format,
+        &selected,
+        args.columns.headers(),
+    )
+    .context("failed to write client list")?;
+    stdout.flush().context("failed to flush client list")?;
+
+    if failed_diagnostics.is_empty() {
+        return Ok(CommandOutcome::Completed);
+    }
+    if format != OutputFormat::Json {
+        for (name, error) in failed_diagnostics {
             crate::diagnostics::error(
-                &error
-                    .clone()
-                    .into_error()
-                    .context(format!("failed to inspect client profile {:?}", row.name)),
+                &error.context(format!("failed to inspect client profile {name:?}")),
             );
         }
     }
-    let mut stdout = io::stdout().lock();
-    output::write_list(&mut stdout, &rows, &args.columns).context("failed to write client list")?;
-    stdout.flush().context("failed to flush client list")?;
-    if failed > 0 {
-        return Err(ListError::LoaderInspection { count: failed }.into());
-    }
-    Ok(())
+    Ok(CommandOutcome::Exited(1))
 }

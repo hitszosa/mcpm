@@ -234,7 +234,9 @@ pub(crate) async fn launch_server_workspace(
         );
     }
     for warning in prepared.warnings {
-        sender.send(LaunchEvent::Warning(warning)).await?;
+        sender
+            .send(LaunchEvent::Warning(LaunchWarning::JvmOverride(warning)))
+            .await?;
     }
     let prepared = PreparedLaunch {
         server: req.server,

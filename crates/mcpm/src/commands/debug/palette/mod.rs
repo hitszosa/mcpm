@@ -1,14 +1,16 @@
-//! Palette mode selection; raw output intentionally has no content.
+//! Palette preview mode selection (`TUI`, `Console`, and `JSON`).
 
-use std::io;
+use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 use clap::Args;
 use kacco_rich::rich;
 
-use crate::{help::Help, terminal};
+use crate::{
+    help::Help,
+    output::{self, OutputFormat, debug::palette},
+};
 
-mod output;
 mod tui;
 
 fn after_help() -> clap::builder::StyledStr {
@@ -18,6 +20,7 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - Displays 8 ordinary colors, 8 bright colors, and the default foreground in Normal, Bold, and Dim styles.
+            - Reports active Console and TUI theme semantic role mappings.
             - Colors follow the active terminal palette; `NO_COLOR` disables colors.
             "
         ),
@@ -27,8 +30,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [TUI](primary) (terminal default): interactive scrollable preview with `crossterm` color names (`Up`/`Down`/`j`/`k`, `PageUp`/`PageDown`, `Home`/`End`, `q`/`Esc`).
-            - [Console](primary) (`--no-ui`): prints `owo-colors` expressions with the same samples.
-            - [Raw](primary) (`--raw` or redirected stdout): produces no output.
+            - [Console](primary) (`--console` or redirected stdout): visual `owo-colors` samples on TTY, or plain ANSI-free color and theme diagnostic listing on redirected stdout.
+            - [JSON](primary) (`--json`): structured color capability, 17-color table, and active theme role mapping object on stdout.
             "
         ),
     );
@@ -37,19 +40,19 @@ fn after_help() -> clap::builder::StyledStr {
 
 #[derive(Args, Debug)]
 #[command(after_help = after_help())]
-pub(super) struct PaletteArgs {
-    /// Print the palette to the console instead of opening the interactive TUI.
-    #[arg(short = 'N', long)]
-    no_ui: bool,
-}
+pub(super) struct PaletteArgs {}
 
-pub(super) fn run(args: PaletteArgs) -> Result<()> {
-    if terminal::is_raw() || !terminal::stdout_is_tty() {
-        return Ok(());
-    }
-    if !args.no_ui && terminal::stderr_is_tty() {
-        tui::run().context("failed to display the palette TUI")
-    } else {
-        output::write(&mut io::stdout().lock()).context("failed to write the console palette")
+pub(super) fn run(_args: PaletteArgs) -> Result<()> {
+    let format = output::resolve("debug palette", palette::MODE)?;
+    match format {
+        OutputFormat::Tui => tui::run().context("failed to display the palette TUI"),
+        OutputFormat::Console | OutputFormat::Json => {
+            let model = palette::Output::capture();
+            let mut stdout = io::stdout().lock();
+            output::render_console_json(&mut stdout, &model, format)
+                .context("failed to write the palette output")?;
+            stdout.flush().context("failed to flush the palette output")
+        }
+        OutputFormat::Tsv => unreachable!("debug palette does not support tsv"),
     }
 }

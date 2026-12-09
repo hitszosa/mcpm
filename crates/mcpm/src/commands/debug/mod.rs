@@ -41,15 +41,15 @@ impl DebugArgs {
 
 #[derive(Subcommand, Debug)]
 enum DebugCommand {
-    /// Show the installed version and a quick start for managing Minecraft servers (Console, Raw).
+    /// Show the installed version and a quick start for managing Minecraft servers (Console, JSON).
     Hello,
-    /// Preview the 16 terminal colors and default foreground (TUI, Console, Raw).
+    /// Preview the 16 terminal colors, default foreground, and active theme roles (TUI, Console, JSON).
     Palette(palette::PaletteArgs),
-    /// Print long help for the root, every command group, and every command (Console, Raw).
+    /// Print long help for the root, every command group, and every command (Console, JSON).
     AllHelp,
-    /// Acquire and hold mcpm locks for concurrency debugging (Console, Raw).
+    /// Acquire and hold mcpm locks for concurrency debugging (Console, JSON).
     Lock(lock::LockArgs),
-    /// Verify the running installation and SHA-256 of all files listed in its release manifest (Console, Raw).
+    /// Verify the running installation and SHA-256 of all files listed in its release manifest (Console, TSV, JSON).
     Validate(validate::ValidateArgs),
 }
 
@@ -57,12 +57,13 @@ pub(crate) fn run(
     args: DebugArgs,
     ssh: crate::ssh::SshArgs,
     program: crate::program::Program,
-) -> Result<()> {
-    match args.command {
+) -> Result<crate::commands::CommandOutcome> {
+    let result = match args.command {
         DebugCommand::Hello => hello::run(),
         DebugCommand::Palette(args) => palette::run(args),
         DebugCommand::AllHelp => all_help::run(program),
         DebugCommand::Lock(args) => lock::run(args, ssh),
-        DebugCommand::Validate(args) => validate::run(args),
-    }
+        DebugCommand::Validate(args) => return validate::run(args),
+    };
+    result.map(|()| crate::commands::CommandOutcome::Completed)
 }

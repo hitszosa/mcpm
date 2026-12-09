@@ -10,7 +10,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
-use crate::terminal as policy;
+use crate::output as policy;
 
 pub(super) fn run() -> io::Result<()> {
     let mut screen = Screen::new()?;
@@ -176,31 +176,16 @@ impl Drop for Screen {
     }
 }
 
-fn colors() -> [Color; 17] {
-    [
-        Color::Black,
-        Color::DarkGrey,
-        Color::DarkRed,
-        Color::Red,
-        Color::DarkGreen,
-        Color::Green,
-        Color::DarkYellow,
-        Color::Yellow,
-        Color::DarkBlue,
-        Color::Blue,
-        Color::DarkMagenta,
-        Color::Magenta,
-        Color::DarkCyan,
-        Color::Cyan,
-        Color::Grey,
-        Color::White,
-        Color::Reset,
-    ]
+fn colors() -> Vec<Color> {
+    crate::output::debug::palette::canonical_colors()
+        .into_iter()
+        .map(|entry| entry.color.tui())
+        .collect()
 }
 
 fn style(color: Color, variant: u16) -> ContentStyle {
     let mut style = ContentStyle::new();
-    if policy::stdout_color_enabled() {
+    if policy::stderr_color_enabled() {
         style.foreground_color = Some(color);
     }
     match variant {

@@ -1,25 +1,31 @@
 //! CLI adapter for selecting and explicitly caching whole mod archives and metadata.
 
-use kacco_lib::local::cache::mods::ModsCacheSelection;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
-
-use crate::cli::mirror::MirrorArgs;
-use crate::commands::source_support::SourcesArgs;
-use crate::commands::supports::mods::{
-    cache::{
-        self,
-        args::WriteArgs,
-        output::{DisplayArgs, Presentation},
-    },
-    loaders::LoaderArgs,
-    selection::{self, ItemArgs},
-};
-use crate::help::Help;
 use kacco::operations::mods::loading::selection::SelectionInput;
+use kacco_lib::local::cache::mods::ModsCacheSelection;
 use kacco_rich::rich;
+
+use crate::{
+    cli::mirror::MirrorArgs,
+    commands::{
+        CommandOutcome,
+        source_support::SourcesArgs,
+        supports::mods::{
+            cache::{
+                self,
+                args::WriteArgs,
+                output::{DisplayArgs, Presentation},
+            },
+            loaders::LoaderArgs,
+            selection::{self, ItemArgs},
+        },
+    },
+    help::Help,
+    output,
+};
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -44,8 +50,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): per-stage progress and a summary; `--details` adds per-file records.
-            - [Raw](primary) (`--raw` or redirected stdout): NDJSON, one JSON object per selected file.
+            - [Console](primary) (default on TTY and non-TTY): per-stage progress on interactive TTYs and a summary (`--details` adds per-file records); plain uncolored text when redirected.
+            - [JSON](primary) (`--json`): JSON object with `files` (full per-file records), `selection_errors`, and `summary`.
             "
         ),
     );
@@ -75,7 +81,8 @@ pub(super) struct CacheArgs {
     loaders: LoaderArgs,
 }
 
-pub(super) fn run(args: CacheArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+pub(super) fn run(args: CacheArgs, ssh: crate::ssh::SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("mods cache", output::mods::cache::MODE)?;
     let selected = args.items.read()?;
     selection::ensure_non_empty(&selected)?;
     let selection = SelectionInput::from_selection(selected)?;
@@ -92,7 +99,7 @@ pub(super) fn run(args: CacheArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
     let mirror_overrides = args.mirror.mirror_overrides()?;
     crate::commands::execution::Runtime::new()?.block_on(async {
         let executor = crate::commands::supports::mods::target::executor(&mut scope, ssh).await?;
-        let output = Presentation::new(args.display);
+        let output = Presentation::new(args.display, format);
         cache::run(
             &executor,
             scope,

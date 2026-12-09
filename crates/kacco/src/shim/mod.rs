@@ -446,6 +446,18 @@ pub async fn serve() -> Result<()> {
     result
 }
 
+/// Best-effort read-only check whether a managed shim currently holds `running.lock` for `server`.
+/// Never creates directories, performs IPC, or fails the caller.
+pub(crate) fn is_running_best_effort(server: &Path) -> bool {
+    let Ok(directory) = existing_run_directory(server) else {
+        return false;
+    };
+    let Some(directory) = directory else {
+        return false;
+    };
+    is_running(&directory).unwrap_or(false)
+}
+
 /// Verifies that no active or unmanaged shim is present without creating `<meta_dir>/run`
 /// or writing any files.
 pub(crate) fn ensure_inactive_readonly(server: &Path) -> Result<()> {

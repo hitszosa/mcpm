@@ -69,6 +69,7 @@ max_consecutive = 5
 # [cluster]
 # portRange = "30000-31000"             # Port pool for managed servers with port = "auto"
 # autoStart = true                      # Default true: launch stopped managed servers automatically
+# overrideAuth = false                  # Default false: pass parent authlib-injector.apiUrl (-A) when starting managed servers
 # onStop = "owned"                      # Default "owned": "keep" | "owned" | "always"
 # host = "127.0.0.1"                    # Default host written to velocity.toml [servers]
 # try = ["lobby"]                       # Optional connection fallback order

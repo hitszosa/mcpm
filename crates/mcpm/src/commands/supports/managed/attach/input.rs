@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use crate::display::attach::MAX_INPUT_BYTES;
+use super::ui::MAX_INPUT_BYTES;
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyEvent};
 #[cfg(windows)]

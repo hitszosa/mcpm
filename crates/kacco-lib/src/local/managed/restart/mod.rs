@@ -3,6 +3,7 @@
 mod cel;
 mod engine;
 mod model;
+pub mod schema;
 
 pub use cel::{CelCompileError, CelEvalError};
 pub use engine::{

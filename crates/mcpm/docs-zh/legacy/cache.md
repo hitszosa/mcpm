@@ -2,44 +2,42 @@
 
 # Mod 缓存管理
 
-`mcpm-tools cache` 显式管理 `~/.mcpm/cache/mods` 中的内容和具名 metadata。
+`mcpm-tools cache` 显式管理 `~/.mcpm/cache/mods` 中的内容和具名 metadata（支持通过 `--ssh` 经 `kaccod` 在远端主机执行）。
 
 - 一个条目由完整的 64 位小写十六进制 BLAKE3 标识；相同内容只保存一次。
 - `meta`、`ident` 是两个 metadata 名字，分别保存 Loader 声明和来源匹配。
 - `import` 只存内容，不计算、刷新或读取这两个 metadata。
-- `mods info/list` 和 `mods source identify` 默认只读查询缓存；显式写入也可使用
-  [`mods cache`](../mods/cache.md) 或 [`server mods cache`](../server/mods.md#mcpm-mods-cache)。
-- 缓存管理在本地执行。所有命令支持 Console、Raw；`--raw` 或非 TTY stdout 使用 Raw。
-- Raw 的 `list`、`info` 和简单操作结果采用 TSV；refresh 成功时无输出，退出码为 0。
+- `mods info/list` 和 `mods source identify` 默认只读查询缓存；显式写入也可使用 [`mods cache`](../mods/cache.md) 或 [`server mods cache`](../server/mods.md#mcpm-mods-cache)。
 
 ## 命令
 
 ```sh
 mcpm-tools cache init --directory /path/to/cache
 mcpm-tools cache import example.jar another.jar
-mcpm-tools cache import example.jar --mode hard-link
+mcpm-tools cache import example.jar --mode hard-link --json
 mcpm-tools cache list
-mcpm-tools cache list --columns blake3,size,metadatas
-mcpm-tools cache list --details
+mcpm-tools cache list --tsv -H --columns blake3,size,metadatas
+mcpm-tools cache list --details --json
 mcpm-tools cache info HASH1 HASH2 --columns blake3,status,metadatas
-mcpm-tools cache info --all
-printf '%s\n' HASH1 HASH2 | mcpm-tools cache info
+mcpm-tools cache info --all --json
+printf '%s\n' HASH1 HASH2 | mcpm-tools cache info --tsv -H
 mcpm-tools cache refresh HASH1 HASH2 meta --loaders fabric,forge
 mcpm-tools cache refresh HASH1 ident --source modrinth --source curseforge
-mcpm-tools cache refresh --all meta
+mcpm-tools cache refresh --all meta --json
 mcpm-tools cache refresh --all meta --parallelism 4
 mcpm-tools cache refresh --all ident --details
 mcpm-tools cache refresh HASH1 meta --short
 printf '%s\n' HASH1 HASH2 | mcpm-tools cache refresh ident
 mcpm-tools cache verify HASH1 HASH2
-mcpm-tools cache verify --all
-mcpm-tools cache verify --all --parallelism 4
+mcpm-tools cache verify --all --tsv -H
+mcpm-tools cache verify --all --autoremove --tsv -H --columns blake3,status,reason,removal
+mcpm-tools cache verify --all --parallelism 4 --json
 mcpm-tools cache verify --all --details
 mcpm-tools cache verify --all --autoremove
 mcpm-tools cache export HASH1 restored.jar another-copy.jar
 mcpm-tools cache remove HASH1
-mcpm-tools cache remove --all
-mcpm-tools cache rebuild-index
+mcpm-tools cache remove --all --yes --json
+mcpm-tools cache rebuild-index --json
 ```
 
 | 命令 | 行为 |
@@ -55,133 +53,165 @@ mcpm-tools cache rebuild-index
 | `remove [HASH]...` | 删除选中内容及其受管理的 metadata；`--all` 选择整个库存 |
 | `rebuild-index` | 从验证通过的内容重建可选 imohash 索引 |
 
-`--directory PATH` 可放在 mods 子命令前后。指定目录必须已初始化；默认目录不存在或为空时初始化。
-目录格式为 version 3；拒绝非空无标记目录、损坏 manifest 和不兼容版本，不自动迁移旧目录。
+`--directory PATH` 可放在 cache 子命令前后。指定目录必须已初始化；默认目录不存在或为空时初始化。目录格式为 version 3；拒绝非空无标记目录、损坏 manifest 和不兼容版本，不自动迁移旧目录。
 
 ## Stash 缓存保护
 
 - 服务器 `.mcpm/stash/blob` 保存快照依赖的内容，不应手动管理；删除或修改内容可能导致 stash 无法使用。
-- `init`、`import`、`refresh meta/ident`、`remove`、`rebuild-index` 和 `verify --autoremove`
-  在识别到 stash 缓存后于执行前拒绝，即使选择为空或本次可能只会复用已有内容。
-- `list`、`info`、普通 `verify` 及导出到 stash 缓存之外仍可使用。
-  导出到另一服务器 stash 缓存也会在本次任何导出前被拒绝。
+- `init`、`import`、`refresh meta/ident`、`remove`、`rebuild-index` 和 `verify --autoremove` 在识别到 stash 缓存后于执行前拒绝，即使选择为空或本次可能只会复用已有内容（`stdout` 保持 0 字节，`stderr` 输出错误，退出码 `1`）。
+- `list`、`info`、普通 `verify` 及导出到 stash 缓存之外仍可使用。导出到另一服务器 stash 缓存也会在本次任何导出前被拒绝。
 - `--no-protect-stash` 显式绕过保护，可放在子命令前后；缓存自身校验和原有导出限制仍然生效。
-- 同时检查传入路径和解析后的路径，覆盖相对路径、符号链接别名和尚未创建的缓存目录。
-  缺失路径的大小写变体保守保留；大小写敏感文件系统上的不同已有目录通过原生文件身份区分。
-  服务器的 `server.json` 条目存在即保留其固定 stash 缓存位置，即使 metadata 损坏；子路径也受保护。
-  这是本地路径检查，不是文件系统访问控制，无法发现无关联的反向符号链接引用，也不阻止其他进程在检查后替换路径。
+- `remove --all` 仅在交互式 `Console (Interactive)` 模式下于 `stderr` 弹出 `[y/N]` 确认（用户拒绝则不删除任何条目并返回 `0`）；非交互 `Console (Plain)` 或 `--json` 模式未传 `--yes` 时立即报错并返回 `1`。`--yes` 不绕过 stash 保护。
 
 ## 输入与列选择
 
-- `info`、`verify`、`refresh`、`remove` 合并参数与重定向 stdin；每个非空行是一个完整 HASH。
-- 参数在前，stdin 在后；按首次出现的顺序去重，不使用 `--all` 时合并后至少需要一个 HASH。
-- `info`、`verify`、`refresh`、`remove` 支持 `--all`，按 BLAKE3 顺序选择完整缓存清单，
-  包括孤立 metadata 和异常内容类型；与 HASH 参数及非空 stdin 输入互斥。
-  空缓存成功结束，不处理任何条目。选取条目不解释 metadata 内容。
-  info 可以展示孤立 metadata 和异常类型；refresh 遇到无法处理的条目时停止，verify 继续校验全部选中条目。
-- refresh、verify 使用 `--all` 时，可用 `--parallelism COUNT` 控制同时处理的条目数量，默认 `10`。
-  COUNT 必须为正整数，设为 `1` 即顺序处理；显式 HASH 输入仍顺序处理。
-  输出保持选择顺序（`--all` 时为 BLAKE3 顺序），不受任务完成先后影响。info 不接受该参数。
-  refresh 单个条目内的来源仍按顺序执行，避免同一条目的来源并发写入。
+- `info`、`verify`、`refresh`、`remove` 合并参数与重定向 stdin；每个非空行是一个完整 HASH。参数在前、stdin 在后，按首次出现顺序去重；不使用 `--all` 时合并后至少需要一个 HASH。
+- `info`、`verify`、`refresh`、`remove` 支持 `--all`，按 BLAKE3 顺序选择完整缓存清单，包括孤立 metadata 和异常内容类型；与 HASH 参数及非空 stdin 输入互斥。空缓存成功结束，不处理任何条目。
+- `refresh`、`verify` 使用 `--all` 时，可用 `--parallelism COUNT` 控制同时处理的条目数量，默认 `10`（`1` 为顺序处理；显式 HASH 输入仍顺序处理）。输出保持选择顺序（`--all` 时为 BLAKE3 顺序）。
 - `refresh` 的 HASH 放在 `meta` 或 `ident` 前面。
-- 列可通过 `--columns A,B`、重复 `--column A` 和 `-C BFSHTM` 合并选择；显式选择覆盖默认列。
-- `list` 默认只有 `blake3`。只有选择 `metadatas` 列时，才展示条目的 metadata。
-  `--details` 在没有显式列选择时启用所有列。
-- Console 单字段时每项一行，显式选择的字段标签只在顶部显示一次；默认 BLAKE3 没有标签。
-  多字段时按字段组逐行显示标签和值，条目之间留一个空行。超过 80 个条目时先用 Y/n 确认，回车默认继续。
-  Metadatas 列通过共享 Display 展示 metadata 状态及完整详情。
-  Loader 声明沿用 `mods info` 的展示格式：明确未识别的 Loader 也会显示，未检查的 Loader 不显示。
-- Raw 的 `list`、`info` 共用列定义与 TSV 渲染，每个条目一行；Metadatas 单元格只列排序后的名字，
-  不解释快照。字段使用反斜杠转义控制字符及字面反斜杠。
-  默认无表头，`--headers` 输出一次表头；该参数不影响 Console 和 refresh。
-- `info` 默认全部列；Console 展示每个选中 metadata 的状态和完整详情，来源匹配按字段组展示。
-  Raw 只列 metadata 名字。
+- 仅支持 TSV 的 3 条子命令（`list`、`info`、`verify`）在 `Output options` 下暴露 `-H`/`--headers`、`--columns` 与 `--column`。
+- `list` 与 `info` 可组合使用 `--columns A,B`、重复 `--column A` 和 `-C BFSHTM`；显式选择覆盖默认列。`list` 默认只有 `blake3`（`--details` 启用全部 6 列）；`info` 默认全部 6 列。
+- 6 条写/维护子命令（`init`、`import`、`refresh`、`export`、`remove`、`rebuild-index`）不支持 TSV，也不提供 `-H`/`--headers`、`--columns` 或 `--column` 选项。
 
 | 列 | `-C` | 含义 |
 | --- | --- | --- |
-| `blake3` | B | 条目内容 ID |
-| `file` | F | 缓存内容路径，不是原始导入文件名 |
-| `size` | S | 实际内容文件的字节大小 |
-| `sha256` | H | 有效 meta 已保存的 SHA-256；缺失时为空，不临时计算 |
-| `status` | T | 内容结构状态；Console 在不可用时同时显示原因 |
-| `metadatas` | M | Raw 列排序后的名字；Console 展示已知名字的状态和完整详情，其他名字只显示存在 |
+| `blake3` | `B` | 完整 64 位小写十六进制 BLAKE3 内容 ID |
+| `file` | `F` | 目标主机上的缓存内容路径，不是原始导入文件名 |
+| `size` | `S` | 实际内容文件的字节大小（无普通文件时 TSV 为空串） |
+| `sha256` | `H` | 有效 `meta` 已保存的 SHA-256；缺失时为空，不临时计算 |
+| `status` | `T` | 内容结构状态（`available`、`not_found` 或 `unavailable`）；Console 在不可用时同时显示原因 |
+| `metadatas` | `M` | TSV：逗号分隔的 metadata 名字（不解码内容）；Console 与 JSON（选中时）：已知名字的状态和完整解码详情 |
 
-内容结构的 `available` 仅表示普通内容文件存在；`not_found` 表示没有内容文件。
-完整内容身份由 `verify` 检查。meta、ident 各自的状态独立，缺失或损坏不会使完整内容验证失败。
-`--structure-only` 只检查普通内容文件的存在，不能发现同尺寸内容损坏。
+内容结构的 `available` 仅表示普通内容文件存在；`not_found` 表示没有内容文件。完整内容身份由 `verify` 检查。`meta`、`ident` 各自的状态独立，缺失或损坏不会使完整内容验证失败。`--structure-only` 只检查普通内容文件的存在，不能发现同尺寸内容损坏。
 
 ## 校验行为
 
-- 默认只展示校验失败的条目（`unavailable` 或 `not_found`）；`--details` 在 Console 和 Raw 中
-  都包含 `available` 条目，结果保持选择顺序。
-- 单个条目失败不终止校验；每个错误通过 stderr 展示完整错误链。
-  所有条目处理完毕后，只要存在校验失败，退出码就非 0。
-- `--autoremove` 使用与 `remove` 相同的行为，删除校验失败条目的内容及关联 metadata。
-  校验通过的条目、已导出的副本及外部硬链接保留。删除失败会报告错误并继续校验，不递归删除异常目录。
-- `--structure-only` 同样决定 `--autoremove` 使用的校验方式，不能发现内容损坏。
-- stderr 为终端时显示进度条，按完成校验及可选删除的条目推进；`--raw` 关闭进度条。
-  仅重定向 stdout 时，stderr 若仍为终端则继续显示进度。
-- 最后通过 stderr 汇总已校验、通过、失败的条目数；启用 `--autoremove` 时还统计已删除、
-  已不存在、删除失败的条目数。删除成功的条目仍计入校验失败。
-- `--headers` 在第一条展示的结果前输出一次 Raw TSV 表头；所有结果都隐藏时不输出表头。
+- 默认只展示校验失败的条目（`unavailable` 或 `not_found`）；`--details` 在 `Console`、`TSV` 和 `JSON` 中均包含 `available` 条目，结果保持选择顺序。
+- 单个条目失败不终止校验。只要存在任何校验失败，命令在向 `stdout` 输出完整校验报告后以退出码 `1` 退出（含 `--autoremove` 已删除的失败条目）。
+- `--autoremove` 删除校验失败条目的内容及关联 metadata，保留校验通过条目、已导出副本及外部硬链接。
+- 进度条遵循全局策略 B（`Console` 模式或未显式指定格式自动落入 `TSV` 且 `stderr` 为非 `dumb` 终端时在 `stderr` 显示；显式 `--tsv`、一切 `JSON` 模式、重定向 `stderr` 或 `TERM=dumb` 时禁用）。
+- `Console` 模式下，检出条目与末尾统计汇总（`Verification: ...` / `Autoremove: ...`）输出到 `stdout`，逐项错误链同时报告到 `stderr`。`TSV` 模式下 `stdout` 仅输出纯 TSV 行，统计汇总与逐项错误输出到 `stderr`。`JSON` 模式下即使存在条目失败，`stderr` 也保持 0 字节，所有统计与错误均包含在 `stdout` JSON 对象中。
 
 ## 刷新行为
 
-- Console 选中超过 3 个条目时默认 short；数量以参数与 stdin 合并去重后的 HASH 数量，
-  或 `--all` 选中的缓存条目数量为准。
-- short 每条一行，只展示完整 BLAKE3 和 `success` / `failed`。
-  复用已有结果、查询成功但未匹配均算成功；错误详情仍输出到 stderr。
-- 不超过 3 个条目时，Console 默认详细展示，先用与 info 相同的字段组展示 BLAKE3、Status、File，
-  再展示 Loader 或来源详情。Status 表示缓存内容状态，与某个来源是否匹配独立。
-- `--details` 强制详细展示，`--short` 强制 short，两者互斥。
-  这两个参数和 `--all` 可放在 meta/ident 前后；HASH 参数须放在子命令前。
-- Raw（包括 stdout 重定向）成功时无输出，退出码为 0；`--headers` 不生效。
-  `--details`、`--short` 在 Raw 中也不影响输出。刷新后的缓存可用 info 或 list 查询。
-- 错误统一经共享错误渲染器输出到 stderr，保留每层 `caused by:` 上下文，退出码非 0。
-- meta 默认选中 forge、fabric、neoforge；`--loaders A,B` 与重复的 `--loader A` 可以组合，
-  两种形式都接受逗号分隔。显式选中后只使用所选 Loader。
-- 当前版本的识别和成功未识别结果会复用；`--force` 强制重新识别所选 Loader。
-  收齐选中结果后一起发布，保留未选中的当前结果；失败保留原快照。
-- ident 默认依次选中 modrinth、curseforge；使用 `--sources A,B` 或重复 `--source A` 指定。
-  `curseforge@KEY` 使用官方 API；同一来源只能选择一次。
-- 来源只保存验证通过的成功匹配；未匹配不形成负缓存。`--force` 跳过已有匹配的复用，
-  查询错误或没有匹配时仍保留此前成功记录。
-  多个候选均通过校验、无法唯一确定匹配时，按未匹配处理。
-- Console ident 详细模式逐来源报告本次结果：`reused` 表示复用已有匹配、没有请求来源；`matched` 表示
-  查询得到匹配且验证后存储；`unmatched` 表示查询成功但没有匹配，不存储该结果。
-- Console ident 详细模式按来源分组列出字段，展示本次结果与已保存的匹配详情。
-  所有来源均未匹配且没有此前成功记录时，不创建 ident 快照；Console 显示 `Stored matches: none`。
-- Console 中未匹配的来源仍可能显示保留下来的旧匹配；本次未匹配不会删除已保存的匹配。
-- 一个 HASH 的来源按选择顺序写入；后续来源失败时，前面完成的写入保留。
-- 条目失败后停止启动它之后的新任务；已在执行的任务会收尾，期间仍可能完成写入。
-  输出到选择顺序中的首个失败条目为止；成功写入保留，不回滚批次。
+- `Console` 模式（含终端 `Interactive` 与非终端 `Plain`）在选中超过 3 个条目时默认使用 `short`（`<blake3>  <status>`，阈值可在 `frontend/cli.toml` 通过 `cache_refresh_short_threshold` 配置），不超过 3 条时默认 `details`；可用 `--short` / `--details` 覆盖。
+- `Interactive` 与 `Plain` 两种 `Console` 均在末尾固定输出汇总行（`Refresh (meta): ...` / `Refresh (ident): ...`），包括空的 `--all` 选择。
+- `meta` 默认选中 `forge`、`fabric`、`neoforge`；`--loaders` / `--loader` 选择子集，`--force` 强制重新识别。
+- `ident` 默认依次选中 `modrinth`、`curseforge`；`--sources` / `--source` 选择子集（`curseforge@KEY` 使用官方 API；输出中会对密钥脱敏），仅保存验证通过的唯一正匹配，`--force` 跳过复用。
+- 条目失败后停止启动其后的新任务；在途任务收尾且已完成写入保留，不回滚批次。若存在条目失败，`JSON` 向 `stdout` 输出完整报告、`stderr` 保持 0 字节并以退出码 `1` 退出；`Console` 将逐条错误链写入 `stderr`、`stdout` 输出条目与汇总并以退出码 `1` 退出。
 
-## 导入、导出及 Raw 回执
+## 传输策略
 
-- 导入、导出按输入顺序逐项执行；每成功一项输出一条记录，首个失败后停止。
-- `--mode copy` 默认复制；`hard-link` 要求硬链接；`prefer-hard-link` 只在文件系统不支持时回退复制。
-- 导入已有合法对象时直接复用，不替换内容，不关联或保护另一份独立源文件。
-- 硬链接共享内容与写保护。更新时写新文件再替换自己的文件名，避免原地修改。
-- 导出不覆盖，不创建父目录；删除缓存不影响已导出的副本或硬链接。
-- TSV 字段使用反斜杠转义控制字符及字面反斜杠。空 method 表示复用、没有发生传输。
+- `import`、`export` 按输入顺序逐项执行；首个失败后停止，已完成写入保留。
+- `--mode copy` 默认复制；`hard-link` 要求硬链接；`prefer-hard-link` 仅在文件系统不支持时回退复制。
+- 硬链接共享内容与写保护；导出不覆盖也不创建父目录；删除缓存不影响已导出副本或硬链接。
+- 中途某项失败时，`Console` 保留此前已刷出到 `stdout` 的回执并将错误写入 `stderr`（退出码 `1`）；`JSON` 保持 `stdout` 为 0 字节并向 `stderr` 输出单行 `{"error": ...}` JSON 对象（退出码 `1`），磁盘上已完成写入仍保留。
 
-| 操作 | TSV 字段（依次） |
-| --- | --- |
-| `init` | directory, version |
-| `import` | blake3, file, published, method |
-| `export` | blake3, destination, method |
-| `verify` | blake3, status, reason |
-| `remove` | blake3, removed |
-| `rebuild-index` | indexed |
+## 输出模式
 
-verify 回执只展示状态；错误详情统一经 stderr 的错误链渲染器输出。
-TSV 中保留 `reason` 字段，值为空。
+全局 `Output options`、优先级链与错误格式见 [README](../README.md)。
+
+| 子命令 | 支持模式 | 终端默认（TTY） | 重定向默认（非 TTY） | 受 `cli.toml` `non_tty_format` 影响 | JSON 顶层形态 |
+| --- | --- | --- | --- | --- | --- |
+| `cache init` | `console`, `json` | `console` | `console`（Plain） | 否 | Object |
+| `cache import` | `console`, `json` | `console` | `console`（Plain） | 否 | Array |
+| `cache list` | `console`, `tsv`, `json` | `console` | `tsv` | 是 | Array |
+| `cache info` | `console`, `tsv`, `json` | `console` | `tsv` | 是 | Array |
+| `cache refresh meta` | `console`, `json` | `console` | `console`（Plain） | 否 | Object |
+| `cache refresh ident` | `console`, `json` | `console` | `console`（Plain） | 否 | Object |
+| `cache verify` | `console`, `tsv`, `json` | `console` | `tsv` | 是 | Object |
+| `cache export` | `console`, `json` | `console` | `console`（Plain） | 否 | Array |
+| `cache remove` | `console`, `json` | `console` | `console`（Plain） | 否 | Array |
+| `cache rebuild-index` | `console`, `json` | `console` | `console`（Plain） | 否 | Object |
+
+- 对任意 `cache` 子命令请求 `--tui`，或对 6 条写/维护子命令（`init`、`import`、`refresh`、`export`、`remove`、`rebuild-index`）请求 `--tsv`（或 `MCPM_FORMAT=tsv`），会在连接 Host 前立即报错并以退出码 `2` 退出。
+- **退出码**：全部成功（含空 `--all` 与取消交互确认）退 `0`；运行时/I/O/SSH/Stash 保护错误或 `verify` / `refresh` 存在失败条目退 `1`；参数语法、互斥冲突或不支持的格式退 `2`。
+
+### Console
+
+- **`Interactive`（TTY）**：启用主题配色与 Loader/Source 语义色，`verify` 按策略 B 在 `stderr` 显示进度条，`list`（> 80 条）与 `remove --all` 允许交互确认。
+- **`Plain`（非 TTY）**：严格无 ANSI 逃逸序列、无进度条、无交互提问（`list` 直接全量输出，`remove --all` 必须传 `--yes`），且绝不截断 64 位 BLAKE3/SHA-256、完整文件路径或错误原因。
+- `list` 单列时每项一行（`Plain` 模式下省略装饰性列名），多列时按字段组展示并在条目间留空行。
+- `info` 展示各字段与解码后的 `meta` / `ident` 详情；写/维护子命令逐条即时刷出回执或刷新汇总。
+
+### TSV
+
+仅 `list`、`info` 和 `verify` 支持 TSV，并在 `Output options` 下暴露 `-H`/`--headers`、`--columns` 与 `--column`（`list` 和 `info` 同时支持 `-C <BFSHTM>`）。开启 `-H`/`--headers` 时在首行输出表头（即使数据为 0 行）。空值输出为空字符串，字段内的 `\`、`\t`、`\n`、`\r` 统一反斜杠转义：
+
+| 子命令 | 默认列 | 全部可选列（规范顺序及 `-H` 表头名） | 备注 |
+| --- | --- | --- | --- |
+| `list` | `blake3`（`--details` 为全部 6 列） | `blake3`, `file`, `size`, `sha256`, `status`, `metadatas` | `-C <BFSHTM>`；`metadatas` 为逗号分隔名称 |
+| `info` | 全部 6 列 | `blake3`, `file`, `size`, `sha256`, `status`, `metadatas` | `-C <BFSHTM>`；`metadatas` 为逗号分隔名称 |
+| `verify` | `blake3`, `status`, `reason` | `blake3`, `status`, `reason`, `removal` | 默认仅输出失败项（`--details` 含 `available`）；`reason` 为单行错误原因链（`available` 为空）；`removal` 为 `removed` / `absent` / `failed` / 空串；统计与错误写 `stderr` |
+
+### JSON
+
+各子命令在 `--json` 下的顶层形态与 `snake_case` 固定字段如下（可选值缺失统一为 `null`）：
+
+1. **`cache init`** — 顶层 **Object**：`directory`（`string`）、`version`（`number`，当前为 `3`）。
+   ```json
+   {"directory":"/home/user/.mcpm/cache/mods","version":3}
+   ```
+
+2. **`cache import`** — 顶层 **Array**，每项含 `blake3`（`string`）、`file`（`string`，目标主机上的缓存对象路径）、`published`（`boolean`）、`method`（`"copy" | "hard_link" | null`，复用未传输时为 `null`）。
+   ```json
+   [{"blake3":"2cf24dba...","file":"/home/user/.mcpm/cache/mods/objects/2c/2cf24dba...","published":true,"method":"hard_link"}]
+   ```
+
+3. **`cache list` 与 `cache info`** — 顶层 **Array**（空结果输出 `[]`），每项含：
+   - `blake3`（`string`）、`file`（`string`）、`size`（`number | null`）、`sha256`（`string | null`）、`status`（`"available" | "not_found" | "unavailable"`）、`reason`（`string | null`）
+   - `metadata_names`（`string[]`）：始终完整填充当前存在的 metadata 名称列表
+   - `metadatas`（`array | null`）：`cache list --json` 未带 `--details` 且未显式选 `metadatas` 列时为 `null`；解码后（`cache list --details --json` 或 `cache info --json`）为按 `kind` 区分的对象数组（空时为 `[]`）：
+     - `"meta"`：`name`、`state`（`{status, reason}`）、`identifications`（loader ID 到递归 `{loader, mods, nested}` 或 `null` 的映射）
+     - `"ident"`：`name`、`state`（`{status, reason}`）、`matches`（source ID 到 `FileMatch` 的映射）
+     - `"other"`：`name`
+   ```json
+   [{"blake3":"2cf24dba...","file":"/home/user/.mcpm/cache/mods/objects/2c/2cf24dba...","size":1048576,"sha256":null,"status":"available","reason":null,"metadata_names":["ident","meta"],"metadatas":null}]
+   ```
+
+4. **`cache verify`** — 顶层 **Object**（检出失败项时仍向 `stdout` 输出完整对象、`stderr` 保持 0 字节并以退出码 `1` 退出）：
+   - `ok`（`boolean`）、`structure_only`（`boolean`）、`autoremove`（`boolean`）
+   - `summary`（`object`）：`checked`、`available`、`failed`（均为 `number`），以及 `removal`（开启 `--autoremove` 时为 `{removed, absent, failed}`，否则为 `null`）
+   - `entries`（`array`）：默认仅含失败项（`--details` 含 `available`）；每项含 `blake3`（`string`）、`status`（`"available" | "not_found" | "unavailable"`）、`error`（`string | null`）、`removal`（`{status: "removed" | "absent" | "failed", error: string | null}` 或 `null`）。
+   ```json
+   {"ok":true,"structure_only":false,"autoremove":false,"summary":{"checked":12,"available":12,"failed":0,"removal":null},"entries":[]}
+   ```
+
+5. **`cache export`** — 顶层 **Array**，每项含 `blake3`（`string`）、`destination`（`string`）、`method`（`"copy" | "hard_link"`）。
+   ```json
+   [{"blake3":"2cf24dba...","destination":"./restored.jar","method":"copy"}]
+   ```
+
+6. **`cache remove`** — 顶层 **Array**（空 `--all --yes` 返回 `[]`），每项含 `blake3`（`string`）、`removed`（`boolean`）。
+   ```json
+   [{"blake3":"2cf24dba...","removed":true}]
+   ```
+
+7. **`cache rebuild-index`** — 顶层 **Object**：`indexed`（`number`）。
+   ```json
+   {"indexed":42}
+   ```
+
+8. **`cache refresh meta`** — 顶层 **Object**（存在条目失败时向 `stdout` 输出完整报告、`stderr` 保持 0 字节并以退出码 `1` 退出）：
+   - `kind`（`"meta"`）、`loaders`（`string[]`）、`force`（`boolean`）
+   - `summary`（`object`）：`total`、`succeeded`、`failed`（`number`；提前中止时 `succeeded + failed <= total`）
+   - `entries`（`array`）：每项含 `blake3`、`status`（`"success" | "failed"`）、`content`（`{file, status, reason, size} | null`）、`digest`（`{size, sha256, metadata_version, identifications} | null`）、`error`（`ErrorJson | null`）。
+   ```json
+   {"kind":"meta","loaders":["fabric","forge","neoforge"],"force":false,"summary":{"total":1,"succeeded":1,"failed":0},"entries":[{"blake3":"2cf24dba...","status":"success","content":{"file":"/home/user/.mcpm/cache/mods/objects/2c/2cf24dba...","status":"available","reason":null,"size":1048576},"digest":{"size":1048576,"sha256":"9f86d081...","metadata_version":1,"identifications":{"fabric":{"loader":"fabric","mods":[{"name":"Sodium","modid":"sodium","version":"0.6.0","dependencies":[]}],"nested":[]},"forge":null,"neoforge":null}},"error":null}]}
+   ```
+
+9. **`cache refresh ident`** — 顶层 **Object**（存在条目失败时向 `stdout` 输出完整报告、`stderr` 保持 0 字节并以退出码 `1` 退出）：
+   - `kind`（`"ident"`）、`sources`（`string[]`，脱敏后的源标识，不含密钥）、`force`（`boolean`）
+   - `summary`（`object`）：`total`、`succeeded`、`partial_failed`、`failed`、`preparation_failed`、`publication_failed`（均为 `number`）
+   - `entries`（`array`）：每项含 `blake3`、`overall_status`（`"success" | "partial_failed" | "failed"`）、`identification_status`（`"success" | "partial_failed" | "failed" | null`）、`sources`（`[{source, status, origin, file, error}]`）、`publication_errors`（`[{source, error}]`）、`stored`（`{content, metadata_path, state, matches} | null`）、`error`（`ErrorJson | null`）。
+   ```json
+   {"kind":"ident","sources":["modrinth","curseforge"],"force":false,"summary":{"total":1,"succeeded":1,"partial_failed":0,"failed":0,"preparation_failed":0,"publication_failed":0},"entries":[{"blake3":"2cf24dba...","overall_status":"success","identification_status":"success","sources":[{"source":"modrinth","status":"matched","origin":"cache","file":{"source":"modrinth","project_id":"AANobbMI","file_id":"yaoBL9D9","filename":"sodium-fabric-0.6.0.jar","size":1048576,"role":"primary","hashes":[{"algorithm":"sha1","value":"a9993e36..."}]},"error":null}],"publication_errors":[],"stored":{"content":{"file":"/home/user/.mcpm/cache/mods/objects/2c/2cf24dba...","status":"available","reason":null,"size":1048576},"metadata_path":"/home/user/.mcpm/cache/mods/meta/2c/2cf24dba.../ident","state":{"status":"available","reason":null},"matches":{"modrinth":{"source":"modrinth","project_id":"AANobbMI","file_id":"yaoBL9D9","filename":"sodium-fabric-0.6.0.jar","size":1048576,"role":"primary","hashes":[{"algorithm":"sha1","value":"a9993e36..."}]}}},"error":null}]}
+   ```
 
 ## 并发
 
 - 内容发布后不可变，metadata 按完整快照原子发布。
-- 并发更新可以丢失部分结果，删除后也可能被另一个发布者重新创建；不提供批次事务。
-- 可复用 metadata 必须关联有效内容；孤立 metadata 可观察、删除，但不能复用。
-- imohash 索引只提供候选；查询验证内容身份并在需要时回退完整 BLAKE3。索引可显式重建。
+- 并发更新可能覆盖部分结果，不提供批次事务；孤立 metadata 可观察、删除，但不能复用。
+- imohash 索引只提供候选，可随时通过 `rebuild-index` 重建。
 
 [命令参考](README.md) · [English](../../docs/legacy/cache.md)

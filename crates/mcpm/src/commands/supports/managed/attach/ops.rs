@@ -22,7 +22,7 @@ use super::{
     focus::{FocusTarget, SeenCursors},
     watch::ActiveWatch,
 };
-use crate::{commands::supports::managed::shim_support, display::workspace::format_exit};
+use crate::{commands::supports::managed::shim_support, output::shared::workspace::format_exit};
 
 /// Result of a session-level one-shot focus control action (`@kill` or `Ctrl+C`).
 pub(super) enum FocusAction {
@@ -190,10 +190,18 @@ pub(super) async fn run_launch(
         while let Some(event) = events.next().await {
             match event? {
                 LaunchEvent::Progress { .. } | LaunchEvent::Starting => {}
-                LaunchEvent::Warning(warning) => warnings.push(format!(
-                    "`{}` appears before `{}`; Java may let the later option take precedence",
-                    warning.earlier_flag, warning.later_flag
-                )),
+                LaunchEvent::Warning(warning) => match warning {
+                    shim::LaunchWarning::JvmOverride(warning) => warnings.push(format!(
+                        "`{}` appears before `{}`; Java may let the later option take precedence",
+                        warning.earlier_flag, warning.later_flag
+                    )),
+                    shim::LaunchWarning::ClusterAuthOverridden {
+                        route,
+                        parent_api_url,
+                    } => warnings.push(format!(
+                        "explicit `authlib-injector.apiUrl` overrides parent cluster `overrideAuth` (`{parent_api_url}`) for route `{route}`"
+                    )),
+                },
                 LaunchEvent::ClusterIssue(issue) => {
                     cluster_issues.push(format!("route `{}`: {}", issue.route, issue.message))
                 }

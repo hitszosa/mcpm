@@ -1,331 +1,598 @@
-# Basics
+# Registration and info (`info`, `init`)
 
-Registration and inspection commands. Target selection is defined in [README](README.md).
+Inspect server identity and configuration summaries, upgrade legacy (v1–v4) metadata registrations, register existing local Minecraft servers, and create Remote workspaces pointing to remote servers.
+
+[简体中文](../../docs-zh/server/basics.md)
+
+---
 
 ## `mcpm info`
+
+Inspect Minecraft server identity (`.mcpm/server.json` v5), RCON status, `launch.toml` and `conf.toml` configuration state, and an optional full startup command. Running `mcpm info` against a Velocity node directory automatically routes to [Velocity node info](../node/basics.md#mcpm-node-info).
 
 ```text
 mcpm info [OPTIONS] [PATH]
 ```
 
-When `[PATH]` resolves to a Velocity Node workspace on the target Host, `mcpm info` automatically routes to [Velocity Node info](../node/setup.md#mcpm-node-info) (passing `-u`/`--upgrade` against a Node workspace returns an error).
+### Options
 
-### Arguments
-
-| Argument | Description |
+| Option | Description |
 | --- | --- |
-| `[PATH]` | Server directory. Defaults to `.`, the current directory. Without `--ssh`, a registered Remote workspace uses its saved remote server instead. |
+| `[PATH]` | Server directory, Remote workspace, or `@route[/subroute...]` cluster child; defaults to `.` |
+| `--full-command` | Generate the full startup command from `launch.toml` and `conf.toml` |
+
+See [Overview](../README.md) for global options.
+
+### Examples
+
+```sh
+# Inspect the server in the current directory
+mcpm info
+
+# Inspect a specified directory and print the full startup command
+mcpm info ./server --full-command
+
+# Inspect a remote server via a Remote workspace
+mcpm info ./workspace
+
+# Inspect a remote server over SSH and output JSON
+mcpm --ssh 'ssh user@host' info /srv/minecraft --json
+```
+
+### Output modes
+
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `console` | Terminal default, redirect default, `--console` | Displays a server summary in a terminal; outputs a key-value tree when redirected |
+| `json` | `--json` / `--format json` | Outputs a single JSON object (distinguished by `domain`) |
+
+### Output format
+
+#### Console
+
+In a terminal, prints server identity, RCON status, metadata, and configuration summary:
+
+```text
+survival at /srv/mc/survival
+1.21.4 Fabric 0.16.10
+RCON: 25575
+RCON password: s****
+
+metadata version 5 · launch.toml configured · conf.toml configured
+Start command: java -Xmx4G -jar fabric-server-launch.jar nogui
+```
+
+When redirected (non-terminal), outputs key-value format:
+
+```text
+Domain: server
+Name: survival
+Path: /srv/mc/survival
+Minecraft version: 1.21.4
+Metadata version: 5
+Loader: fabric 0.16.10 (Fabric)
+Configuration: launch.toml=configured, conf.toml=configured
+RCON: enabled (port=25575, password=s****)
+Start command: java -Xmx4G -jar fabric-server-launch.jar nogui
+```
+
+#### JSON
+
+Schema definition (when routed to a Velocity node, `domain` is `"node"`; see [`mcpm node info`](../node/basics.md#json-2) for the full node schema):
+
+```ts
+type ServerInfoOutput = {
+  domain: "server";
+} & ServerSnapshot & {
+  remote: Remote | null;
+};
+
+type ServerSnapshot = {
+  name: string;
+  path: string;
+  minecraft_version: string;
+  metadata_version: number;
+  loader: {
+    state: "vanilla" | "unrecognized" | "known";
+    kind: string | null;
+    name: string | null;
+    version: string | null;
+  };
+  configuration: {
+    launch: boolean;
+    conf: boolean;
+  } | null;
+  rcon: {
+    status: "disabled" | "enabled" | "parse_failed" | "properties_parse_failed";
+    port: number | null;
+    masked_password: string | null;
+  };
+  start: StartCommand | null; // populated when --full-command is passed
+};
+
+type StartCommand = {
+  directory: string;
+  executable: string;
+  arguments: string[];
+  windows: boolean;
+};
+
+type Remote = {
+  path: string;
+  ssh: string;
+  destination: string | null;
+  executable: string;
+};
+```
+
+Example:
+
+```json
+{
+  "domain": "server",
+  "name": "survival",
+  "path": "/srv/mc/survival",
+  "minecraft_version": "1.21.4",
+  "metadata_version": 5,
+  "loader": {
+    "state": "known",
+    "kind": "fabric",
+    "name": "Fabric",
+    "version": "0.16.10"
+  },
+  "configuration": {
+    "launch": true,
+    "conf": true
+  },
+  "rcon": {
+    "status": "enabled",
+    "port": 25575,
+    "masked_password": "s****"
+  },
+  "start": null,
+  "remote": null
+}
+```
+
+### Notes
+
+- **RCON status resolution**: Reads `server.properties` from the Java working directory (`process.workingDirectory` in `launch.toml`, defaulting to the server root). Missing files or settings report `disabled`; masked passwords keep only the first character (single-character passwords are fully masked).
+- **Legacy registrations (v1–v4)**: Console mode prints an upgrade notice to `stderr`, displays the legacy registration snapshot on `stdout`, and exits with code `1`. JSON mode writes a structured error to `stderr` and exits with code `1`. Upgrade legacy registrations using [`mcpm info --upgrade`](#mcpm-info---upgrade).
+- **Startup command preview**: `--full-command` constructs the command from `launch.toml` and `conf.toml` without checking whether Java or the JAR file exists on disk.
+
+---
+
+## `mcpm info --upgrade`
+
+Upgrade a local Minecraft server registration (`.mcpm/server.json`) from legacy v1–v4 to v5. This mode applies to Minecraft server workspaces in Console output mode.
+
+```text
+mcpm info --upgrade [OPTIONS] [PATH]
+```
 
 ### Options
 
 | Option | Description |
 | --- | --- |
-| `--full-command` | Generate the complete startup command from `launch.toml` and `conf.toml`. Invalid configuration returns an error. The executable and JAR are not checked for existence. |
+| `[PATH]` | Server directory or Remote workspace; defaults to `.` |
+| `-u`, `--upgrade` | Upgrade a legacy v1–v4 registration to v5 (Console mode only; mutually exclusive with `--json`) |
+| `--full-command` | Generate the full startup command from current configuration after upgrading |
 
-### Output
-
-#### Console output
-
-- **Server**: Name, path, Minecraft version, loader type, and loader version.
-- **Configuration**: Whether `launch.toml` and `conf.toml` exist.
-- **Remote connection**: A Remote workspace also shows the remote path, masked SSH command, and kaccod path.
-
-#### RCON status
-
-RCON status comes from `server.properties` in the Java working directory (`process.workingDirectory` in `launch.toml`, defaulting to the server root):
-
-- **Not configured**: Missing files or settings show as `disabled`.
-- **Invalid configuration**: Invalid RCON field values and failures to parse `server.properties` are reported separately.
-- **Password masking**: Only the first character is shown. A single-character password is fully masked.
-
-#### Raw output
-
-Raw output is TSV without a header, in this field order:
-
-```text
-name path minecraft-version loader loader-version start-command
-```
-
-A Remote workspace prepends the remote path, masked SSH command, and kaccod path. The command field is `unavailable` if `--full-command` was omitted or the launch configuration is missing.
-
-#### Registration errors
-
-Missing or invalid registration returns an error. For legacy registration:
-
-- **Console**: Prompts you to run `mcpm info --upgrade`, displays the legacy registration, then exits with a nonzero status.
-- **Raw**: Returns an error without printing the registration.
-
-`--full-command` cannot generate a startup command from a legacy registration.
+See [Overview](../README.md) for global options.
 
 ### Examples
 
 ```sh
-mcpm info ./server
-mcpm info ./workspace
-mcpm --ssh 'ssh user@host' info /srv/minecraft
-mcpm info ./server --full-command
-```
-
-## `mcpm info --upgrade` (short: `-u`)
-
-Upgrade Local registration versions 1–4 to version 5. Ordinary `info` never rewrites registration.
-
-```sh
+# Upgrade a local legacy server registration
 mcpm info ./server --upgrade
+
+# Upgrade using the short flag and print the full startup command
+mcpm info ./server -u --full-command
+
+# Upgrade a legacy server registration on a remote host
 mcpm --ssh 'ssh user@host' info /srv/minecraft --upgrade
 ```
 
-### Registration formats
+### Output modes
 
-- **Version 5**: Requires a closed, strongly typed `loader` object:
-  - `{"type":"vanilla"}` or `{"type":"unrecognized"}` (must not include `version`).
-  - A supported known loader with a non-empty `version`: `forge`, `neoforge`, `fabric`, `paper`, `purpur`, `folia`, or `leaves` (for example `{"type":"paper","version":"212"}`).
-  - Unknown `type` values or malformed fields are rejected as invalid metadata. A version 5 registration does not need an upgrade.
-- **Versions 1–4**: Read for inspection and explicit upgrade. In versions 1–3, `loader: null` means Unrecognized and the legacy `start` field is ignored. In versions 1–4, supported loaders keep their identity and version, while an unsupported legacy loader type is normalized to `unrecognized` after confirmation. Other server operations require version 5.
-- **Other versions**: Return an error without rewriting the registration.
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `console` | Terminal default, redirect default, `--console` | Prompts when confirmation is required and displays the upgrade result and summary in a terminal; completes confirmation-free upgrades automatically when redirected |
 
-Remote workspace connections use a separate format and are unaffected.
+### Output format
 
-### Loader capabilities
+#### Console
 
-- **Mod loaders (`forge`, `neoforge`, `fabric`)**: Loading the server creates a missing `mods/` directory when needed and enables `mods` commands.
-- **Plugin server cores (`paper`, `purpur`, `folia`, `leaves`)**: Never create a `mods/` directory. Running `mods` commands (such as `mcpm mods` or `mcpm-tools server mods`) against a plugin server core returns an explicit error stating that the server uses a plugin core and has no mod loader.
-
-### Vanilla confirmation
-
-An existing supported loader keeps its identity and version. For an Unrecognized registration, `launch.toml` provides the main class:
-
-| Entry type | Main class source |
-| --- | --- |
-| JAR | Resolve the JAR relative to `process.workingDirectory` and read its manifest. |
-| Class / Module | Use the explicit `mainClass`. |
-
-The loader stays Unrecognized if `launch.toml` is missing, a module has no explicit main class, or the main class does not match. Invalid configuration or an unreadable JAR returns an error.
-
-When a vanilla entry is detected, the command asks for confirmation. Answers are case-insensitive:
+When confirmation of a vanilla entry point is required, prompts on `stderr`:
 
 ```text
+Detected Vanilla entry: net.minecraft.server.Main
+Launch JAR: server.jar
+
+`Yes` changes the loader to Vanilla; `no` keeps Unrecognized; Cancel leaves the registration unchanged.
+
 Set loader to Vanilla? [y(es)/n(o)/C(ancel)]
 ```
 
-| Answer | Result |
-| --- | --- |
-| `y`, `yes` | Write V5 Vanilla |
-| `n`, `no` | Write V5 Unrecognized |
-| `c`, `cancel`, Enter, Esc, Ctrl-C, EOF | Cancel without changing registration |
-
-### Unsupported legacy loader confirmation
-
-If a legacy version 1–4 registration declares an unsupported loader type, the command displays that loader type and asks for confirmation before replacing it with `unrecognized`:
+After upgrading, prints the upgrade record to `stderr` and the v5 server summary to `stdout`:
 
 ```text
-Upgrade and replace unsupported loader with Unrecognized? [y(es)/C(ancel)]
+Upgraded server registration from version 4 to 5.
 ```
 
-| Answer | Result |
-| --- | --- |
-| `y`, `yes` | Write V5 Unrecognized |
-| `n`, `no`, `c`, `cancel`, Enter, Esc, Ctrl-C, EOF | Cancel without changing registration |
+```text
+survival at /srv/mc/survival
+1.21.4 Vanilla
+RCON: 25575
+RCON password: s****
 
-### Execution requirements
+metadata version 5 · launch.toml configured · conf.toml configured
+```
 
-- **Output mode**: Run an explicit upgrade in Console mode. Raw mode rejects the upgrade without writing.
-- **Remote targets**: The server host inspects and writes the files; confirmation stays local.
-- **Confirmation validity**: A change to the registration or launch evidence invalidates a pending choice.
+### Notes
 
-### Upgrade result
+- **v5 registration format**: Requires a strongly typed `loader` object—`vanilla`, `unrecognized` (both without `version`), or a supported known type (`forge`, `neoforge`, `fabric`, `paper`, `purpur`, `folia`, `leaves`, each with a non-empty `version`). Already-v5 registrations display info directly without modifying files.
+- **Vanilla entry confirmation**: For legacy `Unrecognized` registrations, checks the main class according to the `launch.toml` entry type (reading the JAR manifest for JAR entries, or inspecting the explicit `mainClass` for Class/Module entries). When a vanilla entry is detected, `y(es)` writes `Vanilla`, `n(o)` writes `Unrecognized`, and `C(ancel)`, Enter, Esc, or Ctrl-C cancels.
+- **Unsupported legacy loader confirmation**: If a legacy registration declares a loader type that is no longer supported, prompts to confirm replacing it with `Unrecognized` (`y(es)` upgrades and replaces; any other input cancels).
+- **Non-interactive terminals and remote execution**: Upgrades requiring manual confirmation return an error in non-interactive terminals and leave the registration unchanged; upgrades that need no confirmation complete directly. For remote targets, inspection and disk writes run on the remote host while confirmation prompts stay in the local terminal; if the registration or launch evidence changes during confirmation, the confirmation becomes invalid.
+- **Modification scope**: Upgrading updates only `.mcpm/server.json`; Remote workspace connection settings remain unchanged. Mod loaders (`forge`, `neoforge`, `fabric`) support `mods` commands and create `mods/` as needed; plugin cores (`paper`, `purpur`, `folia`, `leaves`) have no mod loader.
 
-Only `.mcpm/server.json` changes. Vanilla and Unrecognized are displayed separately, both with a blank loader-version field. After the upgrade, `--full-command` uses the current configuration.
+---
 
 ## `mcpm init`
 
-Register an existing Minecraft server or create a Remote workspace that points to one. `mcpm init` always targets Minecraft Servers; to register a Velocity proxy node, use [`mcpm node init`](../node/setup.md#mcpm-node-init).
+Register an existing local Minecraft server directory as an mcpm workspace (writing `.mcpm/server.json` and `.mcpm/mcpm.json`), either by scanning startup scripts to import configuration automatically or by specifying server identity and launch parameters manually. Use [`mcpm node init`](../node/basics.md#mcpm-node-init) to register a Velocity node.
 
-After successful registration, Console output shows a Tip if the server is missing `launch.toml`. It explains how to import a startup script or supply the launch entry manually. Raw output omits the Tip.
+```text
+mcpm init [OPTIONS] [PATH]
+```
 
-In script recognition and manual initialization, `[PATH]` defaults to `.` and selects the server as follows:
+### Options
 
-| Invocation | Server location |
+#### Startup script detection
+
+When identity options are omitted, startup script detection is enabled by default:
+
+| Option | Description |
 | --- | --- |
-| Explicit `--ssh` | `[PATH]` on the SSH host. |
-| No `--ssh`, and `[PATH]` is a Remote workspace | The remote server in the saved registration. |
-| No `--ssh`, and `[PATH]` is Local or unregistered | `[PATH]` on this machine. |
+| `[PATH]` | Existing server directory or Remote workspace; defaults to `.` |
+| `-S`, `--start-script <FILE>` | Scan a specific relative script path (defaults to `run.sh`/`start.sh` or `run.bat`/`start.bat` by platform) |
+| `-I`, `--ignore-unknown-vars` | Skip unresolvable script statements with a warning, keeping known working directory and variables |
 
-Recognition, Git preparation, and writes run on the server host. Candidate selection stays local.
+#### Manual identity and launch configuration
 
-### 1. Recognize a startup script
+Passing `-v`/`--minecraft-version` and `-l`/`--loader` enters manual initialization mode (mutually exclusive with `-S`, `-I`, and `--remote`):
+
+| Option | Description |
+| --- | --- |
+| `-v`, `--minecraft-version <VERSION>` | Minecraft version string (alias `--mc-version`) |
+| `-l`, `--loader <LOADER>` | `vanilla`, `unrecognized`, `fabric`, `forge`, `neoforge`, `paper`, `purpur`, `folia`, or `leaves` |
+| `-L`, `--loader-version <VERSION>` | Required for known loaders (loader version or core build number); omitted for `vanilla` and `unrecognized` |
+| `-e`, `--entry <ENTRY>` | Generate `launch.toml`: `jar@<path>`, `class@<mainClass>`, or `module@<module>[:<mainClass>]` |
+| `--launch-platform <unix\|windows>` | Record the source platform in `launch.toml` (defaults to current platform); requires `--entry` |
+| `--launch-cwd <PATH>` | Java working directory relative to the server root; requires `--entry` |
+| `--launch-env <NAME=VALUE>` | Process environment variable (repeatable, unique names); requires `--entry` |
+| `--java-args <ARGS>` / `--java-arg <ARG>` | JVM argument group or single verbatim argument (repeatable); requires `--entry` |
+| `--app-args <ARGS>` / `--app-arg <ARG>` | Fixed application argument group or single verbatim argument (repeatable); requires `--entry` |
+| `-c`, `--conf <KEY=VALUE>` | Write a `conf.toml` field (supports `=`, `+=`, `:=`, and shortcuts; repeatable) |
+
+#### Overwrite, RCON, Git, and output
+
+| Option | Description |
+| --- | --- |
+| `-f`, `--force` | Replace existing registration and `launch.toml`, preserving existing `conf.toml` by default |
+| `-F` | Shorthand for `--force --foverride-conf` |
+| `--foverride-conf` | Regenerate `conf.toml` (overwriting existing settings and comments); requires `--force` |
+| `--preserve-conf` | Apply `--conf` only when creating a new `conf.toml`, keeping existing `conf.toml`; mutually exclusive with `--foverride-conf` |
+| `--rcon` | Enable RCON in `server.properties` non-interactively |
+| `--rcon-port <PORT>` | Set `rcon.port` (`1`–`65535`); implies `--rcon` |
+| `--rcon-password <PASSWORD>` | Set `rcon.password`; implies `--rcon` |
+| `-g`, `--git` | Ensure the server directory itself contains a Git repository; mutually exclusive with `--no-git` |
+| `-G`, `--no-git` | Skip Git detection and repository creation; mutually exclusive with `--git` |
+| `--full-command` | Print the full startup command when launch configuration is present |
+
+See [Overview](../README.md) for global options.
+
+### Examples
 
 ```sh
+# Scan default startup scripts (run.sh / start.sh) to detect and import configuration
 mcpm init ./server
-mcpm init ./server --start-script scripts/start.sh
+
+# Scan a specific startup script and skip unresolvable statements
+mcpm init ./server --start-script scripts/start.sh -I
+
+# Force re-import, overwrite conf.toml, and ensure the directory has its own Git repository
 mcpm init -FIg ./server
-```
 
-| Argument or option | Behavior |
-| --- | --- |
-| `[PATH]` | Existing server or workspace directory. |
-| `-S`, `--start-script <FILE>` | Scan the given server-relative script, including supported references to other scripts. If omitted, try `run.bat` then `start.bat` on Windows, or `run.sh` then `start.sh` elsewhere. Stop at the first script that yields a candidate. |
-| `-I`, `--ignore-unknown-vars` | Warn about statements that cannot be interpreted and skip them, keeping the known working directory and variables. |
-| `--raw` | Disable interaction. |
-| `-f`, `--force` | Required if the server is already registered or `launch.toml` exists. Replaces the registration and `launch.toml` while preserving existing `conf.toml` by default. |
-| `-F` | Equivalent to `--force --foverride-conf`: replace the registration and launch configuration and regenerate `conf.toml`. |
-| `--foverride-conf` | Regenerate `conf.toml`, replacing user settings and comments. Use with `--force`. |
-| `-g`, `--git` / `-G`, `--no-git` | Require a repository in the server directory itself, or skip Git entirely. Mutually exclusive. |
-| `--full-command` | Show the complete startup command derived from the resulting configuration. |
-| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Select the server host explicitly; `[PATH]` is then on that host. The kaccod path is optional and requires `--ssh`. |
+# Register server identity manually only
+mcpm init ./server --minecraft-version 1.21.4 --loader vanilla
 
-#### Startup command scanning
-
-- **Script references**: Start at the entry script and follow calls that can be resolved statically, such as `sh scripts/launch.sh` or `call scripts\launch.bat`. Each candidate identifies the script and line containing the Java command.
-- **Unsupported syntax**: Skip lines with unsupported operators or command substitutions, as well as unsupported control-flow blocks.
-- **Candidate eligibility**: A Java command must establish a server identity and yield a launch configuration draft. Failure to identify or import one command does not discard other candidates.
-
-#### Working directory and variables after skipped statements
-
-- **Default**: Mark the working directory or variables that a skipped statement may change as unknown. If this prevents recognition, the error identifies the source and advises when to retry with `-I`.
-- **With `-I`**: Warnings show the skipped statement's script, line, and reason. Previously known state is kept. Control-flow blocks are still skipped as a whole, so Java commands inside them do not become candidates.
-
-Use `-I` only if the skipped statements are irrelevant to the intended launch. For example, after skipping a dynamic `cd`, `server.jar` is resolved against the previously known directory.
-
-#### Server identity and version
-
-- **One matching loader**: Create one candidate with the Minecraft version, loader type, and loader version.
-- **Multiple matching loaders**: Create a separate candidate for each match. Choose which server identity to register.
-- **No matching loader**: Try vanilla version recognition only for a `java -jar` command whose JAR declares a supported vanilla server main class.
-
-Forge and NeoForge recognition uses launch declarations and referenced Maven paths without opening dependency JARs. Legacy Forge is recognized from constants in the launched JAR; FML family or version conflicts reject that launch rather than creating competing candidates. See [Forge and NeoForge identification](../../../kacco-lib/docs/server/forge.md).
-
-Paper, Purpur, Folia, and Leaves are recognized statically from Paperclip/Leavesclip launch JARs (`META-INF/MANIFEST.MF`, `META-INF/versions.list`, `META-INF/build-info`, `patch.properties`, and bundled metadata) without executing Java. Malformed or conflicting metadata inside a recognized Paperclip/Leavesclip archive rejects that launch rather than falling back to Vanilla.
-
-Vanilla Minecraft version sources, in order:
-
-1. **`version.json`**: Read the version ID from the launch JAR.
-2. **`META-INF/versions.list`**: Locate the bundled server JAR from the list and verify its `version.json`.
-3. **Offline SHA-1 table**: If both metadata files are absent, hash the entire JAR and match it against unmodified official server downloads before `18w47b`.
-
-Invalid or inconsistent metadata rejects the command rather than falling back to SHA-1. Use `--log-level info` to see which source identified the vanilla version.
-
-#### Candidate selection
-
-A single candidate is used directly. Console is the default with terminal stdout. Use `--raw` or redirect stdout to run without interaction.
-
-| Mode | Selection |
-| --- | --- |
-| Console | Enter a candidate number to import its startup configuration. An empty answer, Esc, Ctrl-C, or EOF cancels. |
-| Raw | List the candidates and return an error. Run in Console to choose, or supply complete manual identity. |
-
-Console reads from the controlling terminal, not redirected stdin. Each candidate shows its script location, main class, entry, application arguments, and a **Manual init** command. Copying the command writes the same registration and configuration as entering that candidate's number, without scanning the script again.
-
-#### Configuration import
-
-Git preparation and writes start after a candidate is selected. The import writes:
-
-| File | Contents |
-| --- | --- |
-| `.mcpm/server.json` | Version 5 server identity. |
-| `.mcpm/mcpm.json` | Workspace manifest (version 2, `"type": "server"`). |
-| `.mcpm/.gitignore` | Metadata ignore rules. |
-| `launch.toml` | Entry, fixed arguments, working directory, and explicit environment overrides. |
-| `conf.toml` | Recognized Java, memory, GC, JVM tuning (`-XX:` / `-X*`, with unstructured flags in `jvm.extraArguments`), and server options. |
-
-Java argument files are expanded during import. Changes to the scripts require reimport.
-
-#### Java agent recognition and import
-
-Resolve each `-javaagent` path relative to the original Java working directory. A missing or unreadable file, or a path to a directory, prevents importing that command.
-
-For `-javaagent:<JAR>=<API_URL>`, the manifest identifies authlib-injector when `Premain-Class` is `moe.yushi.authlibinjector.Premain`. The filename does not matter. Other agents retain their original `-javaagent` argument and options.
-
-When exactly one authlib-injector is recognized:
-
-- **JAR and API address**: Store them as `jar` and `apiUrl` in `[authlib-injector]` in `conf.toml`. The path still points to the existing JAR.
-- **Supported JVM properties**: Import each `-Dauthlibinjector.*` property that occurs exactly once and can be represented as a configuration field into `[authlib-injector]`.
-- **Other JVM properties**: Keep repeated, unknown, or unrepresentable properties as their original JVM arguments.
-
-A command with more than one recognized authlib-injector is excluded from the candidate list.
-
-#### Configuration publication and recovery
-
-A conflict with the preserved `conf.toml` prevents publication. If publication is interrupted, rerun `init` to recover before [launching the server](launch.md).
-
-### 2. Initialize with complete manual identity
-
-```sh
-mcpm init ./server --minecraft-version 1.21.1 --loader vanilla
-mcpm init ./server --minecraft-version 1.20.1 --loader forge --loader-version 47.3.12
-mcpm init ./server --minecraft-version 1.21.1 --loader vanilla \
+# Register manually and generate launch.toml and conf.toml
+mcpm init ./server -v 1.21.4 -l vanilla \
   --entry jar@server.jar --launch-env TZ=UTC \
-  --java-args '-Dfile.encoding=UTF-8 -Dexample.mode=server' \
+  --java-args '-Dfile.encoding=UTF-8' \
   --app-arg=--safeMode --conf jvm.heap.maximum=4G --conf p=25565
-mcpm --ssh 'ssh user@host' init /srv/minecraft --minecraft-version 1.21.1 --loader vanilla --no-git
+
+# Register on a remote host and output JSON
+mcpm --ssh 'ssh user@host' init /srv/minecraft -v 1.21.4 -l vanilla --no-git --json
 ```
 
-| Argument or option | Behavior |
+### Output modes
+
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `console` | Terminal default, redirect default, `--console` | Prints the server summary and status on `stdout`, and file changes, skipped-statement warnings, and RCON outcomes on `stderr` |
+| `json` | `--json` / `--format json` | Runs non-interactively and outputs a single JSON object |
+
+### Output format
+
+#### Console
+
+In a terminal, lists modified files and RCON outcomes on `stderr`, and prints the server summary on `stdout`:
+
+```text
+Created .mcpm/server.json
+Created launch.toml
+Created conf.toml
+```
+
+```text
+Created Git repository at /srv/mc/survival
+
+survival at /srv/mc/survival
+1.21.4 Vanilla
+RCON: disabled
+
+metadata version 5 · launch.toml configured · conf.toml configured
+
+Initialized successfully.
+```
+
+When redirected (non-terminal), outputs key-value format (appending `Launch config: missing` if `launch.toml` is absent):
+
+```text
+Git: created (/srv/mc/survival)
+Domain: server
+Name: survival
+Path: /srv/mc/survival
+Minecraft version: 1.21.4
+Metadata version: 5
+Loader: vanilla
+Configuration: launch.toml=configured, conf.toml=configured
+RCON: disabled
+Status: initialized
+```
+
+#### JSON
+
+Schema definition (see [`mcpm info`](#json) for full definitions of `ServerSnapshot` and `Remote`):
+
+```ts
+type InitOutput = {
+  server: ServerSnapshot; // populates server.start when --full-command is passed
+  git: {
+    status: "created" | "existing";
+    path: string;
+  } | null;
+  publication: {
+    created: string[];
+    replaced: string[];
+    preserved: string[];
+    removed: string[];
+    imported: {
+      field: string;
+      value: string | boolean | number | string[];
+    }[];
+    entry_configured: boolean;
+  } | null; // null in --remote mode
+  rcon_outcome: {
+    status: "enabled" | "disabled" | "warning";
+    port: number | null;
+    generated_password: string | null;
+    message: string | null;
+  } | null;
+  skipped_statements: {
+    script: string;
+    line: number;
+    reason: string;
+  }[];
+  remote: Remote | null;
+};
+```
+
+Example:
+
+```json
+{
+  "server": {
+    "name": "survival",
+    "path": "/srv/mc/survival",
+    "minecraft_version": "1.21.4",
+    "metadata_version": 5,
+    "loader": {
+      "state": "vanilla",
+      "kind": null,
+      "name": null,
+      "version": null
+    },
+    "configuration": {
+      "launch": true,
+      "conf": true
+    },
+    "rcon": {
+      "status": "disabled",
+      "port": null,
+      "masked_password": null
+    },
+    "start": null
+  },
+  "git": {
+    "status": "created",
+    "path": "/srv/mc/survival"
+  },
+  "publication": {
+    "created": [".mcpm/server.json", "launch.toml", "conf.toml"],
+    "replaced": [],
+    "preserved": [],
+    "removed": [],
+    "imported": [],
+    "entry_configured": true
+  },
+  "rcon_outcome": null,
+  "skipped_statements": [],
+  "remote": null
+}
+```
+
+### Notes
+
+- **Startup script detection and candidate selection**:
+  - Follows statically resolvable script invocations from the entry script (such as `sh scripts/launch.sh` or `call scripts\launch.bat`), expands Java argument files, and extracts server identity and draft configuration.
+  - Forge and NeoForge are identified from launch declarations and Maven paths (see [Forge and NeoForge detection](../../../kacco-lib/docs/server/forge.md)); Paper, Purpur, Folia, and Leaves are identified from static Paperclip/Leavesclip metadata inside the JAR; vanilla servers are identified in order via `version.json`, `META-INF/versions.list`, and an offline SHA-1 table.
+  - When a single candidate is found, it is used directly. When multiple candidates are found, terminal Console prompts for selection by number (alongside equivalent manual init commands), while non-terminal Console and JSON modes list the candidates and return an error.
+- **Java Agent and authlib-injector import**: When a single `moe.yushi.authlibinjector.Premain` agent is detected, its JAR, API URL, and supported `-Dauthlibinjector.*` properties are imported into `[authlib-injector]` in `conf.toml`; other agents and properties remain as JVM arguments.
+- **RCON configuration**:
+  - For `1.9-pre4` and newer, terminal Console prompts to enable RCON if `server.properties` does not have it fully configured (default `Y`, default port `25575`, generating a UUID when the password is missing).
+  - Non-terminal and JSON modes skip prompting and leave `server.properties` unchanged. Passing `--rcon`, `--rcon-port`, or `--rcon-password` updates `server.properties` directly (requiring valid port and password values from flags or the existing file).
+- **Manual argument syntax**: Pass single arguments starting with `-` using equals syntax such as `--java-arg=-Dkey=value`; specify each scalar field once per `-c`/`--conf` invocation.
+- **Git and write scope**: Reuses an existing repository in the server directory, a parent directory, or a worktree by default; otherwise initializes a new repository in the server directory with files left unstaged. `--force` keeps the existing workspace type intact; if configuration publication is interrupted, rerunning `init` recovers cleanly.
+
+---
+
+## `mcpm init --remote`
+
+Create a local Remote workspace pointing to an existing Minecraft server on an SSH remote host (writing `.mcpm/remote.json` and `.mcpm/mcpm.json`).
+
+```text
+mcpm --ssh <SSH_CMD> init --remote <REMOTE_PATH> [OPTIONS] [PATH]
+```
+
+### Options
+
+| Option | Description |
 | --- | --- |
-| `[PATH]` | Existing server or workspace directory. |
-| `-v`, `--minecraft-version <VERSION>` | Required. Alias: `--mc-version`. |
-| `-l`, `--loader <LOADER>` | Required: `vanilla`, `unrecognized`, `fabric`, `forge`, `neoforge`, `paper`, `purpur`, `folia`, or `leaves`. |
-| `-L`, `--loader-version <VERSION>` | Required for a known loader (loader version or core build number); not allowed with `vanilla` or `unrecognized`. This is the loader or core version, not the Minecraft or FML version. |
-| `-f`, `--force` | Replace the registration. Replace `launch.toml` with `--entry`, or remove the old file without it. Preserve `conf.toml` by default. |
-| `-F` | Equivalent to `--force --foverride-conf`. |
-| `--foverride-conf` | Regenerate `conf.toml`, replacing user settings and comments. Use with `--force`. |
-| `-g`, `--git` / `-G`, `--no-git` | Require a repository in the server directory itself, or skip Git entirely. Mutually exclusive. |
-| `--full-command` | Show the complete startup command if available. |
-| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Select the server host explicitly; `[PATH]` is then on that host. The kaccod path is optional and requires `--ssh`. |
+| `[PATH]` | Existing local workspace directory; defaults to `.` |
+| `-r`, `--remote <REMOTE_PATH>` | Required; directory of a registered local Minecraft server on the remote host |
+| `--ssh <COMMAND>` | Required; SSH command for connecting to the remote host |
+| `--ssh-daemon <PATH>` | Optional; path to `kaccod` executable on the remote host |
+| `-f`, `--force` | Update the SSH connection and remote path of an existing Remote workspace |
+| `-g`, `--git` | Ensure the remote server directory itself contains a Git repository; mutually exclusive with `--no-git` |
+| `-G`, `--no-git` | Skip remote Git detection and repository creation; mutually exclusive with `--git` |
+| `--full-command` | Print the remote server's full startup command when launch configuration is present |
 
-Partial identity returns an error.
+See [Overview](../README.md) for global options.
 
-#### Set launch configuration manually
-
-`--entry` and `--conf` require complete identity and conflict with script recognition and `--remote`. Without `--entry`, manual initialization writes registration and settings only.
-
-| Option | Behavior |
-| --- | --- |
-| `-e`, `--entry <ENTRY>` | `jar@<path>`, `class@<mainClass>`, or `module@<module>[:<mainClass>]`. Writes `launch.toml`. |
-| `--launch-platform <unix\|windows>` | Record the source platform in `launch.toml`. Defaults to the current platform when omitted. |
-| `--launch-cwd <PATH>` | Java working directory relative to the server root. |
-| `--launch-env <NAME=VALUE>` | Repeat to set environment variables. Duplicate names are rejected. |
-| `--java-args <ARGS>` / `--java-arg <ARG>` | Split a quoted argument group or pass one literal JVM argument. Both are repeatable and combined in command-line order. |
-| `--app-args <ARGS>` / `--app-arg <ARG>` | Same syntax for fixed application arguments. |
-
-Platform, working directory, environment, and argument options require `--entry`. Argument groups do not expand variables, globs, or `@argfile`. Set memory and GC through `--conf`. Use `--java-arg=-Dkey=value` for an argument beginning with `-`.
-
-#### Set `conf.toml` manually
-
-- Repeat `-c` / `--conf KEY=VALUE`. It uses the [`launch -O`](launch.md#temporary-overrides) operators: `=` sets a scalar; `=`, `+=`, or `+` appends to a list; `:=` replaces a list, and an empty `:=` clears it.
-- `KEY` accepts the full path or a unique shortcut name without dashes, for example `server.port`, `port`, or `p`. Use the full path when an alias is ambiguous. A scalar cannot be set twice through different names.
-- If `conf.toml` already exists, use `--force --foverride-conf` (or `-F`) to replace it, or `--preserve-conf` to use `--conf` only when generating a new file. A new file uses the default template and the supplied settings.
-
-### 3. Register a Remote workspace
+### Examples
 
 ```sh
+# Create a Remote workspace pointing to a remote server
 mcpm --ssh 'ssh user@host' init ./workspace --remote /srv/minecraft --git
+
+# Update the connection target of an existing Remote workspace and skip remote Git checks
 mcpm --ssh 'ssh user@new-host' init ./workspace --remote /srv/new-server --force --no-git
+
+# Create and output JSON
+mcpm --ssh 'ssh user@host' init ./workspace --remote /srv/minecraft --json
 ```
 
-| Argument or option | Behavior |
-| --- | --- |
-| `[PATH]` | Existing local workspace directory. Defaults to `.`. |
-| `-r`, `--remote <REMOTE_PATH>` | Required. Existing, already registered Local Server on the SSH host. |
-| `--ssh <COMMAND>` / `--ssh-daemon <PATH>` | Explicit `--ssh` is required. The remote kaccod path is optional. |
-| `-f`, `--force` | Replace the saved connection and server path in an existing Remote workspace; cannot convert a Local workspace to Remote. |
-| `-g`, `--git` / `-G`, `--no-git` | Require a repository in the remote server directory itself, or skip Git entirely. Mutually exclusive. |
-| `--full-command` | Show the remote server's complete startup command if available. |
+### Output modes
 
-Registration order:
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `console` | Terminal default, redirect default, `--console` | Displays remote connection details and server summary |
+| `json` | `--json` / `--format json` | Outputs a single JSON object (`publication` is `null`) |
 
-1. On the SSH host, verify that the target is a registered Local Server and prepare Git.
-2. Write the connection registration on this machine (`.mcpm/remote.json` v1 and `.mcpm/mcpm.json` v2 `"type": "remote"`): the SSH command, optional kaccod path, and remote directory.
+### Output format
 
-To initialize the server through a saved connection, use script recognition or manual initialization without `--remote`.
+#### Console
 
-### Default Git behavior
+In a terminal, prepends the remote connection header above the server summary:
 
-Git reuses a repository in the server directory, a parent repository, or a worktree. If none exists, it creates a repository in the server directory. `--force` does not skip Git. Files are not staged or committed automatically.
+```text
+Git repository already exists; skipped initialization for `/srv/minecraft`
 
-### Write limits
+Remote path: /srv/minecraft
+Remote SSH: user@host (full command: ssh***ost)
+Remote daemon: kaccod
 
-- **Replacement**: `--force` cannot change the workspace type or replace a directory at `.mcpm/server.json`.
-- **Partial completion**: An interrupted publication or connection can leave files already written. Inspect the target before retrying.
+────────────────────────────────
 
-See [common options](../README.md#common-options) for global output and logging flags.
+minecraft at /srv/minecraft
+1.21.4 Fabric 0.16.10
+RCON: 25575
+RCON password: s****
+
+metadata version 5 · launch.toml configured · conf.toml configured
+
+Initialized successfully.
+```
+
+When redirected (non-terminal), outputs key-value format with an appended `Remote:` block:
+
+```text
+Git: existing (/srv/minecraft)
+Domain: server
+Name: minecraft
+Path: /srv/minecraft
+Minecraft version: 1.21.4
+Metadata version: 5
+Loader: fabric 0.16.10 (Fabric)
+Configuration: launch.toml=configured, conf.toml=configured
+RCON: enabled (port=25575, password=s****)
+Remote:
+  Path: /srv/minecraft
+  SSH: user@host (ssh***ost)
+  Executable: kaccod
+Status: initialized
+```
+
+#### JSON
+
+Uses the same `InitOutput` schema as [`mcpm init`](#json-1), with `publication` set to `null` and `remote` populated with connection details:
+
+```json
+{
+  "server": {
+    "name": "minecraft",
+    "path": "/srv/minecraft",
+    "minecraft_version": "1.21.4",
+    "metadata_version": 5,
+    "loader": {
+      "state": "known",
+      "kind": "fabric",
+      "name": "Fabric",
+      "version": "0.16.10"
+    },
+    "configuration": {
+      "launch": true,
+      "conf": true
+    },
+    "rcon": {
+      "status": "enabled",
+      "port": 25575,
+      "masked_password": "s****"
+    },
+    "start": null
+  },
+  "git": {
+    "status": "existing",
+    "path": "/srv/minecraft"
+  },
+  "publication": null,
+  "rcon_outcome": null,
+  "skipped_statements": [],
+  "remote": {
+    "path": "/srv/minecraft",
+    "ssh": "ssh***ost",
+    "destination": "user@host",
+    "executable": "kaccod"
+  }
+}
+```
+
+### Notes
+
+- **Registration order**: Verifies on the remote host that `<REMOTE_PATH>` is a registered local server and completes Git preparation before writing `.mcpm/remote.json` and `.mcpm/mcpm.json` (`"type": "remote"`) locally.
+- **Subsequent operations**: After creation, running `mcpm info`, `launch`, `status`, `config`, and other commands against this directory automatically reuses the saved SSH connection and remote path.
+- **Re-initializing the remote server itself**: To re-initialize the remote server over an existing Remote connection, omit `--remote` and use script detection or manual initialization mode directly.

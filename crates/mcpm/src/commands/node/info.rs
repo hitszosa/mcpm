@@ -13,6 +13,7 @@ use kacco_rich::rich;
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
     help::{self, Help},
+    output::{self, OUTPUT_OPTIONS_HEADING},
     ssh::SshArgs,
 };
 
@@ -31,7 +32,12 @@ fn after_help() -> clap::builder::StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console (terminal stdout); Raw with `--raw` or redirected stdout (9 tab-separated columns)."),
+        &rich!(
+            "
+            - [Console](primary) (default on terminals and redirected output): styled Velocity node metadata, `velocity.toml` summary, and optional `[cluster]` configuration on TTY, or plain untruncated key-value output when redirected.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`domain: \"node\"` with metadata, `identity`, `configuration`, `velocity_toml`, `cluster`, `start`, and `remote`); `stderr` stays empty on success.
+            "
+        ),
     );
     help.finish()
 }
@@ -44,6 +50,7 @@ pub(super) struct InfoArgs {
     path: PathBuf,
     #[arg(
         long,
+        help_heading = OUTPUT_OPTIONS_HEADING,
         help = help::inline(&rich!(
             "Show the complete startup command generated from `node.toml`"
         ))
@@ -52,6 +59,7 @@ pub(super) struct InfoArgs {
 }
 
 pub(super) fn run(args: InfoArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("node info", output::node::info::MODE)?;
     let runtime = Runtime::new()?;
     let (info, remote) = runtime.block_on(async {
         let resolved = ssh.connect_workspace(args.path).await?;
@@ -64,8 +72,13 @@ pub(super) fn run(args: InfoArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             .await?;
         Ok::<_, anyhow::Error>((info, resolved.remote))
     })?;
+    let out = output::node::info::Output {
+        node: &info,
+        full_command: args.full_command,
+        remote: remote.as_ref(),
+    };
     let mut stdout = io::stdout().lock();
-    crate::display::node::write_snapshot(&mut stdout, &info, args.full_command, remote.as_ref())
+    output::render_console_json(&mut stdout, &out, format)
         .context("failed to write node information")?;
     stdout.flush().context("failed to flush node information")?;
     Ok(CommandOutcome::Completed)

@@ -37,7 +37,7 @@ pub(in crate::commands) fn after_help_set_enabled(
             &rich!(
                 "
                 - {action_desc} Pre-existing unrelated dependency issues do not block the operation. {idempotent_desc}
-                - In Console mode, detected dependency impacts ask for `[y/N]` confirmation before modifying files; in Raw or non-interactive mode, impacts exit non-zero unless `-f`/`--force` is passed.
+                - In interactive Console mode, detected dependency impacts ask for `[y/N]` confirmation before modifying files; in non-interactive Console or JSON mode, impacts exit non-zero unless `-f`/`--force` is passed.
                 - Existing files at the destination path are rejected by default and replaced only with `-f`/`--force`. Symbolic links and paths outside the target directory are always rejected.
                 - Pass `-n`/`--dry-run` to preview changes and impacts without modifying disk.
                 "
@@ -48,8 +48,8 @@ pub(in crate::commands) fn after_help_set_enabled(
             "Modes",
             &rich!(
                 "
-                - [Console](primary) (terminal default): per-file status lines, `[y/N]` confirmation prompts on dependency impacts, and a summary.
-                - [Raw](primary) (`--raw` or redirected stdout): 4-column TSV (`source_path`, `target_path`, `status`, `dry_run`); `-H`/`--headers` prints column names.
+                - [Console](primary) (default on TTY and non-TTY): per-file status lines, `[y/N]` confirmation prompts on interactive TTYs, and a summary; plain uncolored text when redirected.
+                - [JSON](primary) (`--json`): JSON object with `action`, `outcome`, `directory`, `dry_run`, `blocked`, `items`, `impacts`, `ignored_impacts`, and `nested_only_matches`.
                 "
             ),
         );
@@ -70,7 +70,7 @@ pub(in crate::commands) fn after_help_remove(scope_note: Rich, examples: Rich) -
                 "
                 - Removes only regular `.jar` and `.jar.disabled` files directly inside the target mod directory. Cache entries are never removed, and symbolic links or paths outside the target directory are always rejected.
                 - Removing enabled `.jar` files checks whether remaining enabled mods lose any required dependencies (removing `.jar.disabled` files or emptying the entire directory skips dependency blocking).
-                - In Console mode, dependency impacts or `-a`/`--all` ask for `[y/N]` confirmation; in Raw or non-interactive mode, pass `-y`/`--yes` for `-a`/`--all` and `-f`/`--force` to bypass dependency impacts.
+                - In interactive Console mode, dependency impacts or `-a`/`--all` ask for `[y/N]` confirmation; in non-interactive Console or JSON mode, pass `-y`/`--yes` for `-a`/`--all` and `-f`/`--force` to bypass dependency impacts.
                 - Pass `-n`/`--dry-run` to preview removals without deleting files.
                 "
             ),
@@ -80,8 +80,8 @@ pub(in crate::commands) fn after_help_remove(scope_note: Rich, examples: Rich) -
             "Modes",
             &rich!(
                 "
-                - [Console](primary) (terminal default): removed file list with sizes, `[y/N]` confirmation prompts when needed, and a total summary.
-                - [Raw](primary) (`--raw` or redirected stdout): 4-column TSV (`path`, `filename`, `size`, `status`); `-H`/`--headers` prints column names.
+                - [Console](primary) (default on TTY and non-TTY): removed file list with sizes, `[y/N]` confirmation prompts on interactive TTYs, and a total summary; plain uncolored text when redirected.
+                - [JSON](primary) (`--json`): JSON object with `action`, `outcome`, `directory`, `dry_run`, `blocked`, `requires_confirm_all`, `items`, `impacts`, `ignored_impacts`, and `nested_only_matches`.
                 "
             ),
         );

@@ -14,7 +14,7 @@ use kacco::{
     operations::{
         shim::{
             CommandEvent, CommandPayload, CommandResult, CommandStatus, CommandVisibility,
-            ExitReason, FullStatusOutput, KillResult, RconStatus, ShimRef, Snapshot, Source, State,
+            ExitReason, FullStatusOutput, KillResult, RconStatus, ShimRef, Snapshot, State,
         },
         status::StatusQueryOutput,
     },
@@ -26,15 +26,12 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-use super::{
-    shim_support::{self, logs as history},
-    status::DEFAULT_DYNAMIC_INTERVAL,
-};
+use super::{shim_support, status::DEFAULT_DYNAMIC_INTERVAL};
 use crate::{
     commands::{CommandOutcome as Exit, execution::Runtime},
-    display::{
-        attach::{Display, SendDecision},
-        workspace::format_exit,
+    output::{
+        self, OutputFormat,
+        shared::{managed::attach as attach_output, workspace::format_exit},
     },
     server::RemoteInfo,
     ssh::SshArgs,
@@ -45,12 +42,16 @@ mod command_history;
 pub(crate) mod focus;
 mod input;
 mod ops;
+mod sink;
+pub(crate) mod ui;
 mod watch;
 
 use builtin::TargetArg;
 use focus::{FocusTarget, LogOpenMode, SeenCursors};
 use input::Input;
 use ops::{FocusAction, OpOutcome, TargetedAction};
+use sink::SessionSink;
+use ui::SendDecision;
 use watch::{ActiveWatch, WatchEvent};
 
 /// Parameters for attaching to an existing managed Java instance (or `@route...` cluster child).
@@ -59,13 +60,13 @@ pub(crate) struct AttachRequest {
     pub(crate) server: PathBuf,
     pub(crate) expected_domain: Option<HostDomain>,
     pub(crate) history_lines: Option<usize>,
-    pub(crate) no_ui: bool,
     pub(crate) input_height: u16,
 }
 
-/// Connects to an existing managed instance or cluster and enters the interactive/console/raw
+/// Connects to an existing managed instance or cluster and enters the TUI, Console, or JSON
 /// attach loop.
 pub(crate) fn run(request: AttachRequest, ssh: SshArgs) -> Result<Exit> {
+    let format = output::resolve("attach", attach_output::MODE)?;
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
         let resolved = ssh.connect_workspace(request.server).await?;
@@ -111,7 +112,7 @@ pub(crate) fn run(request: AttachRequest, ssh: SshArgs) -> Result<Exit> {
                 initial_log_mode: LogOpenMode::FirstVisit { history_lines },
                 session_history_lines: history_lines,
                 initial_cluster_status: None,
-                no_ui: request.no_ui,
+                format,
                 input_height: request.input_height,
             })
             .await;
@@ -162,7 +163,7 @@ pub(crate) fn run(request: AttachRequest, ssh: SshArgs) -> Result<Exit> {
             initial_log_mode: LogOpenMode::FirstVisit { history_lines },
             session_history_lines: history_lines,
             initial_cluster_status: (root_domain == HostDomain::Node).then_some(status),
-            no_ui: request.no_ui,
+            format,
             input_height: request.input_height,
         })
         .await
@@ -181,7 +182,7 @@ pub(crate) async fn flow(
     expected_domain: Option<HostDomain>,
     cursor: Option<u64>,
     history_lines: Option<usize>,
-    no_ui: bool,
+    format: OutputFormat,
     input_height: u16,
 ) -> Result<Exit> {
     let root_domain = match expected_domain {
@@ -209,7 +210,7 @@ pub(crate) async fn flow(
         initial_log_mode,
         session_history_lines,
         initial_cluster_status: None,
-        no_ui,
+        format,
         input_height,
     })
     .await
@@ -229,7 +230,7 @@ pub(crate) async fn flow_cluster(
     launched_ref: ShimRef,
     target_domain: HostDomain,
     initial_cursor: u64,
-    no_ui: bool,
+    format: OutputFormat,
     input_height: u16,
 ) -> Result<Exit> {
     flow_session(SessionStart {
@@ -246,7 +247,7 @@ pub(crate) async fn flow_cluster(
         initial_log_mode: LogOpenMode::FromCursor(initial_cursor),
         session_history_lines: default_history_lines(),
         initial_cluster_status: None,
-        no_ui,
+        format,
         input_height,
     })
     .await
@@ -260,11 +261,16 @@ pub(crate) async fn flow_from_cluster_status(
     root_remote: Option<RemoteInfo>,
     initial_status: StatusQueryOutput,
     history_lines: usize,
-    no_ui: bool,
+    tui: bool,
     input_height: u16,
 ) -> Result<Exit> {
     let selected = focus::select_next_focus(&initial_status, &[])
         .context("no active server or node is available to attach")?;
+    let format = if tui {
+        OutputFormat::Tui
+    } else {
+        OutputFormat::Console
+    };
     flow_session(SessionStart {
         executor,
         root_path,
@@ -275,7 +281,7 @@ pub(crate) async fn flow_from_cluster_status(
         initial_log_mode: LogOpenMode::FirstVisit { history_lines },
         session_history_lines: history_lines,
         initial_cluster_status: Some(initial_status),
-        no_ui,
+        format,
         input_height,
     })
     .await
@@ -291,7 +297,7 @@ struct SessionStart {
     initial_log_mode: LogOpenMode,
     session_history_lines: usize,
     initial_cluster_status: Option<StatusQueryOutput>,
-    no_ui: bool,
+    format: OutputFormat,
     input_height: u16,
 }
 
@@ -358,7 +364,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
         initial_log_mode,
         session_history_lines,
         initial_cluster_status,
-        no_ui,
+        format,
         input_height,
     } = start;
 
@@ -385,34 +391,24 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
         LogOpenMode::FirstVisit { .. } | LogOpenMode::Resume { .. } => {}
     }
 
-    let mut display = Display::new(
-        no_ui,
+    let mut sink = SessionSink::new(
+        format,
         input_height,
-        initial_snapshot.state.clone(),
-        initial_snapshot.channel,
+        root_domain,
+        is_cluster_session,
+        &active,
         root_remote,
+        initial_cluster_status.as_ref(),
         executor.traffic_stats(),
     )?;
-    display.builtin_hints(builtin::hints(root_domain));
     let mut latest_cluster_status = if is_cluster_session {
-        display.set_focus(
-            initial_snapshot.state.clone(),
-            initial_snapshot.channel,
-            active.focus.route_path().map(<[String]>::to_vec),
-            true,
-        )?;
-        if let Some(status) = initial_cluster_status {
-            display.set_cluster_status(status.clone(), None);
-            Some(status)
-        } else {
-            None
-        }
+        initial_cluster_status
     } else {
         None
     };
 
-    let mut reader = input::Reader::new(display.is_tui())?;
-    let mut diagnostics_open = display.is_tui();
+    let mut reader = input::Reader::new(sink.is_tui())?;
+    let mut diagnostics_open = sink.is_tui();
     #[cfg(unix)]
     let mut interrupts =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
@@ -424,7 +420,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
     let poller_focus = Arc::new(RwLock::new(PollerFocus::from_target(&active.focus)));
     let poller_refresh = Arc::new(Notify::new());
     let (poller_tx, mut poller_rx) = mpsc::channel::<PolledClusterStatus>(4);
-    let mut poller_open = is_cluster_session && display.is_tui();
+    let mut poller_open = is_cluster_session && sink.is_tui();
     let _poller_guard = if poller_open {
         let executor = executor.clone();
         let root_path = root_path.clone();
@@ -465,20 +461,18 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
     restart_redraw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     {
-        sync_terminal_size(&mut display, &reader)?;
-        if !active.focus.is_root() {
-            display.switch_divider(&active.focus.label())?;
-        }
-        sync_initial_restarting_state(&mut display, &mut active, &initial_snapshot.state)?;
-        display.draw(executor.traffic_stats())?;
+        sync_terminal_size(&mut sink, &reader)?;
+        sink.emit_initial_divider(&active)?;
+        sync_initial_restarting_state(&mut sink, &mut active)?;
+        sink.draw(executor.traffic_stats())?;
     }
 
     loop {
         if active.domain == HostDomain::Server
             && !active.help_requested
             && !detaching
-            && display.is_tui()
-            && display.state.rcon_status() == Some(RconStatus::Connected)
+            && sink.is_tui()
+            && active.state.rcon_status() == Some(RconStatus::Connected)
         {
             active.spawn_help_fetch(&executor, &listener_id);
         }
@@ -524,14 +518,15 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
             && active.help.is_empty()
             && active.submitted.is_empty()
         {
+            sink.emit_detached(&active)?;
             return Ok(Exit::Completed);
         }
 
         if active.logs_finished
             && active.commands_finished
-            && let Some(exit) = display.state.exit_reason().cloned()
+            && let Some(exit) = active.state.exit_reason().cloned()
         {
-            sync_terminal_size(&mut display, &reader)?;
+            sync_terminal_size(&mut sink, &reader)?;
             if let Some(outcome) = handle_active_watch_exit(
                 &exit,
                 detaching,
@@ -544,7 +539,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                 &mut active,
                 &mut pending_switch,
                 &mut latest_cluster_status,
-                &mut display,
+                &mut sink,
                 &poller_focus,
                 &poller_refresh,
             )
@@ -552,19 +547,19 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
             {
                 return Ok(outcome);
             }
-            display.draw(executor.traffic_stats())?;
+            sink.draw(executor.traffic_stats())?;
             continue;
         }
 
         tokio::select! {
             _ = redraw.tick() => {
-                display.expire_confirmation();
+                sink.expire_confirmation();
             },
-            _ = restart_redraw.tick(), if matches!(display.state, State::Restarting { .. }) => {},
-            diagnostic = display.diagnostics.recv(), if diagnostics_open => {
-                sync_terminal_size(&mut display, &reader)?;
+            _ = restart_redraw.tick(), if matches!(active.state, State::Restarting { .. }) => {},
+            diagnostic = sink.recv_diagnostic(), if diagnostics_open => {
+                sync_terminal_size(&mut sink, &reader)?;
                 match diagnostic {
-                    Some((bytes, dropped)) => display.diagnostic(&bytes, dropped)?,
+                    Some((bytes, dropped)) => sink.diagnostic(&bytes, dropped)?,
                     None => diagnostics_open = false,
                 }
             }
@@ -589,25 +584,25 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                         };
                         let focused = if matches_active { polled.focused } else { None };
                         latest_cluster_status = Some(polled.root.clone());
-                        display.set_cluster_status(polled.root, focused);
+                        sink.set_cluster_status(polled.root, focused);
                     }
                     None => poller_open = false,
                 }
             }
             result = active.help.join_next(), if !active.help.is_empty() => {
                 match result.context("help task disappeared")? {
-                    Ok(pages) => display.help_result(pages.as_deref()),
+                    Ok(pages) => sink.help_result(pages.as_deref()),
                     Err(error) if error.is_cancelled() => {}
-                    Err(_) => display.help_result(None),
+                    Err(_) => sink.help_result(None),
                 }
             }
             command = commands.join_next(), if !commands.is_empty() => {
-                sync_terminal_size(&mut display, &reader)?;
+                sync_terminal_size(&mut sink, &reader)?;
                 match command.context("console command disappeared")? {
                     Ok((watch_id, id, Ok(result))) => {
                         if watch_id == active.id && result.status != CommandStatus::Accepted {
                             active.submitted.remove(&id);
-                            display.notice(
+                            sink.emit_notice(
                                 "command",
                                 result.diagnostic.as_deref().unwrap_or("Java has exited"),
                             )?;
@@ -617,7 +612,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                         if watch_id == active.id {
                             active.submitted.remove(&id);
                         }
-                        display.error("command", &error)?;
+                        sink.emit_error("command", &error)?;
                     }
                     Err(error) => {
                         return Err(error)
@@ -626,12 +621,12 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                 }
             }
             action = actions.join_next(), if !actions.is_empty() => {
-                sync_terminal_size(&mut display, &reader)?;
+                sync_terminal_size(&mut sink, &reader)?;
                 match action.context("control action disappeared")? {
                     Ok((watch_id, id, Ok(FocusAction::Command(result)))) => {
                         if watch_id == active.id && result.status != CommandStatus::Accepted {
                             active.submitted.remove(&id);
-                            display.notice(
+                            sink.emit_notice(
                                 "command",
                                 result.diagnostic.as_deref().unwrap_or("Java has exited"),
                             )?;
@@ -640,14 +635,14 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                     Ok((watch_id, id, Ok(FocusAction::Kill(result)))) => {
                         if watch_id == active.id && result == KillResult::AlreadyExited {
                             active.submitted.remove(&id);
-                            display.notice("kill", "Java has exited")?;
+                            sink.emit_notice("kill", "Java has exited")?;
                         }
                     }
                     Ok((watch_id, id, Err(error))) => {
                         if watch_id == active.id {
                             active.submitted.remove(&id);
                         }
-                        display.error("control", &error)?;
+                        sink.emit_error("control", &error)?;
                     }
                     Err(error) => {
                         return Err(error)
@@ -656,13 +651,13 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                 }
             }
             op = ops.join_next(), if !ops.is_empty() => {
-                sync_terminal_size(&mut display, &reader)?;
+                sync_terminal_size(&mut sink, &reader)?;
                 let outcome = op
                     .context("attach background operation disappeared")?
                     .context("attach background operation panicked")?;
                 handle_op_outcome(
                     outcome,
-                    &mut display,
+                    &mut sink,
                     &mut active,
                     &commands,
                     &mut actions,
@@ -673,11 +668,11 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                 )?;
             }
             op = status_ops.join_next(), if !status_ops.is_empty() => {
-                sync_terminal_size(&mut display, &reader)?;
+                sync_terminal_size(&mut sink, &reader)?;
                 match op.context("status query task disappeared")? {
                     Ok(outcome) => handle_op_outcome(
                         outcome,
-                        &mut display,
+                        &mut sink,
                         &mut active,
                         &commands,
                         &mut actions,
@@ -687,7 +682,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                         &poller_refresh,
                     )?,
                     Err(error) if error.is_cancelled() => {}
-                    Err(error) => display.error("status", &anyhow::Error::from(error))?,
+                    Err(error) => sink.emit_error("status", &anyhow::Error::from(error))?,
                 }
             }
             switch_res = async {
@@ -698,7 +693,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                     .await
             }, if pending_switch.is_some() => {
                 let expected_seq = pending_switch.take().expect("guarded by is_some").seq;
-                sync_terminal_size(&mut display, &reader)?;
+                sync_terminal_size(&mut sink, &reader)?;
                 match switch_res {
                     Ok(OpOutcome::Switch { seq, result }) if seq == expected_seq => match result {
                         Ok(ready) => {
@@ -706,22 +701,22 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                 &mut active,
                                 ready.watch,
                                 ready.initial_snapshot,
-                                &mut display,
+                                &mut sink,
                                 &poller_focus,
                                 &poller_refresh,
                             )?;
                         }
-                        Err(error) => display.error("switch", &error)?,
+                        Err(error) => sink.emit_error("switch", &error)?,
                     },
                     Ok(_) => {}
                     Err(error) if error.is_cancelled() => {}
                     Err(error) => {
-                        display.error("switch", &anyhow::Error::from(error))?;
+                        sink.emit_error("switch", &anyhow::Error::from(error))?;
                     }
                 }
             }
             event = active.events.recv() => {
-                sync_terminal_size(&mut display, &reader)?;
+                sync_terminal_size(&mut sink, &reader)?;
                 match event {
                     Some(WatchEvent::History {
                         lines,
@@ -731,53 +726,31 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                         incremental,
                     }) => {
                         seen_cursors.record_seen(&active.reference, history_cursor);
-                        if let Some(gap) = history_gap {
-                            display.notice(
-                                "logs",
-                                &format!("output gap {}..{} (retention exceeded)", gap.from, gap.to),
-                            )?;
-                        }
-                        if incremental && omitted_lines > 0 {
-                            display.notice(
-                                "logs",
-                                &format!("{omitted_lines} unseen lines omitted while unfocused"),
-                            )?;
-                        }
-                        if !lines.is_empty() {
-                            if !incremental {
-                                display.history_divider()?;
-                            }
-                            history::emit_history(lines, |source, bytes, finish_after| {
-                                display.logs(source, bytes)?;
-                                if finish_after {
-                                    display.finish_source(source)?;
-                                }
-                                Ok(())
-                            })?;
-                        }
+                        sink.emit_history(
+                            &active,
+                            lines,
+                            history_cursor,
+                            history_gap,
+                            omitted_lines,
+                            incremental,
+                        )?;
                     }
                     Some(WatchEvent::Logs(batch)) => {
                         seen_cursors.record_seen(&active.reference, batch.next_cursor);
                         if let Some(gap) = batch.gap {
-                            display.finish_source(Source::Stdout)?;
-                            display.finish_source(Source::Stderr)?;
-                            display.notice(
-                                "logs",
-                                &format!("output gap {}..{} (retention exceeded)", gap.from, gap.to),
-                            )?;
+                            sink.emit_log_gap(&gap)?;
                         }
                         for chunk in batch.batch {
-                            display.logs(chunk.source, &chunk.bytes)?;
+                            sink.emit_log_chunk(chunk.source, chunk.seq, &chunk.bytes)?;
                         }
                         if batch.finished {
-                            display.finish_source(Source::Stdout)?;
-                            display.finish_source(Source::Stderr)?;
+                            sink.finish_logs()?;
                         }
                         active.logs_finished = batch.finished;
                     }
                     Some(WatchEvent::Status(snapshot)) => {
-                        let state_changed = display.state != snapshot.state;
-                        let previous_restart = match &display.state {
+                        let state_changed = active.state != snapshot.state;
+                        let previous_restart = match &active.state {
                             State::Restarting {
                                 rule,
                                 attempt,
@@ -798,22 +771,29 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                             active.last_restarting_attempt = Some(*attempt);
                             active.exit_reported_for_generation = true;
                             active.help = JoinSet::new();
-                            display.finish_source(Source::Stdout)?;
-                            display.finish_source(Source::Stderr)?;
-                            display.exited(previous_exit)?;
-                            display.restarting(rule, *attempt, *delay_ms, *remaining_ms)?;
+                            sink.finish_logs()?;
+                            sink.emit_exited(&active, previous_exit)?;
+                            sink.emit_restarting(
+                                &active,
+                                previous_exit,
+                                rule,
+                                *attempt,
+                                *delay_ms,
+                                *remaining_ms,
+                            )?;
                         } else if let Some((rule, attempt, delay_ms)) = previous_restart
                             && matches!(snapshot.state, State::Running { .. })
                         {
                             active.help = JoinSet::new();
                             active.help_requested = false;
                             active.exit_reported_for_generation = false;
-                            display.reset_catalog();
-                            display.clear_confirmation();
-                            display.restart_started(&rule, attempt, delay_ms)?;
+                            sink.reset_catalog();
+                            sink.clear_confirmation();
+                            sink.emit_restart_started(&active, &rule, attempt, delay_ms)?;
                         }
-                        display.channel = snapshot.channel;
-                        display.set_state(snapshot.state);
+                        active.channel = snapshot.channel;
+                        active.state = snapshot.state;
+                        sink.emit_state(&active)?;
                         if state_changed && is_cluster_session {
                             poller_refresh.notify_one();
                         }
@@ -828,14 +808,11 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                         if !other {
                             active.submitted.remove(&command_id);
                         }
-                        display.command(&text, &result, other, &origin)?;
+                        sink.emit_command(&origin, &command_id, &text, &result, other)?;
                     }
                     Some(WatchEvent::Command(CommandEvent::Gap { missed })) => {
                         active.submitted.clear();
-                        display.notice(
-                            "commands",
-                            &format!("{missed} command results omitted; Listener fell behind"),
-                        )?;
+                        sink.emit_command_gap(missed)?;
                     }
                     Some(WatchEvent::Command(CommandEvent::Done)) => {
                         active.commands_finished = true;
@@ -849,7 +826,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                             .context("attach lost the shim; Java was not stopped automatically");
                     }
                     None => {
-                        let exit = display
+                        let exit = active
                             .state
                             .exit_reason()
                             .filter(|_| active.logs_finished && active.commands_finished)
@@ -867,7 +844,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                             &mut active,
                             &mut pending_switch,
                             &mut latest_cluster_status,
-                            &mut display,
+                            &mut sink,
                             &poller_focus,
                             &poller_refresh,
                         )
@@ -875,7 +852,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                         {
                             return Ok(outcome);
                         }
-                        display.draw(executor.traffic_stats())?;
+                        sink.draw(executor.traffic_stats())?;
                         continue;
                     }
                 }
@@ -888,7 +865,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                     let mut submitted_line: Option<(String, bool)> = None;
                     match current {
                         None | Some(Input::Eof) => {
-                            display.clear_confirmation();
+                            sink.clear_confirmation();
                             detaching = true;
                         }
                         Some(Input::Error(error)) => {
@@ -905,7 +882,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                     KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER,
                                 );
                             if !is_plain_enter {
-                                display.clear_confirmation();
+                                sink.clear_confirmation();
                             }
                             if key.modifiers.contains(KeyModifiers::ALT)
                                 && matches!(key.code, KeyCode::Up | KeyCode::Down)
@@ -961,7 +938,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                     ),
                                     _ => {}
                                 }
-                            } else {
+                            } else if let SessionSink::Display(display) = &mut sink {
                                 match key.code {
                                     KeyCode::Enter if is_plain_enter => {
                                         submitted_line = Some((display.draft().to_owned(), true));
@@ -1004,28 +981,32 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                     if let Some((text, from_tui_enter)) = submitted_line {
                         match builtin::dispatch(&text, root_domain) {
                             builtin::Dispatch::Invalid { source, message } => {
-                                display.clear_confirmation();
-                                if from_tui_enter {
+                                sink.clear_confirmation();
+                                if from_tui_enter
+                                    && let SessionSink::Display(display) = &mut sink
+                                {
                                     display.clear_draft();
                                 }
-                                if display.is_tui() {
+                                if sink.is_tui() {
                                     command_history.record(&text);
                                 }
-                                sync_terminal_size(&mut display, &reader)?;
-                                display.notice(source, &message)?;
+                                sync_terminal_size(&mut sink, &reader)?;
+                                sink.emit_notice(source, &message)?;
                             }
                             dispatch => {
                                 let policy = dispatch.validity();
-                                let proceed = if !display.is_raw() && !text.is_empty() {
-                                    match display.check_send_recommendation(&text, policy) {
+                                let proceed = if sink.requires_send_confirmation()
+                                    && !text.is_empty()
+                                {
+                                    match sink.check_send_recommendation(&text, policy) {
                                         SendDecision::Send => true,
                                         SendDecision::NeedsConfirmation {
                                             reason,
                                             window_secs,
                                         } => {
                                             if !from_tui_enter {
-                                                sync_terminal_size(&mut display, &reader)?;
-                                                display.notice(
+                                                sync_terminal_size(&mut sink, &reader)?;
+                                                sink.emit_notice(
                                                     "confirm",
                                                     &format!(
                                                         "{reason}; send the same command again within {window_secs}s to force send"
@@ -1036,14 +1017,16 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                         }
                                     }
                                 } else {
-                                    display.clear_confirmation();
+                                    sink.clear_confirmation();
                                     true
                                 };
                                 if proceed {
-                                    if from_tui_enter {
+                                    if from_tui_enter
+                                        && let SessionSink::Display(display) = &mut sink
+                                    {
                                         display.clear_draft();
                                     }
-                                    if display.is_tui() {
+                                    if sink.is_tui() {
                                         command_history.record(&text);
                                     }
                                     match dispatch {
@@ -1051,14 +1034,14 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                             detaching = true;
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Speed) => {
-                                            sync_terminal_size(&mut display, &reader)?;
-                                            display.toggle_speed(executor.traffic_stats())?;
+                                            sync_terminal_size(&mut sink, &reader)?;
+                                            sink.emit_speed(executor.traffic_stats())?;
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Debug(
                                             args,
                                         )) => {
-                                            sync_terminal_size(&mut display, &reader)?;
-                                            display.debug_command(args)?;
+                                            sync_terminal_size(&mut sink, &reader)?;
+                                            sink.emit_debug(args)?;
                                         }
                                         builtin::Dispatch::Builtin(builtin::Builtin::Status(
                                             target,
@@ -1082,8 +1065,8 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                                 ops.len() < 32,
                                                 "too many pending background operations; Java was not stopped automatically"
                                             );
-                                            sync_terminal_size(&mut display, &reader)?;
-                                            display.notice(
+                                            sync_terminal_size(&mut sink, &reader)?;
+                                            sink.emit_notice(
                                                 "launch",
                                                 &format!("Launching {}...", target.display_label()),
                                             )?;
@@ -1151,8 +1134,8 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                                                 }
                                             };
                                             if already_focused {
-                                                sync_terminal_size(&mut display, &reader)?;
-                                                display.notice(
+                                                sync_terminal_size(&mut sink, &reader)?;
+                                                sink.emit_notice(
                                                     "switch",
                                                     &format!(
                                                         "Already monitoring {}",
@@ -1209,7 +1192,7 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                     processed += 1;
                     // Only coalesce TUI keystrokes; stop after any submission so confirmation UI
                     // renders and outer loop dispatches pending commands fairly.
-                    if !display.is_tui() || detaching || had_submission || processed >= 64 {
+                    if !sink.is_tui() || detaching || had_submission || processed >= 64 {
                         break;
                     }
                     match reader.events.try_recv() {
@@ -1220,8 +1203,8 @@ async fn flow_session(start: SessionStart) -> Result<Exit> {
                 }
             }
         }
-        sync_terminal_size(&mut display, &reader)?;
-        display.draw(executor.traffic_stats())?;
+        sync_terminal_size(&mut sink, &reader)?;
+        sink.draw(executor.traffic_stats())?;
     }
 }
 
@@ -1243,15 +1226,15 @@ async fn handle_active_watch_exit(
     active: &mut ActiveWatch,
     pending_switch: &mut Option<PendingSwitch>,
     latest_cluster_status: &mut Option<StatusQueryOutput>,
-    display: &mut Display,
+    sink: &mut SessionSink,
     poller_focus: &Arc<RwLock<PollerFocus>>,
     poller_refresh: &Arc<Notify>,
 ) -> Result<Option<Exit>> {
     if detaching {
         if active.exit_reported_for_generation {
-            display.notice("restart", "Auto-restart stopped")?;
+            sink.emit_notice("restart", "Auto-restart stopped")?;
         } else {
-            display.exited(exit)?;
+            sink.emit_exited(active, exit)?;
         }
         return Ok(Some(Exit::Completed));
     }
@@ -1261,9 +1244,9 @@ async fn handle_active_watch_exit(
             switch.abort();
         }
         if active.exit_reported_for_generation {
-            display.notice("restart", "Auto-restart stopped")?;
+            sink.emit_notice("restart", "Auto-restart stopped")?;
         } else {
-            display.exited(exit)?;
+            sink.emit_exited(active, exit)?;
         }
         match open_fallback_focus(
             executor,
@@ -1273,7 +1256,7 @@ async fn handle_active_watch_exit(
             session_history_lines,
             next_watch_id,
             latest_cluster_status,
-            display,
+            sink,
         )
         .await
         {
@@ -1282,7 +1265,7 @@ async fn handle_active_watch_exit(
                     active,
                     new_watch,
                     new_snapshot,
-                    display,
+                    sink,
                     poller_focus,
                     poller_refresh,
                 )?;
@@ -1290,16 +1273,16 @@ async fn handle_active_watch_exit(
             }
             Ok(None) => return Ok(Some(Exit::Exited(exit.shell_code()))),
             Err(error) => {
-                display.error("cluster", &error)?;
+                sink.emit_error("cluster", &error)?;
                 return Ok(Some(Exit::Exited(exit.shell_code())));
             }
         }
     }
 
     if active.exit_reported_for_generation {
-        display.notice("restart", "Auto-restart stopped; exiting")?;
+        sink.emit_notice("restart", "Auto-restart stopped; exiting")?;
     } else {
-        display.exited(exit)?;
+        sink.emit_exited(active, exit)?;
     }
     Ok(Some(Exit::Exited(exit.shell_code())))
 }
@@ -1307,7 +1290,7 @@ async fn handle_active_watch_exit(
 #[allow(clippy::too_many_arguments)]
 fn handle_op_outcome(
     outcome: OpOutcome,
-    display: &mut Display,
+    sink: &mut SessionSink,
     active: &mut ActiveWatch,
     commands: &JoinSet<(u64, String, Result<CommandResult>)>,
     actions: &mut JoinSet<(u64, String, Result<FocusAction>)>,
@@ -1318,26 +1301,26 @@ fn handle_op_outcome(
 ) -> Result<()> {
     match outcome {
         OpOutcome::Status { label, result } => match result {
-            Ok(status) => display.status_output(label.as_deref(), &status)?,
-            Err(error) => display.error("status", &error)?,
+            Ok(status) => sink.emit_status(label.as_deref(), &status)?,
+            Err(error) => sink.emit_error("status", &error)?,
         },
         OpOutcome::Launch { label, result } => {
             poller_refresh.notify_one();
             match result {
                 Ok(launched) => {
                     for warning in &launched.warnings {
-                        display.notice("launch", warning)?;
+                        sink.emit_notice("launch", warning)?;
                     }
                     for issue in &launched.cluster_issues {
-                        display.notice("cluster", issue)?;
+                        sink.emit_notice("cluster", issue)?;
                     }
                     seen_cursors.record_launched(&launched.reference, launched.initial_cursor);
-                    display.notice(
+                    sink.emit_notice(
                         "launch",
                         &format!("Launched {label} (run {})", launched.reference.run_id),
                     )?;
                 }
-                Err(error) => display.error("launch", &error)?,
+                Err(error) => sink.emit_error("launch", &error)?,
             }
         }
         OpOutcome::Stop { label, result } => {
@@ -1347,14 +1330,14 @@ fn handle_op_outcome(
                     if active.reference.server == server {
                         enqueue_focus_command(active, commands, CommandPayload::GracefulStop)?;
                     } else {
-                        display.notice(
+                        sink.emit_notice(
                             "stop",
                             &format!("Focus changed before stopping {label}; retry `@stop`"),
                         )?;
                     }
                 }
-                Ok(TargetedAction::Notice(message)) => display.notice("stop", &message)?,
-                Err(error) => display.error("stop", &error)?,
+                Ok(TargetedAction::Notice(message)) => sink.emit_notice("stop", &message)?,
+                Err(error) => sink.emit_error("stop", &error)?,
             }
         }
         OpOutcome::Kill { label, result } => {
@@ -1364,14 +1347,14 @@ fn handle_op_outcome(
                     if active.reference.server == server {
                         spawn_focus_kill(actions, active, executor.clone(), listener_id.to_owned())?;
                     } else {
-                        display.notice(
+                        sink.emit_notice(
                             "kill",
                             &format!("Focus changed before killing {label}; retry `@kill`"),
                         )?;
                     }
                 }
-                Ok(TargetedAction::Notice(message)) => display.notice("kill", &message)?,
-                Err(error) => display.error("kill", &error)?,
+                Ok(TargetedAction::Notice(message)) => sink.emit_notice("kill", &message)?,
+                Err(error) => sink.emit_error("kill", &error)?,
             }
         }
         OpOutcome::Switch { .. } => {}
@@ -1390,7 +1373,7 @@ async fn open_fallback_focus(
     session_history_lines: usize,
     next_watch_id: &mut u64,
     latest_cluster_status: &mut Option<StatusQueryOutput>,
-    display: &mut Display,
+    sink: &mut SessionSink,
 ) -> Result<Option<(ActiveWatch, Snapshot)>> {
     let mut excluded = vec![closed_ref.clone()];
     for _ in 0..16 {
@@ -1402,8 +1385,8 @@ async fn open_fallback_focus(
         )
         .await?;
         *latest_cluster_status = Some(status.clone());
-        if display.is_tui() {
-            display.set_cluster_status(status.clone(), None);
+        if sink.is_tui() {
+            sink.set_cluster_status(status.clone(), None);
         }
         let Some(selected) = focus::select_next_focus(&status, &excluded) else {
             return Ok(None);
@@ -1438,17 +1421,16 @@ fn apply_focus_swap(
     active: &mut ActiveWatch,
     mut new_watch: ActiveWatch,
     new_snapshot: Snapshot,
-    display: &mut Display,
+    sink: &mut SessionSink,
     poller_focus: &Arc<RwLock<PollerFocus>>,
     poller_refresh: &Arc<Notify>,
 ) -> Result<()> {
-    let label = new_watch.focus.label();
-    let route_path = new_watch.focus.route_path().map(<[String]>::to_vec);
+    new_watch.state = new_snapshot.state;
+    new_watch.channel = new_snapshot.channel;
     let next_poller_focus = PollerFocus::from_target(&new_watch.focus);
 
-    display.set_focus(new_snapshot.state.clone(), new_snapshot.channel, route_path, true)?;
-    display.switch_divider(&label)?;
-    sync_initial_restarting_state(display, &mut new_watch, &new_snapshot.state)?;
+    sink.emit_focus_swap(&new_watch)?;
+    sync_initial_restarting_state(sink, &mut new_watch)?;
 
     *active = new_watch;
     *poller_focus
@@ -1459,22 +1441,30 @@ fn apply_focus_swap(
 }
 
 fn sync_initial_restarting_state(
-    display: &mut Display,
+    sink: &mut SessionSink,
     watch: &mut ActiveWatch,
-    state: &State,
 ) -> Result<()> {
-    if let State::Restarting {
-        previous_exit,
-        rule,
-        attempt,
-        delay_ms,
-        remaining_ms,
-    } = state
-    {
-        watch.last_restarting_attempt = Some(*attempt);
+    let restarting = match &watch.state {
+        State::Restarting {
+            previous_exit,
+            rule,
+            attempt,
+            delay_ms,
+            remaining_ms,
+        } => Some((
+            previous_exit.clone(),
+            rule.clone(),
+            *attempt,
+            *delay_ms,
+            *remaining_ms,
+        )),
+        _ => None,
+    };
+    if let Some((previous_exit, rule, attempt, delay_ms, remaining_ms)) = restarting {
+        watch.last_restarting_attempt = Some(attempt);
         watch.exit_reported_for_generation = true;
-        display.exited(previous_exit)?;
-        display.restarting(rule, *attempt, *delay_ms, *remaining_ms)?;
+        sink.emit_exited(watch, &previous_exit)?;
+        sink.emit_restarting(watch, &previous_exit, &rule, attempt, delay_ms, remaining_ms)?;
     }
     Ok(())
 }
@@ -1549,8 +1539,10 @@ fn spawn_focus_interrupt(
     });
 }
 
-fn sync_terminal_size(display: &mut Display, reader: &input::Reader) -> Result<()> {
-    if display.has_terminal_resized() {
+fn sync_terminal_size(sink: &mut SessionSink, reader: &input::Reader) -> Result<()> {
+    if let SessionSink::Display(display) = sink
+        && display.has_terminal_resized()
+    {
         let _keyboard = reader.pause();
         display.sync_terminal_size()?;
     }

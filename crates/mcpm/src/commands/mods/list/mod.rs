@@ -4,16 +4,20 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
+use kacco_rich::rich;
 use tracing::debug;
 
-use crate::commands::stdin;
-
-use crate::commands::supports::mods::{
-    list::{self, ListDisplayArgs, ListLoadingArgs},
-    loaders::LoaderArgs,
+use crate::{
+    commands::{
+        stdin,
+        supports::mods::{
+            list::{self, ListDisplayArgs, ListLoadingArgs},
+            loaders::LoaderArgs,
+        },
+    },
+    help::Help,
+    output,
 };
-use crate::help::Help;
-use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -36,7 +40,7 @@ fn after_help() -> clap::builder::StyledStr {
     crate::help::Layout::new()
         .arg_headings(&[
             "Global options",
-            "Mode options",
+            crate::output::OUTPUT_OPTIONS_HEADING,
             "Loading options",
             "Filter",
             "Style options",
@@ -60,6 +64,7 @@ pub(super) struct ListArgs {
 
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
 pub(super) fn run(args: ListArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+    let format = output::resolve("mods list", output::mods::list::MODE)?;
     let started = std::time::Instant::now();
     let _span = tracing::info_span!(
         "mod_list",
@@ -86,6 +91,7 @@ pub(super) fn run(args: ListArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
         },
         args.display,
         ssh,
+        format,
     );
     tracing::debug!(
         success = result.is_ok(),

@@ -34,8 +34,9 @@ fn help() -> StyledStr {
 }
 
 pub(super) fn run(args: CheckArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = check::resolve_format()?;
     Runtime::new()?.block_on(async move {
         let (executor, scope) = args.server.resolve(args.cache.no_cache, ssh).await?;
-        check::run(scope, args.options, &executor).await
+        check::run(scope, args.options, format, &executor).await
     })
 }

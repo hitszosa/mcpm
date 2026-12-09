@@ -9,15 +9,19 @@ use kacco_rich::rich;
 
 use super::{Context, options::WorkArgs};
 use crate::{
-    display::stash::{self, FileProgress},
+    commands::CommandOutcome,
     help::Help,
+    output::{
+        self,
+        server::stash::{shared::FileProgress, status as stash_status},
+    },
 };
 
 pub(super) async fn run(
     args: StatusArgs,
     context: &Context,
-    mut out: &mut impl Write,
-) -> Result<()> {
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let mut stream = context
         .executor
         .call::<Status>(StatusInput {
@@ -35,8 +39,9 @@ pub(super) async fn run(
     }
     progress.clear();
     let status = result.context("stash status stream ended without its result")?;
-    stash::status(&mut out, &status, context.headers)?;
-    Ok(())
+    let model = stash_status::Output { status: &status };
+    output::render_console_json(out, &model, context.format)?;
+    Ok(CommandOutcome::Completed)
 }
 
 fn after_help() -> StyledStr {
@@ -46,7 +51,7 @@ fn after_help() -> StyledStr {
         &rich!(
             "
             - Compares all regular files in `mods/` against `HEAD` without verifying saved backup data.
-            - `clean`, `modified` (added, removed, and changed paths), and `untracked` (no `HEAD` yet) all exit `0`.
+            - `clean`, `modified` (added, removed, and modified paths), and `untracked` (no `HEAD` yet) all exit `0`.
             "
         ),
     );
@@ -54,8 +59,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): human-readable workspace state and changed paths.
-            - [Raw](primary) (`--raw` or redirected stdout): repeats workspace state and baseline fields per changed file; `clean` and `untracked` each emit one row.
+            - [Console](primary) (TTY and non-TTY default): workspace state, `HEAD` metadata, checksums, and per-file sizes and BLAKE3 digests.
+            - [JSON](primary) (`--json`): JSON object with `state`, `head`, `expected_checksum`, `actual_checksum`, and `differences`.
             "
         ),
     );

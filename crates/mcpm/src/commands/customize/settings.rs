@@ -1,12 +1,27 @@
-//! Human-readable customization fields, separate from persistence keys.
+//! Human-readable customization fields, separating canonical persisted values from display names.
 
-use crate::theme::{Color, config::Config};
+use crate::{
+    output::customize::SettingEntry,
+    theme::{Color, config::Config},
+};
 
 #[derive(Debug)]
 pub(super) struct Field {
     pub(super) key: String,
     pub(super) label: String,
     pub(super) value: String,
+    pub(super) display: String,
+}
+
+impl Field {
+    pub(super) fn into_entry(self) -> SettingEntry {
+        SettingEntry {
+            key: self.key,
+            label: self.label,
+            value: self.value,
+            display: self.display,
+        }
+    }
 }
 
 pub(super) fn fields(config: &Config, editing: bool) -> Vec<Field> {
@@ -14,38 +29,46 @@ pub(super) fn fields(config: &Config, editing: bool) -> Vec<Field> {
         .iter()
         .map(|key| (key, selected_id(config, key)))
         .enumerate()
-        .map(|(index, (key, id))| Field {
-            key: (*key).into(),
-            label: CATEGORIES[index].into(),
-            value: config.palette_name(&id),
+        .map(|(index, (key, id))| {
+            let display = config.palette_name(&id);
+            Field {
+                key: (*key).into(),
+                label: CATEGORIES[index].into(),
+                value: id,
+                display,
+            }
         })
         .collect();
     if editing {
         let selected = config.selected_palettes();
-        for (key, value) in config.entries() {
+        for (key, raw_value) in config.entries() {
             if let Some(rest) = key.strip_prefix("styles.") {
                 let Some((id, field)) = rest.rsplit_once('.') else {
                     continue;
                 };
                 if let Some(index) = selected.iter().position(|selected| selected == id) {
                     let section = ["Console Dark", "Console Light", "TUI Dark", "TUI Light"][index];
+                    let display = Color::parse(&raw_value)
+                        .map(|color| color.tui_name().to_owned())
+                        .unwrap_or_else(|| raw_value.clone());
                     fields.push(Field {
                         key: key.clone(),
                         label: format!("{section} {} Color", title(field)),
-                        value: Color::parse(&value)
-                            .map(|color| color.tui_name().to_owned())
-                            .unwrap_or(value),
+                        value: raw_value,
+                        display,
                     });
                 }
             } else if let Some(rest) = key.strip_prefix("loader_colors.") {
                 let (mode, loader) = rest.split_once('.').unwrap();
                 let mode = if mode == "tui" { "TUI" } else { "Console" };
+                let display = Color::parse(&raw_value)
+                    .map(|color| color.tui_name().to_owned())
+                    .unwrap_or_else(|| raw_value.clone());
                 fields.push(Field {
                     key: key.clone(),
                     label: format!("{mode} {} Color", title(loader)),
-                    value: Color::parse(&value)
-                        .map(|color| color.tui_name().to_owned())
-                        .unwrap_or(value),
+                    value: raw_value,
+                    display,
                 });
             }
         }
@@ -100,26 +123,33 @@ pub(super) fn edit_fields(config: &Config, id: &str, type_cursor: usize) -> Vec<
         })
         .collect::<Vec<_>>()
         .join("  ");
+    let name = config.palette_name(id);
+    let primary = config.palette_primary(id).tui_name().to_owned();
+    let secondary = config.palette_secondary(id).tui_name().to_owned();
     vec![
         Field {
             key: format!("styles.{id}.name"),
             label: "Name".into(),
-            value: config.palette_name(id),
+            value: name.clone(),
+            display: name,
         },
         Field {
             key: format!("styles.{id}.types"),
             label: "Types".into(),
-            value: types,
+            value: types.clone(),
+            display: types,
         },
         Field {
             key: format!("styles.{id}.primary"),
             label: "Primary".into(),
-            value: config.palette_primary(id).tui_name().into(),
+            value: primary.clone(),
+            display: primary,
         },
         Field {
             key: format!("styles.{id}.secondary"),
             label: "Secondary".into(),
-            value: config.palette_secondary(id).tui_name().into(),
+            value: secondary.clone(),
+            display: secondary,
         },
     ]
 }

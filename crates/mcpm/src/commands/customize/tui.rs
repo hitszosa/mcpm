@@ -1,7 +1,7 @@
 //! Scheme-first customization controller with inline editing and live previews.
 
 use super::{preview, settings};
-use crate::{terminal as policy, theme::config::Config};
+use crate::{output as policy, theme::config::Config};
 use anyhow::{Context, Result};
 use crossterm::{
     cursor::{Hide, Show},
@@ -47,6 +47,7 @@ pub(super) fn run(config: Config, directory: &Path) -> Result<()> {
         };
         if let Some(edit) = &editing {
             fields[0].value = edit.name.clone();
+            fields[0].display = edit.name.clone();
         }
         selected = selected.min(fields.len() - 1);
         screen.render(
@@ -469,7 +470,7 @@ impl Screen {
                             )),
                             label_style,
                         ),
-                        Span::styled(super::text(&field.value), value_style),
+                        Span::styled(super::text(&field.display), value_style),
                     ])
                 })
                 .collect();

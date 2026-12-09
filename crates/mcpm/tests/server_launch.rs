@@ -52,7 +52,7 @@ fn attached(binary: &str, root: &Path, arguments: &[&str]) -> (Child, ChildStdin
     let mut child = command
         .arg("launch")
         .arg(root)
-        .args(["--raw", "-c", "stdin"])
+        .args(["--console", "-c", "stdin"])
         .args(arguments)
         .current_dir("/")
         .stdin(Stdio::piped())
@@ -69,7 +69,7 @@ fn detached(root: &Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .arg("launch")
         .arg(root)
-        .args(["--raw", "-D"])
+        .arg("-D")
         .args(arguments)
         .stdin(Stdio::null())
         .output()
@@ -170,7 +170,7 @@ fn interrupt_stops_java_through_its_console_and_detaching_leaves_it_running() {
     let (child, mut stdin) = Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .arg("attach")
         .arg(root.path())
-        .arg("--raw")
+        .arg("--console")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -292,7 +292,7 @@ fn launch_leaves_jvm_and_application_legality_to_the_selected_process() {
     let output = Command::new(env!("CARGO_BIN_EXE_mcpm"))
         .arg("launch")
         .arg(root.path())
-        .args(["--raw", "-D"])
+        .arg("-D")
         .env("JAVA_TOOL_OPTIONS", "unterminated'quote")
         .args([
             "-m3G:0",
@@ -402,7 +402,7 @@ fn wait_until_exited(root: &Path) {
         let output = Command::new(env!("CARGO_BIN_EXE_mcpm"))
             .arg("attach")
             .arg(root)
-            .arg("--raw")
+            .arg("--console")
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -955,19 +955,37 @@ fn status_cli_distinguishes_no_run_active_exit_and_unreachable() {
     let empty = String::from_utf8(empty.stdout).unwrap();
     let mut lines = empty.lines();
     let headers: Vec<_> = lines.next().unwrap().split('\t').collect();
-    assert_eq!(headers.len(), 15);
-    assert_eq!(headers[14], "origin");
+    assert_eq!(
+        headers,
+        vec![
+            "target",
+            "state",
+            "stage",
+            "run_id",
+            "pid",
+            "uptime_ms",
+            "planned_port",
+            "port_source",
+            "listen",
+            "rcon_endpoint",
+            "rcon_listen",
+            "rcon_status",
+            "listeners",
+            "origin",
+            "detail",
+        ]
+    );
     let row: Vec<_> = lines.next().unwrap().split('\t').collect();
     assert_eq!(row.len(), 15);
-    assert_eq!((row[0], row[2]), ("no_managed_run", root.to_str().unwrap()));
-    assert!(row[3..].iter().all(|field| field.is_empty()));
+    assert_eq!((row[0], row[1]), (root.to_str().unwrap(), "no_managed_run"));
+    assert!(row[2..].iter().all(|field| field.is_empty()));
     assert!(lines.next().is_none());
 
     fs::create_dir(&directory).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
     let lock = fs::File::create(directory.join("running.lock")).unwrap();
     lock.try_lock().unwrap();
-    let locked = query(&["--raw"]);
+    let locked = query(&["--tsv"]);
     assert!(
         !locked.status.success() && locked.stdout.is_empty(),
         "{locked:?}"
@@ -979,27 +997,53 @@ fn status_cli_distinguishes_no_run_active_exit_and_unreachable() {
     fs::write(&keep_running, "").unwrap();
     let launch = detached(&root, &["-c", "stdin"]);
     assert!(launch.status.success(), "{launch:?}");
-    let running = query(&["--raw"]);
+    let running = query(&["--tsv"]);
     assert_eq!(running.status.code(), Some(0), "{running:?}");
     let running = String::from_utf8(running.stdout).unwrap();
     let running: Vec<_> = running.trim_end_matches('\n').split('\t').collect();
-    assert_eq!(running[0], "running");
+    assert_eq!(running[0], root.to_str().unwrap());
+    assert_eq!(running[1], "running");
     assert!(!running[3].is_empty());
     assert!(running[4].parse::<u32>().unwrap() > 0);
+
+    let running_json = query(&["--json"]);
+    assert_eq!(running_json.status.code(), Some(0), "{running_json:?}");
+    assert!(running_json.stderr.is_empty());
+    let running_parsed: serde_json::Value = serde_json::from_slice(&running_json.stdout).unwrap();
+    assert_eq!(running_parsed["mode"], "single");
+    assert_eq!(running_parsed["domain"], "server");
+    assert_eq!(running_parsed["managed"], true);
+    assert_eq!(running_parsed["state"], "running");
+    assert_eq!(running_parsed["run_id"], running[3]);
 
     fs::remove_file(keep_running).unwrap();
     let receipt = directory.join("finished.json");
     wait_for(&receipt);
-    let exited = query(&["--raw"]);
+    let exited = query(&["--tsv"]);
     assert_eq!(exited.status.code(), Some(0), "{exited:?}");
     let exited = String::from_utf8(exited.stdout).unwrap();
     let row: Vec<_> = exited.trim_end_matches('\n').split('\t').collect();
     assert_eq!(row.len(), 15);
     assert_eq!(
-        (row[0], row[3], row[13], row[14]),
-        ("exited", running[3], "crashed;code=23", "direct")
+        (row[0], row[1], row[3], row[13], row[14]),
+        (
+            root.to_str().unwrap(),
+            "exited",
+            running[3],
+            "direct",
+            "crashed;code=23"
+        )
     );
     assert!(row[4..13].iter().all(|field| field.is_empty()));
+
+    let exited_json = query(&["--json"]);
+    assert_eq!(exited_json.status.code(), Some(0), "{exited_json:?}");
+    assert!(exited_json.stderr.is_empty());
+    let exited_parsed: serde_json::Value = serde_json::from_slice(&exited_json.stdout).unwrap();
+    assert_eq!(exited_parsed["state"], "exited");
+    assert_eq!(exited_parsed["exit"]["kind"], "crashed");
+    assert_eq!(exited_parsed["exit"]["exit_code"], 23);
+    assert_eq!(exited_parsed["exit"]["shell_code"], 23);
 
     let started = Instant::now();
     loop {
@@ -1014,7 +1058,7 @@ fn status_cli_distinguishes_no_run_active_exit_and_unreachable() {
         }
     }
     fs::remove_file(receipt).unwrap();
-    let unreachable = query(&["--raw"]);
+    let unreachable = query(&["--tsv"]);
     assert!(
         !unreachable.status.success() && unreachable.stdout.is_empty(),
         "{unreachable:?}"
@@ -1058,37 +1102,58 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     };
     let root_arg = root.to_str().unwrap();
 
-    // Idempotent stop and wait --until exited before any managed run exists.
-    let idle_stop = mcpm(&["stop", root_arg, "--raw"]);
+    // Idempotent stop and wait --until exited before any managed run exists (default Plain Console + JSON).
+    let idle_stop = mcpm(&["stop", root_arg]);
     assert!(idle_stop.status.success(), "{idle_stop:?}");
-    assert!(
-        String::from_utf8_lossy(&idle_stop.stdout).starts_with("already_stopped\tno_managed_run\t")
+    assert!(idle_stop.stderr.is_empty(), "{idle_stop:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&idle_stop.stdout).trim(),
+        "Already stopped (domain=server, state=no_managed_run)"
     );
-    let idle_wait = mcpm(&["wait", root_arg, "-u", "exited", "--raw"]);
+    let idle_stop_json = mcpm(&["stop", root_arg, "--json"]);
+    assert!(idle_stop_json.status.success(), "{idle_stop_json:?}");
+    assert!(idle_stop_json.stderr.is_empty());
+    let idle_stop_val: serde_json::Value = serde_json::from_slice(&idle_stop_json.stdout).unwrap();
+    assert_eq!(idle_stop_val["action"], "already_stopped");
+    assert_eq!(idle_stop_val["state"], "no_managed_run");
+    assert!(idle_stop_val["run_id"].is_null());
+
+    let idle_wait = mcpm(&["wait", root_arg, "-u", "exited"]);
     assert!(idle_wait.status.success(), "{idle_wait:?}");
+    assert!(idle_wait.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&idle_wait.stdout).trim(),
+        "Reached exited (domain=server, state=no_managed_run)"
+    );
 
     // Detached launch; server stays Starting until `release-done` appears.
     let launched = detached(&root, &["-c", "stdin"]);
     assert!(launched.status.success(), "{launched:?}");
 
     // exec refuses commands before Done unless --force is passed.
-    let blocked = mcpm(&["exec", "-s", root_arg, "--raw", "say early"]);
+    let blocked = mcpm(&["exec", "-s", root_arg, "say early"]);
     assert!(!blocked.status.success(), "{blocked:?}");
     assert!(
         String::from_utf8_lossy(&blocked.stderr).contains("not Done yet"),
         "{blocked:?}"
     );
-    let forced = mcpm(&["exec", "-s", root_arg, "--raw", "-f", "say early"]);
+    let forced = mcpm(&["exec", "-s", root_arg, "-f", "say early"]);
     assert!(forced.status.success(), "{forced:?}");
 
-    // Release Done and wait until done.
+    // Release Done and wait until done (`--json`).
     fs::write(root.join("work/release-done"), "").unwrap();
-    let waited = mcpm(&["wait", root_arg, "-u", "done", "-t", "10s", "--raw"]);
+    let waited = mcpm(&["wait", root_arg, "-u", "done", "-t", "10s", "--json"]);
     assert!(waited.status.success(), "{waited:?}");
-    assert!(String::from_utf8_lossy(&waited.stdout).starts_with("reached\tdone\t"));
+    assert!(waited.stderr.is_empty(), "{waited:?}");
+    let waited_val: serde_json::Value = serde_json::from_slice(&waited.stdout).unwrap();
+    assert_eq!(waited_val["target"], "done");
+    assert_eq!(waited_val["domain"], "server");
+    assert_eq!(waited_val["state"], "running");
+    assert_eq!(waited_val["stage"], "done");
+    assert!(waited_val["run_id"].is_string());
 
     // --require-rcon fails without falling back to stdin (command must never reach received.log).
-    let rcon_fail = mcpm(&["exec", "-s", root_arg, "--raw", "-r", "secret-rcon-only"]);
+    let rcon_fail = mcpm(&["exec", "-s", root_arg, "-r", "secret-rcon-only"]);
     assert!(!rcon_fail.status.success(), "{rcon_fail:?}");
     assert!(
         String::from_utf8_lossy(&rcon_fail.stderr).contains("RCON is required"),
@@ -1096,7 +1161,7 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     );
 
     // Waiting for rcon when RCON is unavailable fails immediately instead of hanging.
-    let wait_rcon_fail = mcpm(&["wait", root_arg, "-u", "rcon", "--raw"]);
+    let wait_rcon_fail = mcpm(&["wait", root_arg, "-u", "rcon"]);
     assert!(!wait_rcon_fail.status.success(), "{wait_rcon_fail:?}");
     assert!(
         String::from_utf8_lossy(&wait_rcon_fail.stderr).contains("RCON is unavailable"),
@@ -1108,7 +1173,6 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
         "exec",
         "-s",
         root_arg,
-        "--raw",
         "--command-id",
         "deploy-step-1",
         "say idempotent-once",
@@ -1118,7 +1182,6 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
         "exec",
         "-s",
         root_arg,
-        "--raw",
         "--command-id",
         "deploy-step-1",
         "say idempotent-once",
@@ -1128,7 +1191,6 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
         "exec",
         "-s",
         root_arg,
-        "--raw",
         "--command-id",
         "deploy-step-1",
         "say different-command",
@@ -1141,7 +1203,7 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
 
     // Negative coordinates pass cleanly after `--`.
     let tp = mcpm(&[
-        "exec", "-s", root_arg, "--raw", "--", "tp", "Steve", "-10", "64", "-20",
+        "exec", "-s", root_arg, "--", "tp", "Steve", "-10", "64", "-20",
     ]);
     assert!(tp.status.success(), "{tp:?}");
 
@@ -1167,7 +1229,7 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
         "idempotent --command-id must execute at most once: {received}"
     );
 
-    let tail = mcpm(&["logs", root_arg, "--raw", "-n", "2", "--print-cursor"]);
+    let tail = mcpm(&["logs", root_arg, "-n", "2", "--print-cursor"]);
     assert!(tail.status.success(), "{tail:?}");
     let stderr_text = String::from_utf8_lossy(&tail.stderr);
     let cursor = stderr_text
@@ -1177,14 +1239,51 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
         .and_then(|value| value.parse::<u64>().ok())
         .expect("cursor line on stderr");
 
-    let ping = mcpm(&["exec", "-s", root_arg, "--raw", "say after-cursor"]);
+    let ping = mcpm(&["exec", "-s", root_arg, "--json", "say after-cursor"]);
     assert!(ping.status.success(), "{ping:?}");
+    assert!(ping.stderr.is_empty(), "{ping:?}");
+    let ping_json: serde_json::Value = serde_json::from_slice(&ping.stdout).unwrap();
+    assert_eq!(ping_json["domain"], "server");
+    assert_eq!(ping_json["command"], "say after-cursor");
+    assert_eq!(ping_json["status"], "accepted");
+    assert_eq!(ping_json["channel"], "stdin");
+    assert_eq!(ping_json["outcome"], "sent");
+    assert!(ping_json["output"].is_null());
+    assert!(ping_json["diagnostic"].is_null());
+
+    // Batch `exec --stdin --json` streams one NDJSON line per command with 0-byte stderr.
+    let mut batch_child = Command::new(env!("CARGO_BIN_EXE_mcpm"))
+        .args(["exec", "-s", root_arg, "--stdin", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    batch_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"say batch-1\nsay batch-2\n")
+        .unwrap();
+    let batch_out = batch_child.wait_with_output().unwrap();
+    assert!(batch_out.status.success(), "{batch_out:?}");
+    assert!(batch_out.stderr.is_empty(), "{batch_out:?}");
+    let batch_lines: Vec<serde_json::Value> = String::from_utf8(batch_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(batch_lines.len(), 2, "{batch_lines:?}");
+    assert_eq!(batch_lines[0]["command"], "say batch-1");
+    assert_eq!(batch_lines[0]["status"], "accepted");
+    assert_eq!(batch_lines[1]["command"], "say batch-2");
+    assert_eq!(batch_lines[1]["status"], "accepted");
+
     let started = Instant::now();
     loop {
         let delta = mcpm(&[
             "logs",
             root_arg,
-            "--raw",
             "--since-cursor",
             &cursor.to_string(),
         ]);
@@ -1201,50 +1300,220 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    // Graceful stop waits until exit; retained logs remain readable afterward.
-    let stopped = mcpm(&["stop", root_arg, "-t", "10s", "--raw"]);
-    assert!(stopped.status.success(), "{stopped:?}");
-    assert!(String::from_utf8_lossy(&stopped.stdout).starts_with("stopped\texited\t"));
+    // Snapshot `logs --json` outputs one JSON Object with 0-byte stderr even with `--print-cursor`.
+    let logs_snap = mcpm(&["logs", root_arg, "-n", "5", "--print-cursor", "--json"]);
+    assert!(logs_snap.status.success(), "{logs_snap:?}");
+    assert!(logs_snap.stderr.is_empty(), "{logs_snap:?}");
+    let snap_json: serde_json::Value = serde_json::from_slice(&logs_snap.stdout).unwrap();
+    assert_eq!(snap_json["domain"], "server");
+    assert_eq!(snap_json["source_filter"], "all");
+    assert!(snap_json["run_id"].is_string());
+    assert!(snap_json["cursor"].is_u64());
+    assert!(snap_json["entries"].is_array());
 
-    let retained = mcpm(&["logs", root_arg, "--raw", "-a", "-f"]);
+    // `attach --json` emits NDJSON (`focus`, `history_meta`, `status`, `detached`) with 0-byte stderr.
+    let mut attach_child = Command::new(env!("CARGO_BIN_EXE_mcpm"))
+        .args(["attach", root_arg, "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut attach_in = attach_child.stdin.take().unwrap();
+    let mut attach_reader = std::io::BufReader::new(attach_child.stdout.take().unwrap());
+    let mut attach_events = Vec::new();
+    let mut line = String::new();
+    let mut saw_history = false;
+    let mut saw_status = false;
+    while {
+        line.clear();
+        std::io::BufRead::read_line(&mut attach_reader, &mut line).unwrap() > 0
+    } {
+        let ev: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        let kind = ev["event"].as_str().unwrap_or("");
+        if kind == "history_meta" && !saw_history {
+            saw_history = true;
+            attach_in.write_all(b"@status\n").unwrap();
+            attach_in.flush().unwrap();
+        } else if kind == "status" && !saw_status {
+            saw_status = true;
+            attach_in.write_all(b"@detach\n").unwrap();
+            attach_in.flush().unwrap();
+        }
+        attach_events.push(ev);
+    }
+    drop(attach_in);
+    let attach_out = attach_child.wait_with_output().unwrap();
+    assert!(attach_out.status.success(), "{attach_out:?}");
+    assert!(attach_out.stderr.is_empty(), "{attach_out:?}");
+    assert!(
+        attach_events.iter().any(|ev| ev["event"] == "focus"),
+        "{attach_events:?}"
+    );
+    assert!(saw_history, "{attach_events:?}");
+    assert!(saw_status, "{attach_events:?}");
+    assert_eq!(
+        attach_events.last().and_then(|ev| ev["event"].as_str()),
+        Some("detached"),
+        "{attach_events:?}"
+    );
+
+    // Graceful stop waits until exit; retained logs remain readable afterward.
+    let stopped = mcpm(&["stop", root_arg, "-t", "10s"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(stopped.stderr.is_empty(), "{stopped:?}");
+    let stopped_stdout = String::from_utf8_lossy(&stopped.stdout);
+    assert!(
+        stopped_stdout.starts_with("Stopped server (exit=EXITED(0), run_id="),
+        "{stopped_stdout}"
+    );
+
+    let retained = mcpm(&["logs", root_arg, "-a", "-f"]);
     assert!(retained.status.success(), "{retained:?}");
     let retained_text = String::from_utf8_lossy(&retained.stdout);
     assert!(retained_text.contains("Stopping the server"));
 
-    let repeat_stop = mcpm(&["stop", root_arg, "--raw"]);
-    assert!(repeat_stop.status.success(), "{repeat_stop:?}");
-    assert!(String::from_utf8_lossy(&repeat_stop.stdout).starts_with("already_stopped\texited\t"));
-
-    // Launch with -D -w done waits for readiness before printing run_id, then stop --kill-on-timeout escalates.
-    fs::write(root.join("work/ignore-stop"), "").unwrap();
-    let launch_wait = mcpm(&[
-        "launch", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
-    ]);
-    assert!(launch_wait.status.success(), "{launch_wait:?}");
+    // Follow `logs -a -f --json` emits NDJSON ending with a trailing `end` event and 0-byte stderr.
+    let retained_json = mcpm(&["logs", root_arg, "-a", "-f", "--json"]);
+    assert!(retained_json.status.success(), "{retained_json:?}");
+    assert!(retained_json.stderr.is_empty(), "{retained_json:?}");
+    let follow_events: Vec<serde_json::Value> = String::from_utf8(retained_json.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
     assert!(
-        !String::from_utf8_lossy(&launch_wait.stdout)
-            .trim()
-            .is_empty()
+        follow_events.iter().any(|ev| ev["event"] == "log"),
+        "{follow_events:?}"
+    );
+    let end_ev = follow_events.last().expect("trailing end event");
+    assert_eq!(end_ev["event"], "end");
+    assert_eq!(end_ev["domain"], "server");
+    assert_eq!(end_ev["finished"], true);
+    assert_eq!(end_ev["interrupted"], false);
+
+    // Reject `--tsv` on all Group 02 runtime commands with exit code 2.
+    for tsv_args in [
+        vec!["launch", root_arg, "--tsv"],
+        vec!["launch", root_arg, "-D", "--tsv"],
+        vec!["attach", root_arg, "--tsv"],
+        vec!["logs", root_arg, "--tsv"],
+        vec!["exec", "-s", root_arg, "--tsv", "list"],
+    ] {
+        let rejected = mcpm(&tsv_args);
+        assert_eq!(rejected.status.code(), Some(2), "{tsv_args:?}: {rejected:?}");
+    }
+
+    let repeat_stop = mcpm(&["stop", root_arg]);
+    assert!(repeat_stop.status.success(), "{repeat_stop:?}");
+    assert!(repeat_stop.stderr.is_empty(), "{repeat_stop:?}");
+    let repeat_stdout = String::from_utf8_lossy(&repeat_stop.stdout);
+    assert!(
+        repeat_stdout.starts_with("Already stopped (domain=server, state=exited, exit=EXITED(0),"),
+        "{repeat_stdout}"
     );
 
-    let escalated = mcpm(&[
-        "stop",
-        root_arg,
-        "-t",
-        "300ms",
-        "--kill-on-timeout",
-        "--raw",
+    // Launch with -D -w done --json returns stable Object with 0-byte stderr, then stop --kill-on-timeout escalates.
+    fs::write(root.join("work/ignore-stop"), "").unwrap();
+    let launch_wait = mcpm(&[
+        "launch", root_arg, "--json", "-c", "stdin", "-D", "-w", "done",
     ]);
-    assert!(escalated.status.success(), "{escalated:?}");
-    assert!(String::from_utf8_lossy(&escalated.stdout).starts_with("killed\texited\t"));
-    assert!(String::from_utf8_lossy(&escalated.stderr).contains("escalating to force kill"));
+    assert!(launch_wait.status.success(), "{launch_wait:?}");
+    assert!(launch_wait.stderr.is_empty(), "{launch_wait:?}");
+    let launch_json: serde_json::Value = serde_json::from_slice(&launch_wait.stdout).unwrap();
+    assert!(launch_json["run_id"].is_string());
+    assert_eq!(launch_json["domain"], "server");
+    assert!(launch_json["route"].is_null());
+    assert_eq!(launch_json["waited"], "done");
+    assert_eq!(launch_json["channel"], "stdin");
+    assert_eq!(launch_json["actual_channel"], "stdin");
+    assert_eq!(launch_json["state"]["state"], "running");
+    assert_eq!(launch_json["state"]["stage"], "done");
+    assert_eq!(launch_json["warnings"], serde_json::json!([]));
+    assert_eq!(launch_json["cluster_issues"], serde_json::json!([]));
 
-    // Launch again and verify explicit `mcpm kill`.
+    let escalated = mcpm(&["stop", root_arg, "-t", "300ms", "--kill-on-timeout"]);
+    assert!(escalated.status.success(), "{escalated:?}");
+    let escalated_stdout = String::from_utf8_lossy(&escalated.stdout);
+    assert!(
+        escalated_stdout.starts_with("Killed server (")
+            && escalated_stdout.contains("root_killed_on_timeout=true"),
+        "{escalated_stdout}"
+    );
+    let escalated_stderr = String::from_utf8_lossy(&escalated.stderr);
+    assert!(
+        escalated_stderr.contains("warning: stop timed out")
+            && escalated_stderr.contains("escalating to force kill"),
+        "{escalated_stderr}"
+    );
+
+    // Launch again in Plain Console mode, then verify explicit `mcpm kill --json` keeps stderr 0 bytes.
     let launch_wait_2 = mcpm(&[
-        "launch", root_arg, "--raw", "-c", "stdin", "-D", "-w", "done",
+        "launch", root_arg, "-c", "stdin", "-D", "-w", "done",
     ]);
     assert!(launch_wait_2.status.success(), "{launch_wait_2:?}");
-    let killed = mcpm(&["kill", root_arg, "--raw"]);
+    let launch_plain = String::from_utf8_lossy(&launch_wait_2.stdout);
+    assert!(
+        launch_plain.starts_with("Launched server · Running · Done · waited for done (run "),
+        "{launch_plain}"
+    );
+    let killed = mcpm(&["kill", root_arg, "--json"]);
     assert!(killed.status.success(), "{killed:?}");
-    assert!(String::from_utf8_lossy(&killed.stdout).starts_with("killed\texited\t"));
+    assert!(killed.stderr.is_empty(), "{killed:?}");
+    let killed_val: serde_json::Value = serde_json::from_slice(&killed.stdout).unwrap();
+    assert_eq!(killed_val["action"], "killed");
+    assert_eq!(killed_val["state"], "exited");
+    assert_eq!(killed_val["domain"], "server");
+    assert!(killed_val["server"].is_string());
+    assert_eq!(killed_val["exit"]["kind"], "killed_by_kacco");
+
+    // Foreground `launch --json` streams preparation + attach NDJSON with 0-byte stderr.
+    let _ = fs::remove_file(root.join("work/ignore-stop"));
+    let mut fg_child = Command::new(env!("CARGO_BIN_EXE_mcpm"))
+        .args(["launch", root_arg, "-c", "stdin", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut fg_in = fg_child.stdin.take().unwrap();
+    let mut fg_reader = std::io::BufReader::new(fg_child.stdout.take().unwrap());
+    let mut fg_events = Vec::new();
+    let mut sent_stop = false;
+    while {
+        line.clear();
+        std::io::BufRead::read_line(&mut fg_reader, &mut line).unwrap() > 0
+    } {
+        let ev: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        if ev["event"] == "focus" && !sent_stop {
+            sent_stop = true;
+            fg_in.write_all(b"stop\n").unwrap();
+            fg_in.flush().unwrap();
+        }
+        fg_events.push(ev);
+    }
+    drop(fg_in);
+    let fg_out = fg_child.wait_with_output().unwrap();
+    assert!(fg_out.status.success(), "{fg_out:?}");
+    assert!(fg_out.stderr.is_empty(), "{fg_out:?}");
+    assert!(
+        fg_events.iter().any(|ev| ev["event"] == "launch_starting"),
+        "{fg_events:?}"
+    );
+    assert!(
+        fg_events.iter().any(|ev| ev["event"] == "launched"),
+        "{fg_events:?}"
+    );
+    assert!(
+        fg_events.iter().any(|ev| ev["event"] == "focus"),
+        "{fg_events:?}"
+    );
+    assert!(
+        fg_events.iter().any(|ev| ev["event"] == "log"),
+        "{fg_events:?}"
+    );
+    assert!(
+        fg_events.iter().any(|ev| ev["event"] == "exit"),
+        "{fg_events:?}"
+    );
 }

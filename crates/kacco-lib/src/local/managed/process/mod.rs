@@ -4,13 +4,14 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    fs, io,
     num::NonZeroU16,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{ChildStderr, ChildStdin, ChildStdout},
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -411,6 +412,126 @@ impl RestartDefaultsConfig {
         .validate_with_defaults(self)?;
         Ok(())
     }
+}
+
+/// Safely resolves `<root>/<working_dir>/<filename>`, enforcing workspace confinement.
+///
+/// Rejects path traversal (`..`), absolute paths, symlink escapes across any existing
+/// ancestor directory, MCPM reserved root entries (such as `.mcpm`), and symlink or
+/// non-regular target files. A missing target file or missing intermediate directory inside
+/// the workspace is permitted so callers can inspect or initialize it.
+pub fn resolve_working_dir_file(
+    root: &Path,
+    working_dir: Option<&str>,
+    filename: &str,
+) -> Result<PathBuf> {
+    validate_simple_filename(filename)?;
+    let canonical_root = fs::canonicalize(root)
+        .with_context(|| format!("failed to canonicalize workspace root {root:?}"))?;
+    let mut rel = PathBuf::new();
+    if let Some(cwd) = working_dir.filter(|value| !value.is_empty()) {
+        append_safe_relative(&mut rel, Path::new(cwd))?;
+    }
+    if rel.as_os_str().is_empty() {
+        return validate_target_regular_file(&canonical_root, filename);
+    }
+    ensure!(
+        !is_reserved_root_path(&rel),
+        "refusing to locate {filename} under reserved path {rel:?}"
+    );
+    let directory = canonical_root.join(&rel);
+
+    // Inspect the deepest existing ancestor so missing subdirectories inside the workspace
+    // are allowed while symlink escapes at any existing prefix are rejected.
+    for dir in directory.ancestors() {
+        match fs::symlink_metadata(dir) {
+            Ok(_) => {
+                let canonical_dir = fs::canonicalize(dir)
+                    .with_context(|| format!("failed to canonicalize directory {dir:?}"))?;
+                let meta = fs::metadata(&canonical_dir)
+                    .with_context(|| format!("failed to inspect directory {canonical_dir:?}"))?;
+                ensure!(
+                    meta.is_dir(),
+                    "Java working directory {directory:?} is not a directory"
+                );
+                let relative_dir = canonical_dir.strip_prefix(&canonical_root).with_context(|| {
+                    format!(
+                        "Java working directory {directory:?} escapes the workspace directory via symlink"
+                    )
+                })?;
+                let tail = directory.strip_prefix(dir)?;
+                let resolved = relative_dir.join(tail);
+                ensure!(
+                    !is_reserved_root_path(&resolved),
+                    "refusing to locate {filename} under reserved path {resolved:?}"
+                );
+                return validate_target_regular_file(&canonical_dir.join(tail), filename);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && dir != canonical_root => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to inspect directory {dir:?}"));
+            }
+        }
+    }
+    unreachable!("canonical workspace root is an ancestor of the working directory")
+}
+
+/// Validates `<directory>/<filename>` in an already-confined working directory.
+/// Missing files are permitted; symlinks (including dangling symlinks) and non-regular targets
+/// are rejected.
+pub fn validate_target_regular_file(directory: &Path, filename: &str) -> Result<PathBuf> {
+    validate_simple_filename(filename)?;
+    let target = directory.join(filename);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "refusing to use symlink {target:?} as {filename}"
+            );
+            ensure!(
+                meta.is_file(),
+                "refusing to use non-regular file {target:?} as {filename}"
+            );
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to inspect {target:?}"));
+        }
+    }
+    Ok(target)
+}
+
+fn validate_simple_filename(filename: &str) -> Result<()> {
+    ensure!(
+        !filename.is_empty()
+            && !filename.contains('\0')
+            && !filename.contains('/')
+            && !filename.contains('\\')
+            && filename != "."
+            && filename != "..",
+        "invalid configuration filename {filename:?}"
+    );
+    Ok(())
+}
+
+fn append_safe_relative(base: &mut PathBuf, candidate: &Path) -> Result<()> {
+    for component in candidate.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => base.push(part),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                bail!("process.workingDirectory path {candidate:?} escapes the workspace directory");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_reserved_root_path(rel: &Path) -> bool {
+    let Some(Component::Normal(first)) = rel.components().next() else {
+        return false;
+    };
+    crate::config::layout::current().is_reserved_server_root_entry(first)
 }
 
 /// Decides whether `arguments` exceeds direct OS argv limits and requires a Java 9+ `@argfile`.

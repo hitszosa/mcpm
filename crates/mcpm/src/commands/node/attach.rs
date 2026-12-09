@@ -25,8 +25,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [Inline TUI](primary) (terminal default): keeps logs above, a framed dynamic status panel in the middle, and the inline input area at the bottom; `{modifier}+Up/Down` quick-switches between open cluster servers.
-            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
-            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
+            - [Console](primary) (`--console` or redirected stdout): ordinary console output without the inline interface (cleaned and uncolored when stdout is not a terminal).
+            - [JSON](primary) (`--json`): emits an NDJSON event stream (`focus`, `history_meta`, `log`, `log_gap`, `state`, `restarting`, `restart_started`, `command`, `command_gap`, `status`, `notice`, `error`, `exit`, `detached`); `stderr` stays empty on success.
             "
         ),
     );
@@ -85,7 +85,6 @@ pub(super) fn run(args: AttachArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             server: args.target.server,
             expected_domain: Some(HostDomain::Node),
             history_lines: args.history_lines,
-            no_ui: args.attachment.no_ui,
             input_height,
         },
         ssh,

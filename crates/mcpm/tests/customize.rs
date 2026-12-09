@@ -166,9 +166,179 @@ fn legacy_v1_settings_auto_migrates_to_v2_theme_and_deletes_old_file() {
     let link_toml = std::fs::read_to_string(mcpm_dir.join("frontend/link.toml")).unwrap();
     assert!(link_toml.contains("idle_timeout = \"900s\""));
     let stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(stdout.contains("Console Dark\tRed"));
-    assert!(stdout.contains("TUI Dark\tMagenta"));
-    assert!(stdout.contains("Console Forge Color\tBlue"));
-    assert!(stdout.contains("Console Velocity Color\tDarkCyan"));
-    assert!(stdout.contains("TUI Velocity Color\tCyan"));
+    assert!(stdout.contains("theme.console_dark\tdefault_red"), "{stdout}");
+    assert!(stdout.contains("theme.tui_dark\tdefault_magenta"), "{stdout}");
+    assert!(
+        stdout.contains("loader_colors.console.forge\tbright_blue"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("loader_colors.console.velocity\tcyan"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("loader_colors.tui.velocity\tCyan"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn customize_subcommands_honor_mode_gates_and_structured_contracts() {
+    let home = tempfile::tempdir().unwrap();
+
+    // 1. `customize list --tsv -H --columns key,value,label,display` & `--json` array.
+    let list_tsv = run(
+        home.path(),
+        &[
+            "customize",
+            "list",
+            "--tsv",
+            "-H",
+            "--columns",
+            "key,value,label,display",
+        ],
+    );
+    assert!(list_tsv.status.success(), "{list_tsv:?}");
+    let tsv_str = String::from_utf8(list_tsv.stdout).unwrap();
+    assert!(tsv_str.starts_with("key\tvalue\tlabel\tdisplay\n"), "{tsv_str}");
+    assert!(
+        tsv_str.contains("theme.console_dark\tdefault_dark\tConsole Dark\tDefault Dark\n"),
+        "{tsv_str}"
+    );
+
+    let list_json = run(home.path(), &["customize", "list", "--json"]);
+    assert!(list_json.status.success(), "{list_json:?}");
+    assert!(list_json.stderr.is_empty());
+    let arr: serde_json::Value = serde_json::from_slice(&list_json.stdout).unwrap();
+    assert!(arr.is_array());
+    assert!(arr.as_array().unwrap().iter().any(|item| {
+        item["key"] == "theme.console_dark"
+            && item["value"] == "default_dark"
+            && item["display"] == "Default Dark"
+    }));
+
+    // 2. `customize get` defaults to plain Console on non-TTY, supports `--json`, rejects `--tsv` with exit 2.
+    let get_plain = run(home.path(), &["customize", "get", "theme.console_dark"]);
+    assert!(get_plain.status.success(), "{get_plain:?}");
+    let get_str = String::from_utf8(get_plain.stdout).unwrap();
+    assert!(!get_str.contains("\x1b["));
+    assert!(get_str.contains("key: theme.console_dark\n"), "{get_str}");
+    assert!(get_str.contains("value: default_dark\n"), "{get_str}");
+    assert!(get_str.contains("display: Default Dark\n"), "{get_str}");
+
+    let get_json = run(
+        home.path(),
+        &["customize", "get", "theme.console_dark", "--json"],
+    );
+    assert!(get_json.status.success(), "{get_json:?}");
+    assert!(get_json.stderr.is_empty());
+    let obj: serde_json::Value = serde_json::from_slice(&get_json.stdout).unwrap();
+    assert_eq!(obj["key"], "theme.console_dark");
+    assert_eq!(obj["value"], "default_dark");
+    assert_eq!(obj["display"], "Default Dark");
+    assert!(obj.get("previous_value").is_none());
+
+    let get_tsv = run(
+        home.path(),
+        &["customize", "get", "theme.console_dark", "--tsv"],
+    );
+    assert_eq!(get_tsv.status.code(), Some(2), "{get_tsv:?}");
+
+    // 3. `customize set` returns previous_value in JSON and rejects `--tsv` with exit 2.
+    let set_json = run(
+        home.path(),
+        &["customize", "set", "theme.console_dark", "default_red", "--json"],
+    );
+    assert!(set_json.status.success(), "{set_json:?}");
+    assert!(set_json.stderr.is_empty());
+    let set_obj: serde_json::Value = serde_json::from_slice(&set_json.stdout).unwrap();
+    assert_eq!(set_obj["key"], "theme.console_dark");
+    assert_eq!(set_obj["value"], "default_red");
+    assert_eq!(set_obj["previous_value"], "default_dark");
+
+    let set_tsv = run(
+        home.path(),
+        &["customize", "set", "theme.console_dark", "default_dark", "--tsv"],
+    );
+    assert_eq!(set_tsv.status.code(), Some(2), "{set_tsv:?}");
+
+    // 4. `customize scheme list` default 3 columns, full 7 columns, and JSON array.
+    let scheme_list_tsv = run(home.path(), &["customize", "scheme", "list", "--tsv", "-H"]);
+    assert!(scheme_list_tsv.status.success(), "{scheme_list_tsv:?}");
+    let sl_str = String::from_utf8(scheme_list_tsv.stdout).unwrap();
+    assert!(sl_str.starts_with("id\tname\tactive\n"), "{sl_str}");
+
+    let scheme_list_json = run(home.path(), &["customize", "scheme", "list", "--json"]);
+    assert!(scheme_list_json.status.success(), "{scheme_list_json:?}");
+    assert!(scheme_list_json.stderr.is_empty());
+    let sl_arr: serde_json::Value = serde_json::from_slice(&scheme_list_json.stdout).unwrap();
+    assert!(sl_arr.is_array());
+    assert!(sl_arr.as_array().unwrap().iter().any(|item| {
+        item["id"] == "default_red" && item["active"] == true && item["bundled"] == true
+    }));
+
+    // 5. `customize scheme create|rename|use|delete` return single-object JSON receipts and reject `--tsv`.
+    let created = run(
+        home.path(),
+        &[
+            "customize",
+            "scheme",
+            "create",
+            "ocean",
+            "--name",
+            "Ocean",
+            "--json",
+        ],
+    );
+    assert!(created.status.success(), "{created:?}");
+    let created_obj: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert_eq!(created_obj["action"], "create");
+    assert_eq!(created_obj["id"], "ocean");
+    assert_eq!(created_obj["name"], "Ocean");
+    assert_eq!(created_obj["cloned_from"], "default_red");
+    assert_eq!(created_obj["active"], true);
+
+    let renamed = run(
+        home.path(),
+        &[
+            "customize",
+            "scheme",
+            "rename",
+            "ocean",
+            "Ocean Blue",
+            "--json",
+        ],
+    );
+    assert!(renamed.status.success(), "{renamed:?}");
+    let renamed_obj: serde_json::Value = serde_json::from_slice(&renamed.stdout).unwrap();
+    assert_eq!(renamed_obj["action"], "rename");
+    assert_eq!(renamed_obj["name"], "Ocean Blue");
+    assert_eq!(renamed_obj["previous_name"], "Ocean");
+
+    let used = run(
+        home.path(),
+        &["customize", "scheme", "use", "default_dark", "--json"],
+    );
+    assert!(used.status.success(), "{used:?}");
+    let used_obj: serde_json::Value = serde_json::from_slice(&used.stdout).unwrap();
+    assert_eq!(used_obj["action"], "use");
+    assert_eq!(used_obj["id"], "default_dark");
+    assert_eq!(used_obj["previous_id"], "ocean");
+
+    let deleted = run(
+        home.path(),
+        &["customize", "scheme", "delete", "ocean", "--json"],
+    );
+    assert!(deleted.status.success(), "{deleted:?}");
+    let deleted_obj: serde_json::Value = serde_json::from_slice(&deleted.stdout).unwrap();
+    assert_eq!(deleted_obj["action"], "delete");
+    assert_eq!(deleted_obj["id"], "ocean");
+    assert_eq!(deleted_obj["name"], "Ocean Blue");
+    assert_eq!(deleted_obj["reset_themes"], serde_json::json!([]));
+
+    let use_tsv = run(
+        home.path(),
+        &["customize", "scheme", "use", "default_dark", "--tsv"],
+    );
+    assert_eq!(use_tsv.status.code(), Some(2), "{use_tsv:?}");
 }

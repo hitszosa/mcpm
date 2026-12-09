@@ -17,6 +17,7 @@ use crate::{
         },
     },
     help::{self, Help},
+    output::{self, node::wait as wait_output},
     ssh::SshArgs,
 };
 
@@ -50,8 +51,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): concise status line once the target state is reached.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `reached\\t<target>\\t<run_id>\\t<detail>`.
+            - [Console](primary) (default on terminals and redirected output): concise status line once the target state is reached.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`target`, `domain`, `server`, `run_id`, `state`, `stage`, `rcon_status`, `exit`); `stderr` stays empty on success.
             "
         ),
     );
@@ -94,12 +95,14 @@ impl From<NodeWaitCondition> for WaitTarget {
 }
 
 pub(super) fn run(args: WaitArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("node wait", wait_output::MODE)?;
     managed_wait::run(
         WaitRequest {
             server: args.target.server,
             expected_domain: Some(HostDomain::Node),
             target: args.until.into(),
             timeout: args.timeout,
+            format,
         },
         ssh,
     )

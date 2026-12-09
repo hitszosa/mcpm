@@ -14,12 +14,32 @@ use kacco_lib::{
     },
 };
 
-fn run_bin(bin: &str, root: &Path, args: &[&str]) -> Output {
+fn run_bin_raw(bin: &str, root: &Path, args: &[&str]) -> Output {
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();
     Command::new(bin)
         .env("HOME", &home)
-        .args(["--raw", "--log-level", "off"])
+        .args(["--log-level", "off"])
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn run_bin(bin: &str, root: &Path, args: &[&str]) -> Output {
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let has_format = args.iter().any(|arg| {
+        matches!(*arg, "--tui" | "--console" | "--tsv" | "--json" | "--format")
+            || arg.starts_with("--format=")
+    });
+    let mut cmd = Command::new(bin);
+    cmd.env("HOME", &home);
+    if !has_format {
+        cmd.arg("--tsv");
+    }
+    cmd.args(["--log-level", "off"])
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
@@ -109,7 +129,7 @@ fn duplicate_and_unselected_sources_fail_locally_without_emitting_headers() {
         String::from_utf8_lossy(&unselected_files.stderr).contains("not in the selected sources")
     );
 
-    let unselected_download = run_bin(
+    let unselected_download = run_bin_raw(
         tools,
         root.path(),
         &[
@@ -117,7 +137,6 @@ fn duplicate_and_unselected_sources_fail_locally_without_emitting_headers() {
             "source",
             "download",
             "modrinth:sodium",
-            "-H",
             "--source",
             "curseforge",
         ],
@@ -131,6 +150,29 @@ fn duplicate_and_unselected_sources_fail_locally_without_emitting_headers() {
         String::from_utf8_lossy(&unselected_download.stderr)
             .contains("not in the selected sources")
     );
+
+    // `mods source download` no longer supports TSV or TSV column/header flags.
+    for bin in [tools, env!("CARGO_BIN_EXE_mcpm")] {
+        let tsv_rejected = run_bin_raw(
+            bin,
+            root.path(),
+            &["mods", "source", "download", "--tsv", "sodium"],
+        );
+        assert_eq!(tsv_rejected.status.code(), Some(2), "{tsv_rejected:?}");
+        assert!(tsv_rejected.stdout.is_empty());
+
+        let header_rejected = run_bin_raw(
+            bin,
+            root.path(),
+            &["mods", "source", "download", "-H", "sodium"],
+        );
+        assert_eq!(
+            header_rejected.status.code(),
+            Some(2),
+            "{header_rejected:?}"
+        );
+        assert!(header_rejected.stdout.is_empty());
+    }
 
     let missing_identify = run_bin(
         tools,
@@ -183,22 +225,28 @@ fn server_identify_rejects_empty_selection_and_non_tui_list_ignores_sources() {
         String::from_utf8_lossy(&raw_list.stdout)
     );
 
-    let no_ui_list = run_bin(
+    let console_list = run_bin(
         tools_bin,
         root.path(),
         &[
             "mods",
             "list",
             "mods",
-            "--no-ui",
+            "--console",
+            "--width",
+            "160",
             "--source",
             "curseforge",
             "--source",
             "curseforge@KEY",
         ],
     );
-    assert!(no_ui_list.status.success(), "{no_ui_list:?}");
-    assert!(String::from_utf8_lossy(&no_ui_list.stdout).contains("complex-mod.jar"));
+    assert!(console_list.status.success(), "{console_list:?}");
+    assert!(
+        String::from_utf8_lossy(&console_list.stdout).contains("complex-mod.jar"),
+        "stdout={}",
+        String::from_utf8_lossy(&console_list.stdout)
+    );
 }
 
 #[test]
@@ -276,4 +324,90 @@ fn identify_defaults_to_multi_source_and_force_bypasses_cached_hits() {
         !forced.status.success(),
         "expected -f to bypass cache hit and fail client build: {forced:?}"
     );
+
+    // `--json` emits the structured nested IdentifyReport object with hashes and empty stderr.
+    let json_ok = run_bin_raw(
+        tools,
+        root.path(),
+        &[
+            "mods",
+            "source",
+            "identify",
+            "--json",
+            "mod.jar",
+            "--cache-dir",
+            cache_str,
+        ],
+    );
+    assert!(json_ok.status.success(), "{json_ok:?}");
+    assert!(
+        json_ok.stderr.is_empty(),
+        "expected 0-byte stderr in --json mode: {}",
+        String::from_utf8_lossy(&json_ok.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_ok.stdout).expect("valid identify JSON object");
+    assert_eq!(parsed["summary"]["total"], 1);
+    assert_eq!(parsed["summary"]["success"], 1);
+    assert_eq!(parsed["diagnostics"], serde_json::json!([]));
+    assert_eq!(parsed["items"][0]["query_status"], "success");
+    assert_eq!(parsed["items"][0]["cache_coverage"], "all");
+    assert_eq!(parsed["items"][0]["sources"][0]["source"], "modrinth");
+    assert_eq!(parsed["items"][0]["sources"][0]["status"], "matched");
+    assert_eq!(parsed["items"][0]["sources"][0]["origin"], "cache");
+    assert_eq!(parsed["items"][0]["sources"][0]["project_id"], "AANobbMI");
+    assert_eq!(parsed["items"][0]["sources"][0]["file_id"], "mr-file-1");
+    assert!(
+        !parsed["items"][0]["sources"][0]["hashes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // `--json` on missing file embeds ErrorJson on stdout, keeps stderr 0 bytes, and exits 1.
+    let json_missing = run_bin_raw(
+        tools,
+        root.path(),
+        &[
+            "mods",
+            "source",
+            "identify",
+            "--json",
+            "missing.jar",
+            "--cache-dir",
+            cache_str,
+        ],
+    );
+    assert_eq!(json_missing.status.code(), Some(1), "{json_missing:?}");
+    assert!(
+        json_missing.stderr.is_empty(),
+        "expected 0-byte stderr on structured JSON failure: {}",
+        String::from_utf8_lossy(&json_missing.stderr)
+    );
+    let missing_parsed: serde_json::Value =
+        serde_json::from_slice(&json_missing.stdout).expect("valid identify failure JSON object");
+    assert_eq!(missing_parsed["summary"]["preparation_failed"], 1);
+    assert_eq!(missing_parsed["items"][0]["query_status"], serde_json::Value::Null);
+    assert_eq!(missing_parsed["items"][0]["sources"], serde_json::json!([]));
+    assert!(missing_parsed["items"][0]["error"]["message"].is_string());
+
+    // `--console` when redirected emits Plain ANSI-free output.
+    let plain_console = run_bin_raw(
+        tools,
+        root.path(),
+        &[
+            "mods",
+            "source",
+            "identify",
+            "--console",
+            "mod.jar",
+            "--cache-dir",
+            cache_str,
+        ],
+    );
+    assert!(plain_console.status.success(), "{plain_console:?}");
+    let plain_stdout = String::from_utf8_lossy(&plain_console.stdout);
+    assert!(!plain_stdout.contains("\x1b["), "stdout={plain_stdout}");
+    assert!(plain_stdout.contains("Project ID: AANobbMI"));
+    assert!(plain_stdout.contains("Status: matched"));
 }

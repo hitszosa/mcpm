@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 
-use crate::{help::Help, ssh::SshArgs};
 use anyhow::Result;
 use clap::{Args, Subcommand, builder::StyledStr};
 use kacco_rich::rich;
+
+use crate::{commands::CommandOutcome, help::Help, ssh::SshArgs};
 
 mod download;
 mod files;
@@ -33,19 +34,18 @@ pub(super) struct SourceArgs {
 
 #[derive(Subcommand, Debug)]
 enum SourceCommand {
-    /// Search projects compatible with the server's Minecraft version and loader.
+    /// Search projects compatible with the server's Minecraft version and loader (TUI, Console, TSV, JSON).
     Search(search::ServerSearchArgs),
-    /// Browse compatible files by remote project ID or exact slug.
+    /// Browse compatible files by remote project ID or exact slug (TUI, Console, TSV, JSON).
     #[command(visible_alias = "file")]
     Files(files::ServerFilesArgs),
-    /// Download compatible mod files using server version and loader defaults.
+    /// Download compatible mod files using server version and loader defaults (Console, JSON).
     Download(download::ServerDownloadArgs),
-    /// Identify selected server mods on configured remote sources.
+    /// Identify selected server mods on configured remote sources (Console, TSV, JSON).
     Identify(identify::IdentifyArgs),
 }
 
-pub(super) fn run(args: SourceArgs, ssh: SshArgs) -> Result<()> {
-    ssh.validate()?;
+pub(super) fn run(args: SourceArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     match args.command {
         SourceCommand::Search(args) => search::run(args, ssh),
         SourceCommand::Files(args) => files::run(args, ssh),

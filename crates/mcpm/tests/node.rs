@@ -64,7 +64,6 @@ fn init_node_with_entry(home: &Path, root: &Path) {
         "jvm.maximumHeap=1G",
         "-c",
         "port=25577",
-        "--raw",
     ])
     .arg(root);
     run_ok(cmd);
@@ -79,7 +78,6 @@ fn init_server(home: &Path, root: &Path) {
         "1.21.1",
         "--loader",
         "vanilla",
-        "--raw",
     ])
     .arg(root);
     run_ok(cmd);
@@ -124,32 +122,50 @@ try = ["lobby", "survival"]
     )
     .unwrap();
 
-    // Explicit `mcpm node info`, `mcpm-tools node info`, and auto-routed top-level `mcpm info`
-    // must emit identical 9-column TSV and never leak forwarding.secret contents.
+    // Explicit `mcpm node info --json`, `mcpm info --json`, and `mcpm-tools node info --json`
+    // must emit byte-for-byte identical JSON with nested contracts and never leak forwarding.secret.
     let mut node_info_cmd = mcpm(home.path());
     node_info_cmd
-        .args(["node", "info", "--raw"])
+        .args(["node", "info", "--json"])
         .arg(node_dir.path());
     let node_info = run_ok(node_info_cmd);
+    assert!(
+        node_info.stderr.is_empty(),
+        "JSON mode must keep stderr 0 bytes: {:?}",
+        String::from_utf8_lossy(&node_info.stderr)
+    );
     let node_info_stdout = String::from_utf8(node_info.stdout).unwrap();
     assert!(
-        !node_info_stdout.contains("SUPER_SECRET_DO_NOT_LEAK")
-            && !String::from_utf8_lossy(&node_info.stderr).contains("SUPER_SECRET_DO_NOT_LEAK"),
+        !node_info_stdout.contains("SUPER_SECRET_DO_NOT_LEAK"),
         "forwarding.secret content must never be exposed"
     );
-    let cols: Vec<&str> = node_info_stdout.trim_end_matches('\n').split('\t').collect();
-    assert_eq!(cols.len(), 9, "expected 9 TSV columns, got: {cols:?}");
-    assert_eq!(cols[2], "velocity");
-    assert_eq!(cols[3], "4.3.1");
-    assert_eq!(cols[4], "45");
-    assert_eq!(cols[5], "0.0.0.0:25577");
-    assert_eq!(cols[6], "modern");
-    assert_eq!(cols[7], "present");
-    assert_eq!(cols[8], "true");
+    let parsed: serde_json::Value = serde_json::from_str(node_info_stdout.trim()).unwrap();
+    assert_eq!(parsed["domain"], "node");
+    assert_eq!(parsed["identity"]["type"], "velocity");
+    assert_eq!(parsed["identity"]["version"], "4.3.1");
+    assert_eq!(parsed["identity"]["build"], "45");
+    assert_eq!(parsed["configuration"]["node_toml"], true);
+    assert_eq!(parsed["velocity_toml"]["status"], "loaded");
+    assert_eq!(parsed["velocity_toml"]["summary"]["bind"], "0.0.0.0:25577");
+    assert_eq!(parsed["velocity_toml"]["summary"]["bind_port"], 25577);
+    assert_eq!(
+        parsed["velocity_toml"]["summary"]["forwarding_mode"],
+        "modern"
+    );
+    assert_eq!(
+        parsed["velocity_toml"]["summary"]["secret_status"],
+        "present"
+    );
+    assert_eq!(
+        parsed["velocity_toml"]["summary"]["server_addresses"]["lobby"],
+        "127.0.0.1:30066"
+    );
+    assert!(parsed["remote"].is_null());
 
     let mut top_info_cmd = mcpm(home.path());
-    top_info_cmd.args(["info", "--raw"]).arg(node_dir.path());
+    top_info_cmd.args(["info", "--json"]).arg(node_dir.path());
     let top_info = run_ok(top_info_cmd);
+    assert!(top_info.stderr.is_empty());
     assert_eq!(
         String::from_utf8(top_info.stdout).unwrap(),
         node_info_stdout
@@ -157,18 +173,40 @@ try = ["lobby", "survival"]
 
     let mut tools_info_cmd = mcpm_tools(home.path());
     tools_info_cmd
-        .args(["node", "info", "--raw"])
+        .args(["node", "info", "--json"])
         .arg(node_dir.path());
     let tools_info = run_ok(tools_info_cmd);
+    assert!(tools_info.stderr.is_empty());
     assert_eq!(
         String::from_utf8(tools_info.stdout).unwrap(),
         node_info_stdout
     );
 
+    // Default non-TTY `node info` emits ANSI-free Plain Console key-value output without secrets.
+    let mut plain_info_cmd = mcpm(home.path());
+    plain_info_cmd.args(["node", "info"]).arg(node_dir.path());
+    let plain_info = run_ok(plain_info_cmd);
+    let plain_stdout = String::from_utf8(plain_info.stdout).unwrap();
+    assert!(!plain_stdout.contains("\x1b["), "{plain_stdout:?}");
+    assert!(!plain_stdout.contains("SUPER_SECRET_DO_NOT_LEAK"));
+    assert!(plain_stdout.contains("Domain: node"), "{plain_stdout}");
+    assert!(
+        plain_stdout.contains("Identity: velocity 4.3.1 (build 45)"),
+        "{plain_stdout}"
+    );
+    assert!(
+        plain_stdout.contains("Velocity TOML: loaded"),
+        "{plain_stdout}"
+    );
+    assert!(
+        plain_stdout.contains("Servers: lobby=127.0.0.1:30066, survival=127.0.0.1:30067"),
+        "{plain_stdout}"
+    );
+
     // Top-level `mcpm status` and `mcpm node status` auto-route to the 13-column Node TSV.
     let mut top_status_cmd = mcpm(home.path());
     top_status_cmd
-        .args(["status", "-H", "--raw"])
+        .args(["status", "-H", "--tsv"])
         .arg(node_dir.path());
     let top_status = run_ok(top_status_cmd);
     let status_lines: Vec<String> = String::from_utf8(top_status.stdout)
@@ -179,18 +217,23 @@ try = ["lobby", "survival"]
     assert_eq!(status_lines.len(), 2, "{status_lines:?}");
     assert_eq!(
         status_lines[0],
-        "state\tproxy_status\trun_id\tpid\tuptime_ms\tplanned_port\tport_source\tproxy_listen\tjava_listen\tlisteners\texit_kind\texit_detail\torigin"
+        "target\tstate\tstage\trun_id\tpid\tuptime_ms\tplanned_port\tport_source\tlisten\tjava_listen\tlisteners\torigin\tdetail"
     );
     let status_cols: Vec<&str> = status_lines[1].split('\t').collect();
     assert_eq!(status_cols.len(), 13, "{status_cols:?}");
-    assert_eq!(status_cols[0], "no_managed_run");
-    assert_eq!(status_cols[12], "");
+    assert_eq!(
+        status_cols[0],
+        fs::canonicalize(node_dir.path())
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(status_cols[1], "no_managed_run");
+    assert!(status_cols[2..].iter().all(|field| field.is_empty()));
 
     // Top-level `info --upgrade` must be rejected on a Node workspace.
     let mut upgrade_on_node = mcpm(home.path());
-    upgrade_on_node
-        .args(["info", "-u", "--raw"])
-        .arg(node_dir.path());
+    upgrade_on_node.args(["info", "-u"]).arg(node_dir.path());
     let out = run_err(upgrade_on_node);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -201,7 +244,7 @@ try = ["lobby", "survival"]
     // Server-only commands (`add-loader`, `mods list`, `init --force`) must fail on a Node workspace.
     let mut add_loader_on_node = mcpm(home.path());
     add_loader_on_node
-        .args(["add-loader", "fabric", "--raw", "-s"])
+        .args(["add-loader", "fabric", "-s"])
         .arg(node_dir.path());
     let out = run_err(add_loader_on_node);
     assert!(
@@ -212,7 +255,7 @@ try = ["lobby", "survival"]
 
     let mut mods_on_node = mcpm(home.path());
     mods_on_node
-        .args(["mods", "list", "--raw", "-s"])
+        .args(["mods", "list", "--tsv", "-s"])
         .arg(node_dir.path());
     let out = run_err(mods_on_node);
     assert!(
@@ -231,7 +274,6 @@ try = ["lobby", "survival"]
             "1.21.1",
             "-l",
             "vanilla",
-            "--raw",
         ])
         .arg(node_dir.path());
     let out = run_err(cross_init_server);
@@ -244,7 +286,7 @@ try = ["lobby", "survival"]
     // Explicit `mcpm node info`, `mcpm node status`, and `mcpm node init --force` must reject a Server workspace.
     let mut node_info_on_server = mcpm(home.path());
     node_info_on_server
-        .args(["node", "info", "--raw"])
+        .args(["node", "info"])
         .arg(server_dir.path());
     let out = run_err(node_info_on_server);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -252,7 +294,7 @@ try = ["lobby", "survival"]
 
     let mut node_status_on_server = mcpm(home.path());
     node_status_on_server
-        .args(["node", "status", "--raw"])
+        .args(["node", "status", "--tsv"])
         .arg(server_dir.path());
     let out = run_err(node_status_on_server);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -260,7 +302,7 @@ try = ["lobby", "survival"]
 
     let mut cross_init_node = mcpm(home.path());
     cross_init_node
-        .args(["node", "init", "--force", "--no-git", "-v", "4.3.1", "--raw"])
+        .args(["node", "init", "--force", "--no-git", "-v", "4.3.1"])
         .arg(server_dir.path());
     let out = run_err(cross_init_node);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -283,7 +325,6 @@ try = ["lobby", "survival"]
             "jar@velocity.jar",
             "-c",
             "auth=https://auth.example/api/yggdrasil/",
-            "--raw",
         ])
         .arg(auth_init_dir.path());
     run_ok(auth_init);
@@ -315,16 +356,16 @@ try = ["lobby", "survival"]
     let minimal_node = tempfile::tempdir().unwrap();
     let mut minimal_init = mcpm(home.path());
     minimal_init
-        .args(["node", "init", "--no-git", "--unrecognized", "--raw"])
+        .args(["node", "init", "--no-git", "--unrecognized", "--json"])
         .arg(minimal_node.path());
     let out = run_ok(minimal_init);
-    let minimal_stdout = String::from_utf8(out.stdout).unwrap();
-    let cols: Vec<&str> = minimal_stdout.trim_end_matches('\n').split('\t').collect();
-    assert_eq!(cols.len(), 9);
-    assert_eq!(cols[2], "unrecognized");
-    assert_eq!(cols[3], "");
-    assert_eq!(cols[4], "");
-    assert_eq!(cols[8], "false");
+    assert!(out.stderr.is_empty());
+    let minimal_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(minimal_json["node"]["identity"]["type"], "unrecognized");
+    assert!(minimal_json["node"]["identity"]["version"].is_null());
+    assert!(minimal_json["node"]["identity"]["build"].is_null());
+    assert_eq!(minimal_json["node"]["configuration"]["node_toml"], false);
+    assert_eq!(minimal_json["publication"]["entry_configured"], false);
     assert!(!minimal_node.path().join("node.toml").exists());
 }
 
@@ -372,9 +413,9 @@ exit 0
 
     // Server-only launch options must be rejected before spawning Java.
     for rejected_args in [
-        vec!["launch", "-D", "-w", "rcon", "--raw"],
-        vec!["launch", "-D", "-c", "rcon", "--raw"],
-        vec!["launch", "-D", "--world", "world", "--raw"],
+        vec!["launch", "-D", "-w", "rcon"],
+        vec!["launch", "-D", "-c", "rcon"],
+        vec!["launch", "-D", "--world", "world"],
     ] {
         let mut cmd = mcpm(home.path());
         cmd.args(&rejected_args).arg(root.path());
@@ -388,7 +429,7 @@ exit 0
     // --auth-jar-policy on a Node without authlib-injector enabled fails cleanly before Java starts.
     let mut bad_policy = mcpm(home.path());
     bad_policy
-        .args(["node", "launch", "-D", "--auth-jar-policy", "local", "--raw"])
+        .args(["node", "launch", "-D", "--auth-jar-policy", "local"])
         .arg(root.path());
     let policy_err = run_err(bad_policy);
     assert!(
@@ -421,13 +462,19 @@ exit 0
             "authlib-injector.jar=manual-auth.jar",
             "--mirrors",
             "official",
-            "--raw",
+            "--json",
         ])
         .arg(root.path());
     let launch_out = run_ok(launch);
-    let run_id = String::from_utf8(launch_out.stdout)
-        .unwrap()
-        .trim()
+    assert!(launch_out.stderr.is_empty(), "{launch_out:?}");
+    let launch_json: serde_json::Value = serde_json::from_slice(&launch_out.stdout).unwrap();
+    assert_eq!(launch_json["domain"], "node");
+    assert!(launch_json["channel"].is_null());
+    assert_eq!(launch_json["actual_channel"], "stdin");
+    assert_eq!(launch_json["waited"], "done");
+    let run_id = launch_json["run_id"]
+        .as_str()
+        .expect("detached launch JSON must contain run_id")
         .to_owned();
     assert!(!run_id.is_empty(), "detached launch must print run_id");
 
@@ -458,23 +505,23 @@ exit 0
     // Top-level `mcpm status` and `mcpm node status` report running + done + planned port 25577.
     let mut status_cmd = mcpm(home.path());
     status_cmd
-        .args(["status", "-H", "--raw"])
+        .args(["status", "-H", "--tsv"])
         .arg(root.path());
     let status_out = run_ok(status_cmd);
     let status_text = String::from_utf8(status_out.stdout).unwrap();
     let row = status_text.lines().nth(1).unwrap();
     let cols: Vec<&str> = row.split('\t').collect();
     assert_eq!(cols.len(), 13, "{cols:?}");
-    assert_eq!(cols[0], "running");
-    assert_eq!(cols[1], "done");
-    assert_eq!(cols[2], run_id);
-    assert_eq!(cols[5], "25577");
-    assert_eq!(cols[6], "argument");
-    assert_eq!(cols[12], "direct");
+    assert_eq!(cols[1], "running");
+    assert_eq!(cols[2], "done");
+    assert_eq!(cols[3], run_id);
+    assert_eq!(cols[6], "25577");
+    assert_eq!(cols[7], "argument");
+    assert_eq!(cols[11], "direct");
 
     // Top-level `mcpm logs` captures Velocity startup logs.
     let mut logs_cmd = mcpm(home.path());
-    logs_cmd.args(["logs", "--raw"]).arg(root.path());
+    logs_cmd.args(["logs"]).arg(root.path());
     let logs_out = run_ok(logs_cmd);
     let logs_text = String::from_utf8(logs_out.stdout).unwrap();
     assert!(logs_text.contains("Done (0.52s)!"), "{logs_text}");
@@ -482,7 +529,7 @@ exit 0
     // Server-only RCON flags on running Node must be rejected cleanly.
     let mut exec_rcon = mcpm(home.path());
     exec_rcon
-        .args(["exec", "-r", "--raw", "-s"])
+        .args(["exec", "-r", "-s"])
         .arg(root.path())
         .args(["velocity", "info"]);
     let out = run_err(exec_rcon);
@@ -493,9 +540,7 @@ exit 0
     );
 
     let mut wait_rcon = mcpm(home.path());
-    wait_rcon
-        .args(["wait", "-u", "rcon", "--raw"])
-        .arg(root.path());
+    wait_rcon.args(["wait", "-u", "rcon"]).arg(root.path());
     let out = run_err(wait_rcon);
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("RCON"),
@@ -506,18 +551,21 @@ exit 0
     // Top-level `mcpm exec` delivers Velocity console commands over stdin.
     let mut exec_cmd = mcpm(home.path());
     exec_cmd
-        .args(["exec", "--raw", "-s"])
+        .args(["exec", "-s"])
         .arg(root.path())
         .args(["velocity", "info"]);
     run_ok(exec_cmd);
 
     // Top-level `mcpm stop` sends `CommandPayload::GracefulStop` -> Velocity's `shutdown`.
     let mut stop_cmd = mcpm(home.path());
-    stop_cmd.args(["stop", "--raw"]).arg(root.path());
+    stop_cmd.args(["stop"]).arg(root.path());
     let stop_out = run_ok(stop_cmd);
+    assert!(stop_out.stderr.is_empty(), "{stop_out:?}");
     let stop_text = String::from_utf8(stop_out.stdout).unwrap();
-    assert!(stop_text.starts_with("stopped\texited\t"), "{stop_text}");
-    assert!(stop_text.contains("EXITED(0)"), "{stop_text}");
+    assert!(
+        stop_text.starts_with("Stopped node (exit=EXITED(0), run_id="),
+        "{stop_text}"
+    );
 
     let commands = fs::read_to_string(root.path().join("commands.log")).unwrap();
     let command_lines: Vec<&str> = commands.lines().collect();
@@ -526,16 +574,15 @@ exit 0
     // Final `mcpm node status` reflects clean exit.
     let mut final_status_cmd = mcpm(home.path());
     final_status_cmd
-        .args(["node", "status", "--raw"])
+        .args(["node", "status", "--tsv"])
         .arg(root.path());
     let final_out = run_ok(final_status_cmd);
     let final_stdout = String::from_utf8(final_out.stdout).unwrap();
     let final_cols: Vec<&str> = final_stdout.trim_end_matches('\n').split('\t').collect();
     assert_eq!(final_cols.len(), 13, "{final_cols:?}");
-    assert_eq!(final_cols[0], "exited");
-    assert_eq!(final_cols[10], "exit");
-    assert_eq!(final_cols[11], "EXITED(0)");
-    assert_eq!(final_cols[12], "direct");
+    assert_eq!(final_cols[1], "exited");
+    assert_eq!(final_cols[11], "direct");
+    assert_eq!(final_cols[12], "exited");
 
     // Second boot via `mcpm node launch` with NO pre-existing `velocity.toml` and NO `-p`
     // override: mock Java generates `velocity.toml` before `Done`, and `mcpm status --raw`
@@ -545,19 +592,18 @@ exit 0
 
     let mut lazy_launch = mcpm(home.path());
     lazy_launch
-        .args(["node", "launch", "-D", "-w", "done", "--raw"])
+        .args(["node", "launch", "-D", "-w", "done", "--json"])
         .arg(root.path());
     let lazy_launch_out = run_ok(lazy_launch);
-    let lazy_run_id = String::from_utf8(lazy_launch_out.stdout)
-        .unwrap()
-        .trim()
-        .to_owned();
+    let lazy_launch_json: serde_json::Value =
+        serde_json::from_slice(&lazy_launch_out.stdout).unwrap();
+    let lazy_run_id = lazy_launch_json["run_id"].as_str().unwrap().to_owned();
     assert!(!lazy_run_id.is_empty());
     assert!(root.path().join("velocity.toml").is_file());
 
     let mut lazy_status = mcpm(home.path());
     lazy_status
-        .args(["status", "--raw"])
+        .args(["status", "--tsv"])
         .arg(root.path());
     let lazy_status_out = run_ok(lazy_status);
     let lazy_status_stdout = String::from_utf8(lazy_status_out.stdout).unwrap();
@@ -566,21 +612,24 @@ exit 0
         .split('\t')
         .collect();
     assert_eq!(lazy_cols.len(), 13, "{lazy_cols:?}");
-    assert_eq!(lazy_cols[0], "running");
-    assert_eq!(lazy_cols[1], "done");
-    assert_eq!(lazy_cols[2], lazy_run_id);
-    assert_eq!(lazy_cols[5], "25577");
-    assert_eq!(lazy_cols[6], "velocity.toml");
-    assert_eq!(lazy_cols[12], "direct");
+    assert_eq!(lazy_cols[1], "running");
+    assert_eq!(lazy_cols[2], "done");
+    assert_eq!(lazy_cols[3], lazy_run_id);
+    assert_eq!(lazy_cols[6], "25577");
+    assert_eq!(lazy_cols[7], "velocity.toml");
+    assert_eq!(lazy_cols[11], "direct");
 
     let mut lazy_stop = mcpm(home.path());
     lazy_stop
-        .args(["node", "stop", "--raw"])
+        .args(["node", "stop", "--json"])
         .arg(root.path());
     let lazy_stop_out = run_ok(lazy_stop);
-    let lazy_stop_text = String::from_utf8(lazy_stop_out.stdout).unwrap();
-    assert!(
-        lazy_stop_text.starts_with("stopped\texited\t") && lazy_stop_text.contains("EXITED(0)"),
-        "{lazy_stop_text}"
-    );
+    assert!(lazy_stop_out.stderr.is_empty(), "{lazy_stop_out:?}");
+    let lazy_stop_val: serde_json::Value =
+        serde_json::from_slice(&lazy_stop_out.stdout).unwrap();
+    assert_eq!(lazy_stop_val["action"], "stopped");
+    assert_eq!(lazy_stop_val["state"], "exited");
+    assert_eq!(lazy_stop_val["domain"], "node");
+    assert_eq!(lazy_stop_val["exit"]["kind"], "exited");
+    assert_eq!(lazy_stop_val["exit"]["shell_code"], 0);
 }

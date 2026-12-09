@@ -251,27 +251,56 @@ fn relaxed_recognition_keeps_known_state_when_skipping_script_statements() {
     )
     .unwrap();
 
-    let strict = run(root, &["--raw", "init", "-G", "--start-script", "run.sh"]);
+    let strict = run(root, &["init", "-G", "--start-script", "run.sh"]);
     let error = String::from_utf8_lossy(&strict.stderr);
     assert_eq!(strict.status.code(), Some(1), "{error}");
     assert!(error.contains("unresolved shell variable JAR"), "{error}");
     assert!(error.contains("--ignore-unknown-vars"), "{error}");
     assert!(!root.join("launch.toml").exists());
 
-    let relaxed = run(root, &["--raw", "init", "-IG", "--start-script", "run.sh"]);
+    let relaxed = run(root, &["init", "-IG", "--start-script", "run.sh"]);
     let warnings = String::from_utf8_lossy(&relaxed.stderr);
     assert!(relaxed.status.success(), "{warnings}");
     assert_eq!(warnings.matches("warning:").count(), 2, "{warnings}");
     assert!(warnings.contains("run.sh:2") && warnings.contains("run.sh:3"));
+    let stdout = String::from_utf8(relaxed.stdout).unwrap();
+    assert!(!stdout.contains("\x1b["), "{stdout:?}");
+    assert!(stdout.contains("Domain: server") && stdout.contains("Status: initialized"), "{stdout}");
     let server = MinecraftServer::load(root).unwrap();
     assert_eq!(server.metadata().minecraft_version, "1.21.1");
+
+    // Re-running with `--json` reports skipped statements and publication in stdout JSON with 0-byte stderr.
+    let relaxed_json = run(root, &["init", "-FIG", "--start-script", "run.sh", "--json"]);
+    assert!(
+        relaxed_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&relaxed_json.stderr)
+    );
+    assert!(
+        relaxed_json.stderr.is_empty(),
+        "JSON mode must keep stderr 0 bytes: {:?}",
+        String::from_utf8_lossy(&relaxed_json.stderr)
+    );
+    let payload: serde_json::Value = serde_json::from_slice(&relaxed_json.stdout).unwrap();
+    assert_eq!(payload["server"]["minecraft_version"], "1.21.1");
+    assert_eq!(payload["publication"]["entry_configured"], true);
+    assert_eq!(payload["skipped_statements"].as_array().unwrap().len(), 2);
+    assert!(
+        payload["skipped_statements"][0]["script"]
+            .as_str()
+            .is_some_and(|s| s.ends_with("run.sh")),
+        "{payload}"
+    );
+    assert_eq!(payload["skipped_statements"][0]["line"], 2);
+    assert_eq!(payload["skipped_statements"][1]["line"], 3);
+    assert!(payload["remote"].is_null());
 }
 
 #[test]
 fn multiple_candidates_require_a_terminal_or_complete_manual_identity() {
     let temp = TempDir::new().unwrap();
     copy(&fixture("multiple"), temp.path());
-    let output = run(temp.path(), &["--raw", "init", "--start-script", "run.sh"]);
+    let output = run(temp.path(), &["init", "--start-script", "run.sh"]);
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("selection requires an interactive terminal"));
@@ -319,7 +348,6 @@ fn manual_init_publishes_ordered_arguments_and_typed_conf_only_when_authorized()
     let prior = "[java]\n[server]\nworld='old'\n";
     fs::write(&conf, prior).unwrap();
     let args = [
-        "--raw",
         "init",
         "--no-git",
         "--minecraft-version",

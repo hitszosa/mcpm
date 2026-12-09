@@ -1,8 +1,10 @@
 > 尚未迁移到新文档体系。此处保留旧文档；已迁移命令以文档根目录中的新版本为准。
 
 # 远程执行与旧会话协议
-PUT <3:
-## server info/init 的 kaccod 执行路径
+
+## `kaccod` 执行路径（当前远端传输）
+
+- 所有支持远端执行的命令（`server`、`node`、`mods`、`cache`、`crash-report` 与 `debug lock`）现均统一经由 `Operation + Executor + kaccod` 运行。纯本机命令（`client`、`customize` 与其余本机 `debug` 子命令）拒绝 `--ssh`。
 
 - 显式 `--ssh` 优先，传入路径属于指定主机；仅在没有 `--ssh` 时才用 workspace 决定 Local 或 Remote。连接失败不回退本地。
 - `SshArgs::create_executor(Some(path))` 解析路径并为 flow 创建一个 Executor；`None` 不检查 workspace，只根据显式 SSH 或 Local 创建，适用于无路径命令。
@@ -36,9 +38,9 @@ idle_timeout = 600
 
 仅在无客户端且无在途调用时计时，0 表示不按空闲退出。已运行 link 保留启动值，修改后需先 stop。手动启动可使用 `kaccod link --idle-timeout SECS SSH`；kaccod 不读取 mcpm 设置。
 
-## 未迁移命令的旧协议
+## 旧会话协议（保留的历史参考）
 
-以下章节描述 mods/cache 和 server mods，不包括已迁移的 server info/init。迁移期间两套传输共存，未迁移命令仍要求远端安装 `mcpm-tools`。
+以下章节记录已退役的 `mcpm-tools remote`（协议版本 5）历史参考。当前所有支持远端的命令（包括 `mods`、`cache`、`crash-report`、`debug lock`、`server` 与 `node`）均统一经由上文所述的 `kaccod` 运行。
 
 
 `mcpm-tools remote` 使用一个进程承载整个会话。调用方可通过一个非 PTY 的 SSH 连接持续发送、并行执行多条请求。Remote 只负责会话、GUID 路由、并发限制、取消和全局错误；每个命令自己定义、编码和解码业务 contents，不依赖命令行参数解析。
@@ -105,7 +107,7 @@ ssh -T user@windows C:/mcpm-tools.exe remote
 
 日志是 Remote 的连接级能力，不注册为业务命令，也不占用命令并发额度。同一连接只允许订阅一次，GUID 不能为零或与任何调用复用。日志保留级别、模块、字段和 span；命令 span 包含对应调用 GUID，允许追踪并行命令。
 
-远端日志默认不在 stderr 显示，只有添加全局参数 `--remote-logs` 后才显示；远端操作错误始终以 `remote error:` 显示，不受 `--remote-logs` 和 `--log-level` 影响。文件日志和失败退出码不受影响。终端同时按本地 `--log-level` 过滤日志，远端日志的 `INFO`、`DEBUG` 等级别标签采用斜体，不添加前缀。Raw、重定向或 `NO_COLOR` 下不输出样式。文件日志仍至少保留到 debug，因此即使终端为 off 也会传输 debug 日志；trace 仅在选择 trace 时传输，日志文件仍固定记录到 debug。远端也保留自己的日志文件。
+远端日志默认不在 stderr 显示，只有添加全局参数 `--remote-logs` 后才显示；远端操作错误始终以 `remote error:`（或在 `json` 模式下以 `{"error":{"remote":true,...}}`）显示，不受 `--remote-logs` 和 `--log-level` 影响。文件日志和失败退出码不受影响。终端同时按本地 `--log-level` 过滤日志，远端日志的 `INFO`、`DEBUG` 等级别标签采用斜体，不添加前缀。`json` 模式、重定向或 `NO_COLOR` 下不输出样式。文件日志仍至少保留到 debug，因此即使终端为 off 也会传输 debug 日志；trace 仅在选择 trace 时传输，日志文件仍固定记录到 debug。远端也保留自己的日志文件。
 
 订阅前缓存最近 256 条启动日志，超过上限时附带丢弃数量警告。关闭 stdin 后先排空命令，再排空日志，发送日志 GUID 的 finished，最后发送全零 GUID 的 closed。本地 TUI 打开期间延迟终端日志显示，关闭面板后输出；文件日志持续写入。当前协议版本为 5，调用方和远端需同时更新。
 
@@ -229,7 +231,7 @@ MurmurHash2 使用 seed=1，忽略 TAB、LF、CR 和 SPACE；未请求时 murmur
 
 本地收到摘要后向 Modrinth / CurseForge 发起请求，验证返回文件的大小及 SHA-1，保留 primary/additional 语义。网络出口、代理和官方 API key 均属于本地，远端不访问平台。CLI 立即更新完成进度，但按输入顺序打印结果与逐项错误。远端读文件失败始终用 `remote error:` 输出，本地网络查询失败始终用 `error:` 输出，均不受 `--remote-logs` 和 `--log-level` 影响。
 
-SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本地识别流程。`--identify-parallelism` 控制本地所有文件与平台合计的在途查询数，并传给远端控制摘要读取。退出 TUI 时取消本地网络任务和未完成的远端摘要调用，无需等待网络超时。Console 与 Raw 列表不自动识别来源。
+SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本地识别流程。`--identify-parallelism` 控制本地所有文件与平台合计的在途查询数，并传给远端控制摘要读取。退出 TUI 时取消本地网络任务和未完成的远端摘要调用，无需等待网络超时。Console、TSV 与 JSON 列表不自动识别来源。
 
 日志用 execution=local/remote 和 phase=summary/provider 区分执行阶段，包含请求、摘要读取、结果校验、失败和耗时。远端日志通过日志会话回传，终端以斜体级别标记。本次调整改变了该 command 的 contents，客户端和远端均需更新；不保留旧的远端平台查询 schema。
 
@@ -238,7 +240,7 @@ SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本�
 协议版本为 5，两端必须同步升级。客户端检查握手版本及声明的命令 ID。Server 缓存由远端 Server 决定，请求不再接受目录覆盖。
 
 - [`server.mods.info/deps`](../server/mods.md)：远端解析服务器范围，复用检查事件流。
-- [`server.mods.list`](../server/mods.md#mcpm-mods-list)：远端选择文件、回传进度和记录，本地展示 TUI/Console/Raw。
+- [`server.mods.list`](../server/mods.md#mcpm-mods-list)：远端选择文件、回传进度和记录，本地展示 TUI/Console/TSV/JSON。
 - [`server.mods.cache`](../server/mods.md#mcpm-mods-cache)：在文件主机显式导入服务器归档并刷新声明 loader 的元数据。
 - [`server.mods.source.search/files/identify`](../server/mods-source.md#远端执行ssh-与-remote-workspace)：远端提供兼容参数或文件摘要，来源服务请求及凭据留在本地。
 
@@ -259,11 +261,11 @@ SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本�
 SSH 默认 shell 直接启动 `mcpm-tools remote`。Windows 连接要求默认 shell 为 cmd；可执行文件路径自动加双引号，不能包含双引号、换行、NUL、`%` 或 `!`。POSIX 可执行文件使用 shell 引号转义。业务参数通过 JSON 传输，不依赖 shell 语法。
 
 ```sh
-mcpm-tools --ssh 'ssh -i key user@host' mods list mods/ --no-ui
-mcpm-tools --ssh 'ssh user@windows' --ssh-daemon 'C:\mcpm-tools.exe' --raw mods list 'C:\mods'
+mcpm-tools --ssh 'ssh -i key user@host' mods list mods/ --console
+mcpm-tools --ssh 'ssh user@windows' --ssh-daemon 'C:\mcpm-tools.exe' --tsv mods list 'C:\mods'
 ```
 
-[命令参考](README.md) · [列表命令](../mods/list.md) · [English](../../docs/legacy/remote.md)
+[命令参考](README.md) · [English](../../docs/legacy/remote.md)
 
 ## Mod 识别缓存参数
 
@@ -292,7 +294,7 @@ CLI 的 `mods info/list` 默认发送使用用户缓存的选择；`--no-cache` 
 - 按文件所属主机实际检查的规范化路径去重，包含失败和未识别项，展示筛选前计算；重复输入、嵌套声明不增加总数。
 - 全部命中指所有请求 Loader 结果均被复用；部分命中指至少一个被复用且至少一个现场识别。“未识别”缓存也算命中；关闭缓存时两项命中数均为零。
 - 与可能包含重复查询和声明选择的 file/item 数独立。客户端拒绝命中总和超过 total 的统计；旧端点缺少统计时不展示。
-- 本地 Raw 文本不变；Console 与 list TUI 使用这些结构化统计生成摘要行。
+- 本地 TSV 文本保持单行记录格式；Console 与 list TUI 使用这些结构化统计生成摘要行。
 
 忽略旧端点发送的 `added`、`updated` 字段；检查不再写入缓存数据。
 

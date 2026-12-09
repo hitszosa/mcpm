@@ -1,13 +1,19 @@
 //! Explicit cache initialization on the selected execution host.
 
-use anyhow::Result;
-use kacco::operations::cache::Init;
-use kacco_rich::rich;
 use std::io::Write;
 
-use crate::help::Help;
+use anyhow::Result;
+use clap::Args;
+use kacco::operations::cache::Init;
+use kacco_rich::rich;
 
-pub(super) fn after_help() -> clap::builder::StyledStr {
+use crate::{
+    commands::CommandOutcome,
+    help::Help,
+    output::{cache::init::Output, render_console_json},
+};
+
+fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
     let mut help = Help::new();
     help.section(
@@ -25,6 +31,7 @@ pub(super) fn after_help() -> clap::builder::StyledStr {
             "
             - `{tools} cache init`
             - `{tools} cache --directory /srv/mcpm-cache init`
+            - `{tools} cache init --json`
             "
         ),
     );
@@ -32,23 +39,28 @@ pub(super) fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default) and [Raw](primary) (TSV; `--raw` or redirected stdout; `--headers` adds a Raw header).
+            - [Console](primary) (terminal and redirected default): prints the initialized directory path and storage version.
+            - [JSON](primary) (`--json`): structured initialization object on stdout.
             "
         ),
     );
     help.finish()
 }
 
-pub(super) async fn run(context: &super::Context, out: &mut impl Write) -> Result<()> {
+#[derive(Debug, Args)]
+#[command(after_help = after_help())]
+pub(super) struct InitArgs {}
+
+pub(super) async fn run(
+    _args: InitArgs,
+    context: &super::Context,
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let result = context
         .executor()
         .await?
         .call::<Init>(context.cache.clone())
         .await?;
-    crate::display::cache::operations::initialized(
-        out,
-        &result.directory,
-        result.version,
-        context.headers,
-    )
+    render_console_json(out, &Output { init: &result }, context.format)?;
+    Ok(CommandOutcome::Completed)
 }

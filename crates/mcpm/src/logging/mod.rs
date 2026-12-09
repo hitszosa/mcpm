@@ -16,7 +16,7 @@ use tracing_subscriber::{
     prelude::*,
 };
 
-use crate::terminal;
+use crate::output;
 
 pub(crate) use writer::{
     ConsoleChannelGuard, ConsoleGuard, ProgressGuard, attach_progress, pause_console,
@@ -32,6 +32,7 @@ const DIAGNOSTIC_TARGET: &str = "mcpm::diagnostics";
 
 static LEVEL: OnceLock<LogLevel> = OnceLock::new();
 static REMOTE_LOGS: OnceLock<bool> = OnceLock::new();
+static EXPLICIT_CONSOLE_LOGS: OnceLock<bool> = OnceLock::new();
 
 pub(crate) fn level() -> LogLevel {
     LEVEL.get().copied().unwrap_or(LogLevel::Warn)
@@ -39,6 +40,10 @@ pub(crate) fn level() -> LogLevel {
 
 fn remote_logs_enabled() -> bool {
     REMOTE_LOGS.get().copied().unwrap_or(false)
+}
+
+fn explicit_console_logs_enabled() -> bool {
+    EXPLICIT_CONSOLE_LOGS.get().copied().unwrap_or(false)
 }
 
 /// Replays daemon records through the remote console filter and process file sink, and forwards
@@ -86,10 +91,12 @@ pub(crate) fn init(
     logs_dir: &std::path::Path,
     started: SystemTime,
     remote_logs: bool,
+    explicit_console_logs: bool,
 ) -> Result<()> {
     let (file, path) = file::open(logs_dir, started)?;
     let _ = LEVEL.set(console_level);
     let _ = REMOTE_LOGS.set(remote_logs);
+    let _ = EXPLICIT_CONSOLE_LOGS.set(explicit_console_logs);
     subscriber(console_level, file_level, writer::WriterFactory, file)
         .try_init()
         .map_err(|error| anyhow::anyhow!("failed to initialize diagnostic logging: {error}"))?;
@@ -107,14 +114,17 @@ where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
     let console = tracing_subscriber::fmt::layer()
-        .with_ansi(terminal::stderr_color_enabled())
+        // Console::format_event evaluates output::stderr_color_enabled() dynamically per event.
+        .with_ansi(true)
         .with_writer(console)
         .event_format(format::Console::default())
         .with_filter(console_level.filter())
-        // diagnostics renders its themed error chain separately on stderr.
+        // diagnostics renders its themed error chain separately on stderr, and JSON mode suppresses
+        // default terminal logs unless the user explicitly requested --log-level / --remote-logs.
         .with_filter(filter_fn(|metadata| {
             metadata.target() != DIAGNOSTIC_TARGET
                 && (metadata.target() != REMOTE_TARGET || remote_logs_enabled())
+                && (!output::is_json_mode() || explicit_console_logs_enabled())
         }));
     let file = tracing_subscriber::fmt::layer()
         .with_ansi(false)

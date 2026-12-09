@@ -42,6 +42,7 @@ fn help() -> StyledStr {
 }
 
 pub(super) fn run(args: CheckArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = check::resolve_format()?;
     Runtime::new()?.block_on(async move {
         let mut scope = ScopeInput::Directory {
             directory: args.directory,
@@ -49,6 +50,6 @@ pub(super) fn run(args: CheckArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             cache: args.cache.selection(),
         };
         let executor = target::executor(&mut scope, ssh).await?;
-        check::run(scope, args.options, &executor).await
+        check::run(scope, args.options, format, &executor).await
     })
 }

@@ -1,4 +1,6 @@
-//! Child process streams, environment overrides and resource verification options.
+//! Child process streams, environment overrides, and resource verification options.
+
+// Imports
 
 use std::ffi::OsString;
 
@@ -6,13 +8,17 @@ use clap::{Args, ValueEnum};
 use kacco_lib::local::mc::client::launch::{LaunchOptions, ProcessStream};
 use kacco_rich::rich;
 
-use crate::help;
+use crate::{
+    help,
+    output::{OutputFormat, UsageError},
+};
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum GameOutput {
     Inherit,
     Null,
 }
+
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum Verify {
     None,
@@ -27,12 +33,11 @@ pub(super) struct ProcessArgs {
     #[arg(
         long,
         value_enum,
-        default_value = "inherit",
         help = help::inline(&rich!(
-            "Child stdout/stderr handling; `null` suppresses game logs"
+            "Child stdout/stderr handling: defaults to `inherit` in Console mode and `null` in JSON mode; `inherit` cannot be combined with `--json`"
         ))
     )]
-    game_output: GameOutput,
+    game_output: Option<GameOutput>,
     #[arg(
         long,
         help = help::inline(&rich!(
@@ -85,15 +90,25 @@ fn assignment(value: &str) -> Result<(OsString, OsString), String> {
 }
 
 impl ProcessArgs {
-    pub(super) fn apply(&self, options: &mut LaunchOptions) {
+    pub(super) fn resolve_game_output(
+        &self,
+        format: OutputFormat,
+    ) -> Result<ProcessStream, UsageError> {
+        match (format, self.game_output) {
+            (OutputFormat::Json, Some(GameOutput::Inherit)) => Err(UsageError::InvalidArgument(
+                "`--game-output inherit` cannot be combined with JSON output; omit `--game-output` or pass `--game-output null`".to_owned(),
+            )),
+            (OutputFormat::Json, None | Some(GameOutput::Null)) => Ok(ProcessStream::Null),
+            (_, Some(GameOutput::Null)) => Ok(ProcessStream::Null),
+            (_, None | Some(GameOutput::Inherit)) => Ok(ProcessStream::Inherit),
+        }
+    }
+
+    pub(super) fn apply(&self, options: &mut LaunchOptions, game_output: ProcessStream) {
         options.process.clear_environment = self.clear_env;
         options.process.stdin = ProcessStream::Null;
-        let stream = match self.game_output {
-            GameOutput::Inherit => ProcessStream::Inherit,
-            GameOutput::Null => ProcessStream::Null,
-        };
-        options.process.stdout = stream;
-        options.process.stderr = stream;
+        options.process.stdout = game_output;
+        options.process.stderr = game_output;
         for (key, value) in &self.env {
             options
                 .process

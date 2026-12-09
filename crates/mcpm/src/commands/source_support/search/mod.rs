@@ -14,13 +14,16 @@ use kacco_rich::rich;
 use super::SourcesArgs;
 use crate::{
     cli::mirror::MirrorArgs,
+    commands::CommandOutcome,
     help::{self, Help},
-    terminal,
+    output::{
+        self as output_mode, OUTPUT_OPTIONS_HEADING, OutputFormat, render_table,
+        shared::source::search as search_contract,
+    },
 };
 
 mod columns;
 mod expression;
-mod output;
 mod tui;
 mod versions;
 
@@ -71,13 +74,10 @@ pub(in crate::commands) struct SearchArgs {
         ))
     )]
     limit: Option<u32>,
-    /// Disable the interactive TUI and print a project list.
-    #[arg(short = 'N', long, help_heading = "Mode options")]
-    no_ui: bool,
-    /// Include one header row in Raw TSV output; ignored by Console and TUI.
-    #[arg(short = 'H', long, help_heading = "Output options")]
+    /// Include one header row in TSV output; ignored by Console, TUI, and JSON.
+    #[arg(short = 'H', long, help_heading = OUTPUT_OPTIONS_HEADING)]
     headers: bool,
-    #[command(flatten, next_help_heading = "Output options")]
+    #[command(flatten)]
     columns: columns::ColumnArgs,
 }
 
@@ -96,7 +96,6 @@ struct PreparedSearch {
     expression: String,
     parsed: expression::Expression,
     offset: u64,
-    no_ui: bool,
     headers: bool,
     columns: columns::ColumnArgs,
 }
@@ -138,18 +137,21 @@ impl SearchArgs {
             expression,
             parsed,
             offset: self.offset,
-            no_ui: self.no_ui,
             headers: self.headers,
             columns: self.columns,
         })
     }
 }
 
-pub(in crate::commands) fn run(args: SearchArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+pub(in crate::commands) fn run(
+    args: SearchArgs,
+    ssh: crate::ssh::SshArgs,
+) -> Result<CommandOutcome> {
+    let format = resolve_format(args.columns.is_explicit())?;
     let prepared = args.prepare()?;
     let runtime = crate::commands::execution::Runtime::new()?;
     let (executor, _, _) = runtime.block_on(ssh.create_executor(None))?;
-    run_prepared(prepared, &executor, None)
+    run_prepared(format, prepared, &executor, None)
 }
 
 pub(in crate::commands) fn run_server(
@@ -157,19 +159,28 @@ pub(in crate::commands) fn run_server(
     server_path: std::path::PathBuf,
     make_context: impl FnOnce(std::path::PathBuf) -> ServerContext,
     ssh: crate::ssh::SshArgs,
-) -> Result<()> {
+) -> Result<CommandOutcome> {
+    let format = resolve_format(args.columns.is_explicit())?;
     let prepared = args.prepare()?;
     let runtime = crate::commands::execution::Runtime::new()?;
     let resolved = runtime.block_on(ssh.connect_workspace(server_path))?;
     let context = make_context(resolved.path);
-    run_prepared(prepared, &resolved.executor, Some(context))
+    run_prepared(format, prepared, &resolved.executor, Some(context))
+}
+
+fn resolve_format(explicit_columns: bool) -> Result<OutputFormat> {
+    Ok(output_mode::resolve(
+        "mods source search",
+        search_contract::mode(explicit_columns),
+    )?)
 }
 
 fn run_prepared(
+    format: OutputFormat,
     prepared: PreparedSearch,
     executor: &kacco_exec::service::Executor,
     server: Option<ServerContext>,
-) -> Result<()> {
+) -> Result<CommandOutcome> {
     let query_server = prepared.parsed.server_context(server.as_ref());
     let mut query = prepared.parsed.apply(&prepared.defaults);
     query.offset = prepared.offset;
@@ -198,11 +209,7 @@ fn run_prepared(
         "unexpected source search result count"
     );
 
-    let interactive = !prepared.no_ui
-        && !prepared.columns.is_explicit()
-        && terminal::stdout_is_tty()
-        && terminal::stderr_is_tty();
-    if interactive {
+    if format == OutputFormat::Tui {
         let any_success = results.iter().any(|entry| entry.result.is_ok());
         if !any_success {
             for entry in results {
@@ -222,7 +229,7 @@ fn run_prepared(
                 result: entry.result.map_err(|error| error.into_inner()),
             })
             .collect();
-        return tui::run(
+        tui::run(
             executor,
             &runtime,
             tui::RunConfig {
@@ -234,49 +241,74 @@ fn run_prepared(
                 mirror_overrides: prepared.mirror_overrides,
             },
             initial,
-        );
+        )?;
+        return Ok(CommandOutcome::Completed);
     }
 
-    let formatted = terminal::stdout_is_tty();
-    let columns = prepared.columns.selected(!formatted);
-    let mut stdout = io::stdout().lock();
-    if results.iter().any(|entry| entry.result.is_ok()) {
-        output::write_headers(&mut stdout, &columns, prepared.headers)?;
-    }
-    let multiple = prepared.sources.len() > 1;
     let mut failed = 0usize;
-    let mut wrote_section = false;
-    for ((_, description), entry) in prepared.sources.iter().zip(results) {
-        match entry.result {
-            Ok(page) => {
-                if formatted && multiple {
-                    output::write_source_heading(
-                        &mut stdout,
-                        &description.id.0,
-                        description.display_name(),
-                        &page,
-                        !wrote_section,
-                    )
-                    .context("failed to write source search heading")?;
-                    wrote_section = true;
-                }
-                output::write_page(&mut stdout, &page, &columns)
-                    .context("failed to write source search results")?;
-            }
+    let mut entries = Vec::with_capacity(prepared.sources.len());
+    for ((_, description), entry) in prepared.sources.iter().zip(&results) {
+        let outcome = match &entry.result {
+            Ok(page) => search_contract::SourceOutcome::Ok(page),
             Err(error) => {
-                crate::diagnostics::error(&error.into_inner());
                 failed += 1;
+                if format == OutputFormat::Json {
+                    crate::logging::record_error(error.as_inner());
+                }
+                search_contract::SourceOutcome::Err(crate::diagnostics::to_error_json(
+                    error.as_inner(),
+                ))
             }
-        }
+        };
+        entries.push(search_contract::SourceEntry {
+            source_id: &description.id.0,
+            display_name: description.display_name(),
+            outcome,
+        });
     }
+
+    let console_columns = prepared.columns.selected(false);
+    let tsv_columns = prepared.columns.selected(true);
+    let report = search_contract::Output {
+        query: &query.query,
+        offset: query.offset,
+        limit: query.limit,
+        sources: entries,
+        console_columns: &console_columns,
+        explicit_columns: prepared.columns.is_explicit(),
+    };
+
+    let mut stdout = io::stdout().lock();
+    render_table(
+        &mut stdout,
+        &report,
+        format,
+        &tsv_columns,
+        prepared.headers,
+    )
+    .context("failed to write source search results")?;
     stdout
         .flush()
         .context("failed to flush source search results")?;
+
+    if format == OutputFormat::Json {
+        return Ok(if failed > 0 {
+            CommandOutcome::Exited(1)
+        } else {
+            CommandOutcome::Completed
+        });
+    }
+
+    for entry in results {
+        if let Err(error) = entry.result {
+            crate::diagnostics::error(&error.into_inner());
+        }
+    }
     ensure!(
         failed == 0,
         "mod source search failed for {failed} source(s)"
     );
-    Ok(())
+    Ok(CommandOutcome::Completed)
 }
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
@@ -342,8 +374,9 @@ fn after_help() -> clap::builder::StyledStr {
             - `{tools} mods source search create --sources modrinth,curseforge`
             - `{tools} mods source search create --source 'curseforge@KEY'`
             - `{tools} mods source search create -g 1.20.1 -l fabric --sort default`
-            - `{tools} mods source search create -N -C IONP`
-            - `{tools} --raw mods source search create -H --limit 10`
+            - `{tools} mods source search create --console -C IONP`
+            - `{tools} mods source search create --tsv -H --limit 10`
+            - `{tools} mods source search create --json --limit 10`
             "
         ),
     );
@@ -352,8 +385,9 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [TUI](primary) (terminal default): interactive multi-source search and file browser.
-            - [Console](primary) (`--no-ui` or explicit `-C`/`--columns`): formatted project list.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows (`-H`/`--headers` adds a header row).
+            - [Console](primary) (`--console` or explicit `-C`/`--columns`/`--column`): formatted project list.
+            - [TSV](primary) (`--tsv` or redirected stdout): tab-separated rows (`-H`/`--headers` prints column names; `-C`/`--columns`/`--column` select columns).
+            - [JSON](primary) (`--json`): JSON object containing query pagination metadata, `sources`, and `items`.
             "
         ),
     );

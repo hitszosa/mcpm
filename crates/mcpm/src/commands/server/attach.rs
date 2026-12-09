@@ -18,15 +18,15 @@ use crate::{
 
 /// Builds attachment behavior, built-in commands, hints, input rules, and mode notes.
 fn after_help() -> clap::builder::StyledStr {
-    let modifier = crate::display::attach::modifier_name();
+    let modifier = crate::commands::supports::managed::modifier_name();
     let mut help = Help::new();
     help.section(
         "Modes",
         &rich!(
             "
             - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (in Velocity Node cluster sessions, `{modifier}+Up/Down` quick-switches between open cluster servers).
-            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
-            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
+            - [Console](primary) (`--console` or redirected stdout): ordinary console output without the inline interface (cleaned and uncolored when stdout is not a terminal).
+            - [JSON](primary) (`--json`): emits an NDJSON event stream (`focus`, `history_meta`, `log`, `log_gap`, `state`, `restarting`, `restart_started`, `command`, `command_gap`, `status`, `notice`, `error`, `exit`, `detached`); `stderr` stays empty on success.
             "
         ),
     );
@@ -53,7 +53,7 @@ fn after_help() -> clap::builder::StyledStr {
             - `@stop [target]`: send graceful `stop` / `shutdown` to the current focus (no argument), `root` / `/`, or a cluster subserver without escalating to force-kill.
             - `@kill [target]`: force-kill the current focus (no argument), `root` / `/`, or a cluster subserver (or cancel a pending auto-restart).
             - `@switch <target>`: switch monitored focus to `root` / `/` or an open cluster subserver (Velocity Node sessions only).
-            - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
+            - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
             - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
             - `@@<command>`: send a built-in command name literally to the process.
             - `Ctrl+C`: sends graceful `stop` / `shutdown` to the currently monitored server (or cancels its pending auto-restart); another `Ctrl+C` while stopping force-kills it.
@@ -109,7 +109,6 @@ pub(super) fn run(args: AttachArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             server: args.target.server,
             expected_domain: None,
             history_lines: args.history_lines,
-            no_ui: args.attachment.no_ui,
             input_height,
         },
         ssh,

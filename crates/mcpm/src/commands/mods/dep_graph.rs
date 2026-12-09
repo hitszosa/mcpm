@@ -32,11 +32,11 @@ pub(super) struct DepGraphArgs {
 
 #[derive(Subcommand, Debug)]
 enum DepGraphCommand {
-    /// Build a dependency graph from a mod directory and export JSON.
+    /// Build a dependency graph from a mod directory and export JSON (Console, JSON).
     Build(BuildArgs),
-    /// Show a mod directory dependency tree live or inspect a saved graph JSON.
+    /// Show a mod directory dependency tree live or inspect a saved graph JSON (Console, JSON).
     View(ViewArgs),
-    /// Summarize nodes, candidates, edges, and failures in a saved dependency graph JSON (Console, Raw).
+    /// Summarize nodes, candidates, edges, and failures in a saved dependency graph JSON (Console, TSV, JSON).
     Stats(StatsArgs),
 }
 
@@ -103,7 +103,8 @@ fn view_help() -> StyledStr {
 pub(super) fn run(args: DepGraphArgs, ssh: SshArgs) -> Result<()> {
     match args.command {
         DepGraphCommand::Build(args) => {
-            args.options.ensure_export_target()?;
+            let format = build::resolve_format()?;
+            args.options.ensure_export_target(format)?;
             Runtime::new()?.block_on(async move {
                 let mut scope = ScopeInput::Directory {
                     directory: args.directory,
@@ -111,36 +112,43 @@ pub(super) fn run(args: DepGraphArgs, ssh: SshArgs) -> Result<()> {
                     cache: args.cache.selection(),
                 };
                 let executor = target::executor(&mut scope, ssh).await?;
-                args.options.run(scope, &executor).await
+                args.options.run(scope, &executor, format).await
             })
         }
-        DepGraphCommand::View(args) => Runtime::new()?.block_on(async move {
-            let loaders = args.loaders.ids();
-            let has_explicit_live_args = args.directory.is_some()
-                || !loaders.is_empty()
-                || args.cache.is_explicit()
-                || args.build.has_explicit_args();
-            let ssh_requested = ssh.is_requested();
-            let directory = args.directory.unwrap_or_else(|| PathBuf::from("."));
-            let cache = args.cache.selection();
-            view::run(
-                args.from_file,
-                has_explicit_live_args,
-                ssh_requested,
-                args.build,
-                args.query,
-                move || async move {
-                    let mut scope = ScopeInput::Directory {
-                        directory,
-                        loaders,
-                        cache,
-                    };
-                    let executor = target::executor(&mut scope, ssh).await?;
-                    Ok((executor, scope))
-                },
-            )
-            .await
-        }),
-        DepGraphCommand::Stats(args) => Runtime::new()?.block_on(stats::run(args, ssh)),
+        DepGraphCommand::View(args) => {
+            let format = view::resolve_format()?;
+            Runtime::new()?.block_on(async move {
+                let loaders = args.loaders.ids();
+                let has_explicit_live_args = args.directory.is_some()
+                    || !loaders.is_empty()
+                    || args.cache.is_explicit()
+                    || args.build.has_explicit_args();
+                let ssh_requested = ssh.is_requested();
+                let directory = args.directory.unwrap_or_else(|| PathBuf::from("."));
+                let cache = args.cache.selection();
+                view::run(
+                    args.from_file,
+                    has_explicit_live_args,
+                    ssh_requested,
+                    args.build,
+                    args.query,
+                    format,
+                    move || async move {
+                        let mut scope = ScopeInput::Directory {
+                            directory,
+                            loaders,
+                            cache,
+                        };
+                        let executor = target::executor(&mut scope, ssh).await?;
+                        Ok((executor, scope))
+                    },
+                )
+                .await
+            })
+        }
+        DepGraphCommand::Stats(args) => {
+            let format = stats::resolve_format()?;
+            Runtime::new()?.block_on(stats::run(args, ssh, format))
+        }
     }
 }

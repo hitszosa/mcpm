@@ -4,7 +4,7 @@ mod filter;
 
 use std::{
     future::Future,
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal, Read, Write},
     num::NonZeroUsize,
     path::PathBuf,
 };
@@ -22,7 +22,10 @@ use kacco_exec::service::{Executor, Target};
 use kacco_rich::{Rich, rich};
 use thiserror::Error;
 
-use crate::{display::dep_graph::tree, help::Help};
+use crate::{
+    help::Help,
+    output::{self, OutputFormat, shared::mods::dep_graph::view as view_output},
+};
 
 use super::{
     build::build_graph,
@@ -46,7 +49,7 @@ pub(in crate::commands) struct ViewQueryArgs {
 }
 
 impl ViewQueryArgs {
-    pub(super) fn into_view_input(self) -> ViewInput {
+    pub(super) fn into_input(self) -> ViewInput {
         ViewInput {
             targets: self
                 .targets
@@ -81,21 +84,36 @@ impl LiveViewBuildArgs {
     }
 }
 
+/// Resolves and validates the active output format for `mods dep-graph view` before contacting any Host.
+pub(in crate::commands) fn resolve_format() -> Result<OutputFormat> {
+    Ok(output::resolve("mods dep-graph view", view_output::MODE)?)
+}
+
 pub(in crate::commands) fn after_help(scope_note: Rich) -> StyledStr {
     let mut help = Help::new();
     let mut behavior = scope_note;
     behavior.extend(rich!(
         "By default, shows `required`, `breaks`, and `conflicts` relations while ignoring `minecraft`. Pass `-p`/`--problem` to inspect dependency problems and duplicate top-level mods; pass `--parallelism` (long option only) to tune live identification concurrency."
     ));
-    help.section("Behavior", &behavior).section(
-        "Modes",
-        &rich!(
-            "
-            - [Live mode](primary) (default): builds and filters the dependency tree directly from the target without exporting JSON.
-            - [Offline mode](primary): reads a saved dependency graph JSON when `-i`/`--from-file` (alias `--input`) is passed, or when no live options are given and non-empty JSON is piped on stdin.
-            "
-        ),
-    );
+    help.section("Behavior", &behavior)
+        .section(
+            "Input Modes",
+            &rich!(
+                "
+                - [Live mode](primary) (default): builds and filters the dependency tree directly from the target without exporting JSON.
+                - [Offline mode](primary): reads a saved dependency graph JSON when `-i`/`--from-file` (alias `--input`) is passed, or when no live options are given and non-empty JSON is piped on stdin.
+                "
+            ),
+        )
+        .section(
+            "Modes",
+            &rich!(
+                "
+                - [Console](primary) (default): indented dependency trees with status and version colors on terminals, or plain text with explicit `[matched]`/`[unmatched]`/`[unknown]` markers when piped or redirected.
+                - [JSON](primary) (`--json`): JSON object with `reverse`, `identification_failures`, and recursive `children` trees.
+                "
+            ),
+        );
     help.finish()
 }
 
@@ -105,11 +123,13 @@ pub(in crate::commands) async fn run<F>(
     ssh_requested: bool,
     build: LiveViewBuildArgs,
     query: ViewQueryArgs,
+    format: OutputFormat,
     resolve_live: impl FnOnce() -> F,
 ) -> Result<()>
 where
     F: Future<Output = Result<(Executor, ScopeInput)>>,
 {
+    let view_input = query.into_input();
     let stdin = io::stdin();
     let is_terminal = stdin.is_terminal();
     let source = resolve_view_source(
@@ -119,36 +139,45 @@ where
         stdin.lock(),
         is_terminal,
     )?;
-    match source {
-        ViewSource::Offline(graph) => run_offline(graph, query).await,
+    let view = match source {
+        ViewSource::Offline(graph) => run_offline(graph, view_input).await?,
         ViewSource::Live => {
             let (executor, scope) = resolve_live().await?;
-            run_live(scope, build, query, &executor).await
+            run_live(scope, build, view_input, format, &executor).await?
         }
-    }
+    };
+    let mut stdout = io::stdout().lock();
+    output::render_console_json(&mut stdout, &view_output::Output { view: &view }, format)
+        .context("failed to write dependency graph view")?;
+    stdout
+        .flush()
+        .context("failed to flush dependency graph view")
 }
 
-async fn run_offline(graph: GraphInput, query: ViewQueryArgs) -> Result<()> {
+async fn run_offline(
+    graph: GraphInput,
+    view_input: ViewInput,
+) -> Result<kacco::operations::mods::dep_graph::ViewOutput> {
     let executor = Executor::open(Target::Local).await?;
     let InspectOutput::View(view) = executor
         .call::<Inspect>(InspectInput {
             graph,
-            action: InspectAction::View(query.into_view_input()),
+            action: InspectAction::View(view_input),
         })
         .await?
     else {
         anyhow::bail!("unexpected dependency graph inspection result");
     };
-    tree::write_graph(&view, &mut io::stdout().lock())?;
-    Ok(())
+    Ok(view)
 }
 
 async fn run_live(
     scope: ScopeInput,
     build: LiveViewBuildArgs,
-    query: ViewQueryArgs,
+    view_input: ViewInput,
+    format: OutputFormat,
     executor: &Executor,
-) -> Result<()> {
+) -> Result<kacco::operations::mods::dep_graph::ViewOutput> {
     let output = build_graph(
         executor,
         BuildInput {
@@ -156,17 +185,16 @@ async fn run_live(
             external: into_external_inputs(build.external),
             include_disabled: build.include_disabled,
             parallelism: build.parallelism.map(NonZeroUsize::get),
-            view: Some(query.into_view_input()),
+            view: Some(view_input),
             include_snapshot: false,
             include_problems: false,
         },
+        format,
     )
     .await?;
-    let view = output
+    output
         .view
-        .context("dependency graph build did not return requested view")?;
-    tree::write_graph(&view, &mut io::stdout().lock())?;
-    Ok(())
+        .context("dependency graph build did not return requested view")
 }
 
 #[derive(Debug)]

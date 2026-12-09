@@ -33,7 +33,7 @@ fn stdout(output: Output) -> String {
 fn filters_find_hidden_declarations_before_compacting_and_realign_visible_tree_indices() {
     let expression = "@modid (=omnibus_nested | =omnibus_leaf) & @loaders =Fabric";
     let mut args = vec![
-        "--raw",
+        "--tsv",
         "mods",
         "list",
         "complex-mod.jar",
@@ -46,7 +46,7 @@ fn filters_find_hidden_declarations_before_compacting_and_realign_visible_tree_i
     args.push("--expanded");
     assert_eq!(stdout(run(&args)), "omnibus_nested\nomnibus_leaf\n");
     let tree = stdout(run(&[
-        "--raw",
+        "--tsv",
         "mods",
         "list",
         "complex-mod.jar",
@@ -85,7 +85,7 @@ fn server_input_selection_is_independent_of_filter_and_all_can_be_combined_with_
     }
     let server = root.path().to_str().unwrap();
     let base = [
-        "--raw", "server", "mods", "list", "--server", server, "-C", "M",
+        "--tsv", "server", "mods", "list", "--server", server, "-C", "M",
     ];
     for (selection, expected) in [
         (vec!["--all"], "omnibus_leaf\nomnibus_leaf\n"),
@@ -108,4 +108,78 @@ fn server_input_selection_is_independent_of_filter_and_all_can_be_combined_with_
         stdout(run(&args)).is_empty(),
         "Filter must not select new input files"
     );
+}
+
+#[test]
+fn mods_list_json_plain_console_and_partial_failure_error_folding() {
+    let expression = "@modid (=omnibus_nested | =omnibus_leaf) & @loaders =Fabric";
+    let json_out = stdout(run(&[
+        "--json",
+        "mods",
+        "list",
+        "complex-mod.jar",
+        "--expanded",
+        "--filter",
+        expression,
+        "--path-style",
+        "inner",
+        "-C",
+        "M",
+    ]));
+    let rows: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+    let arr = rows.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["modid"], "omnibus_nested");
+    assert_eq!(arr[0]["path"], "complex-mod.jar");
+    assert_eq!(arr[0]["filename"], "complex-mod.jar");
+    assert_eq!(
+        arr[0]["source"],
+        serde_json::json!(["META-INF/jars/child.jar"])
+    );
+    assert_eq!(arr[0]["extra_declarations"], 0);
+    assert!(arr[0]["error"].is_null());
+    assert_eq!(arr[1]["modid"], "omnibus_leaf");
+    assert_eq!(
+        arr[1]["source"],
+        serde_json::json!(["META-INF/jars/child.jar", "META-INF/jars/grandchild.jar"])
+    );
+
+    // Non-TTY `--console` renders unwrapped, ANSI-free plain blocks.
+    let plain = stdout(run(&[
+        "--console",
+        "mods",
+        "list",
+        "complex-mod.jar",
+        "--expanded",
+        "--loader",
+        "fabric",
+        "-C",
+        "INMFSL",
+    ]));
+    assert!(!plain.contains("\x1b["));
+    assert!(
+        plain.contains("  filename: complex-mod.jar!META-INF/jars/child.jar!META-INF/jars/grandchild.jar\n"),
+        "long nested filename must not be wrapped in plain console mode: {plain}"
+    );
+
+    // Partial failure in `--json` mode folds diagnostics into one JsonErrorEnvelope on stderr.
+    let partial = run(&[
+        "--json",
+        "mods",
+        "list",
+        "complex-mod.jar",
+        "missing-one.jar",
+        "missing-two.jar",
+    ]);
+    assert_eq!(partial.status.code(), Some(1), "{partial:?}");
+    let partial_stdout: serde_json::Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(partial_stdout.as_array().unwrap().len(), 1);
+    let partial_stderr = String::from_utf8(partial.stderr).unwrap();
+    assert_eq!(
+        partial_stderr.lines().count(),
+        1,
+        "stderr must be a single JSON line: {partial_stderr:?}"
+    );
+    let envelope: serde_json::Value = serde_json::from_str(partial_stderr.trim()).unwrap();
+    assert_eq!(envelope["error"]["branches"].as_array().unwrap().len(), 2);
 }

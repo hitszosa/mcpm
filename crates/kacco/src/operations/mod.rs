@@ -5,6 +5,7 @@ use kacco_exec::operation::Registry;
 
 pub mod cache;
 pub mod cluster;
+pub mod config;
 pub mod crashreport;
 pub mod debug;
 pub mod git;
@@ -23,6 +24,12 @@ pub fn registry() -> Result<Registry> {
     registry.register::<workspace::Inspect>()?;
     registry.register::<workspace::RegisterRemote>()?;
     registry.register::<cluster::ResolveChild>()?;
+    registry.register::<config::Show>()?;
+    registry.register::<config::Get>()?;
+    registry.register::<config::ConfigPath>()?;
+    registry.register::<config::Mutate>()?;
+    registry.register::<config::Validate>()?;
+    registry.register::<config::Schema>()?;
     registry.register::<info::Info>()?;
     registry.register::<status::Query>()?;
     registry.register::<shim::Launch>()?;

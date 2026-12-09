@@ -1,6 +1,10 @@
 //! Manual Velocity node registration (`node.init`) and Remote stub setup (`node.init.prepare_remote`).
 
-use std::{cell::RefCell, path::PathBuf};
+use std::{
+    cell::RefCell,
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Args};
@@ -19,9 +23,10 @@ use kacco_rich::rich;
 
 use crate::{
     commands::{CommandOutcome, execution::Runtime, supports::manual_entry},
-    display::node::write_init_result,
     help::{self, Help},
+    output::{self, OUTPUT_OPTIONS_HEADING, OutputFormat, node::init::write_publication},
     progress::Progress,
+    server::RemoteInfo,
     ssh::SshArgs,
 };
 
@@ -54,7 +59,12 @@ fn after_help() -> clap::builder::StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw with `--raw` or redirected stdout (9 tab-separated columns; publication notices on stderr)."),
+        &rich!(
+            "
+            - [Console](primary) (default on terminals and redirected output): styled node summary on TTY or plain untruncated key-value output when redirected; publication notices go to stderr.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`node`, `git`, `publication`, `remote`); `stderr` stays empty on success.
+            "
+        ),
     );
     help.finish()
 }
@@ -74,6 +84,7 @@ pub(super) struct InitArgs {
     path: PathBuf,
     #[arg(
         long,
+        help_heading = OUTPUT_OPTIONS_HEADING,
         help = help::inline(&rich!(
             "Show the complete startup command generated from `node.toml`"
         ))
@@ -194,11 +205,12 @@ pub(super) struct InitArgs {
 }
 
 pub(super) fn run(args: InitArgs, ssh: SshArgs) -> Result<CommandOutcome> {
-    Runtime::new()?.block_on(run_async(args, ssh))?;
+    let format = output::resolve("node init", output::node::init::MODE)?;
+    Runtime::new()?.block_on(run_async(args, format, ssh))?;
     Ok(CommandOutcome::Completed)
 }
 
-async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
+async fn run_async(args: InitArgs, format: OutputFormat, ssh: SshArgs) -> Result<()> {
     let force = args.force || args.force_all;
     let replace_node_toml = args.foverride_node || args.force_all;
 
@@ -213,7 +225,7 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
             args.full_command,
         )
         .await?;
-        write_init_result(&info, args.full_command, None)
+        write_output(&info, args.full_command, None, format)
             .context("failed to write initialized node information")?;
         return Ok(());
     }
@@ -262,8 +274,29 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
     progress.borrow_mut().take();
 
     let info = result.context("node initialization stream ended without its result")?;
-    write_init_result(&info, args.full_command, remote.as_ref())
+    write_output(&info, args.full_command, remote.as_ref(), format)
         .context("failed to write initialized node information")
+}
+
+fn write_output(
+    info: &Initialized,
+    full_command: bool,
+    remote: Option<&RemoteInfo>,
+    format: OutputFormat,
+) -> io::Result<()> {
+    if format == OutputFormat::Console
+        && let Some(publication) = &info.publication
+    {
+        write_publication(&mut io::stderr().lock(), publication)?;
+    }
+    let out = output::node::init::Output {
+        initialized: info,
+        full_command,
+        remote,
+    };
+    let mut stdout = io::stdout().lock();
+    output::render_console_json(&mut stdout, &out, format)?;
+    stdout.flush()
 }
 
 async fn create_remote_stub(

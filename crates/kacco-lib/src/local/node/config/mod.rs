@@ -1,7 +1,10 @@
 //! Sole TOML codec, validation, template rendering, 2-file atomic publication, and launch
 //! preparation for local Velocity `node.toml` workspaces.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 
@@ -22,8 +25,9 @@ pub use cluster::{
 pub(crate) use cluster::validate_route_key;
 mod types;
 pub use types::*;
-mod overrides;
-pub use overrides::{ConfigurationShortcut, NodeOverrides};
+pub use crate::local::managed::overrides::ConfigurationShortcut;
+/// Launch-only or initialization overrides validated against [`NodeConfig`].
+pub type NodeOverrides = crate::local::managed::overrides::ConfigurationOverrides<NodeConfig>;
 mod template;
 pub use template::{NodeTemplateInput, default_template, render_template};
 mod publication;
@@ -31,6 +35,8 @@ pub use publication::{
     NodeConfigAction, NodePublication, PendingPublication, PublicationRecoveryError, PublishedNode,
     WorkspaceLock, commit, recover_if_pending,
 };
+pub mod edit;
+pub mod schema;
 mod launch;
 pub use launch::{
     CommandDescription, PreparedNodeLaunch, describe, describe_with_java, preflight_auth,
@@ -42,6 +48,29 @@ pub use crate::local::managed::process::{
     PrepareEvent, Stage, velocity_argument_port,
 };
 
+macro_rules! define_exit_matcher_subset {
+    ($matchers:ident, $names:ident, [$($variant:ident),+ $(,)?]) => {
+        /// Exit matchers supported by Velocity nodes (excludes Minecraft-specific `watchdog` and
+        /// `other_crash`). Single truth shared between [`NodeConfig::validate_with_defaults`] and
+        /// [`schema::node_schema`].
+        pub const $matchers: &[ExitMatcher] = &[$(ExitMatcher::$variant),+];
+
+        /// Canonical string names derived directly from [`NODE_ALLOWED_EXIT_MATCHERS`].
+        pub const $names: &[&str] = &[$(ExitMatcher::$variant.as_str()),+];
+    };
+}
+
+define_exit_matcher_subset!(
+    NODE_ALLOWED_EXIT_MATCHERS,
+    NODE_ALLOWED_EXIT_MATCHER_NAMES,
+    [Crash, Exit, KilledByUser, KilledByKacco, Any]
+);
+
+/// Canonical `<root>/node.toml` path for a Velocity node workspace.
+pub fn node_path(root: &Path) -> PathBuf {
+    root.join("node.toml")
+}
+
 /// Local Velocity node configuration file presence for informational views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigurationFiles {
@@ -51,8 +80,7 @@ pub struct ConfigurationFiles {
 /// Inspects whether `<root>/node.toml` exists without parsing its contents.
 pub fn configuration_files(root: &Path) -> Result<ConfigurationFiles> {
     Ok(ConfigurationFiles {
-        node_toml: root
-            .join("node.toml")
+        node_toml: node_path(root)
             .try_exists()
             .context("failed to inspect node.toml")?,
     })
@@ -92,7 +120,7 @@ pub fn read_snapshot_locked(
         }
         .into_diagnostic());
     }
-    let node_bytes = fs::read(root.join("node.toml"))
+    let node_bytes = fs::read(node_path(root))
         .context("failed to read node-root node.toml; configure an entry first")?;
     let launch_hash = blake3::hash(&node_bytes).to_hex().to_string();
     let node_text = std::str::from_utf8(&node_bytes).context("node.toml is not UTF-8")?;
@@ -120,7 +148,7 @@ pub fn read_revision_locked(root: &Path, lock: &WorkspaceLock) -> Result<Configu
     let manifest = crate::config::layout::current().meta_path(root, "node.json");
     let metadata = fs::read(&manifest)
         .with_context(|| format!("failed to read node registration {manifest:?}"))?;
-    let node_toml = fs::read(root.join("node.toml"))
+    let node_toml = fs::read(node_path(root))
         .context("failed to read node-root node.toml; configure an entry first")?;
     Ok(ConfigurationRevision {
         metadata_hash: blake3::hash(&metadata).to_hex().to_string(),
@@ -131,18 +159,30 @@ pub fn read_revision_locked(root: &Path, lock: &WorkspaceLock) -> Result<Configu
 /// Reads only `process.workingDirectory` from `node.toml` when present, returning `Ok(None)` if
 /// `node.toml` does not exist yet or leaves `workingDirectory` unset.
 pub fn read_working_directory(root: &Path) -> Result<Option<String>> {
-    let path = root.join("node.toml");
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if fs::symlink_metadata(&path).is_err() {
-                return Ok(None);
-            }
-            return Err(error).context("failed to read node.toml");
-        }
-        Err(error) => return Err(error).context("failed to read node.toml"),
+    let path = node_path(root);
+    let Some(text) =
+        crate::local::managed::toml_editor::file::read_optional_toml(&path, "node.toml")?
+    else {
+        return Ok(None);
     };
-    Ok(decode_node(&text)?.process.working_directory)
+    let config = decode_node_unvalidated(&text)?;
+    config.process.validate("node").context("invalid node.toml")?;
+    Ok(config.process.working_directory)
+}
+
+/// Reads and validates `<root>/node.toml` when present using Host-configured auto-restart
+/// defaults, returning `Ok(None)` if `node.toml` does not exist yet.
+pub fn read_optional_node_with_defaults(
+    root: &Path,
+    restart_defaults: &crate::local::managed::process::RestartDefaultsConfig,
+) -> Result<Option<NodeConfig>> {
+    let path = node_path(root);
+    let Some(text) =
+        crate::local::managed::toml_editor::file::read_optional_toml(&path, "node.toml")?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(decode_node_with_defaults(&text, restart_defaults)?))
 }
 
 /// Deterministically reads a cold-state Velocity node's configured listening port under a shared
@@ -151,8 +191,11 @@ pub fn read_working_directory(root: &Path) -> Result<Option<String>> {
 pub fn read_configured_port(root: &Path) -> Result<ConfiguredPort> {
     let root = fs::canonicalize(root).context("failed to resolve node directory")?;
     let _lock = WorkspaceLock::acquire_read(&root)?;
-    let text = fs::read_to_string(root.join("node.toml"))
-        .context("failed to read node-root node.toml; configure an entry first")?;
+    let text = crate::local::managed::toml_editor::file::read_existing_toml(
+        &node_path(&root),
+        "node.toml",
+    )
+    .context("failed to read node-root node.toml; configure an entry first")?;
     let config = decode_node(&text)?;
     match velocity_argument_port(config.proxy.port, &config.proxy.extra_arguments) {
         ArgumentPort::Specified(port) => Ok(ConfiguredPort::Port(port)),
@@ -166,12 +209,42 @@ pub fn read_configured_port(root: &Path) -> Result<ConfiguredPort> {
 
 /// Decodes and validates a `node.toml` document; comments never become settings.
 pub fn decode_node(text: &str) -> Result<NodeConfig> {
-    decode_node_with_overrides(text, &NodeOverrides::default())
+    decode_node_with_defaults(
+        text,
+        &crate::local::managed::process::RestartDefaultsConfig::default(),
+    )
+}
+
+fn ensure_node_version(version: u32) -> Result<()> {
+    ensure!(version == 1, "unsupported node.toml version {version}");
+    Ok(())
+}
+
+fn decode_node_raw(text: &str) -> Result<NodeConfig> {
+    toml::from_str(text).context("invalid node.toml")
+}
+
+fn decode_node_unvalidated(text: &str) -> Result<NodeConfig> {
+    let value = decode_node_raw(text)?;
+    ensure_node_version(value.version).context("invalid node.toml")?;
+    Ok(value)
+}
+
+/// Decodes and validates a `node.toml` document using Host-configured auto-restart defaults.
+pub fn decode_node_with_defaults(
+    text: &str,
+    restart_defaults: &crate::local::managed::process::RestartDefaultsConfig,
+) -> Result<NodeConfig> {
+    let value = decode_node_raw(text)?;
+    value
+        .validate_with_defaults(restart_defaults)
+        .context("invalid node.toml")?;
+    Ok(value)
 }
 
 /// Applies launch-only or initialization overrides before validating the effective `node.toml`.
 pub fn decode_node_with_overrides(text: &str, overrides: &NodeOverrides) -> Result<NodeConfig> {
-    let mut value: NodeConfig = toml::from_str(text).context("invalid node.toml")?;
+    let mut value = decode_node_raw(text)?;
     overrides.apply(&mut value)?;
     value.validate().context("invalid node.toml")?;
     Ok(value)
@@ -180,11 +253,17 @@ pub fn decode_node_with_overrides(text: &str, overrides: &NodeOverrides) -> Resu
 impl NodeConfig {
     /// Validates all structural, JVM, proxy, and Velocity-specific auto-restart constraints.
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.version == 1,
-            "unsupported node.toml version {}",
-            self.version
-        );
+        self.validate_with_defaults(
+            &crate::local::managed::process::RestartDefaultsConfig::default(),
+        )
+    }
+
+    /// Validates all constraints using Host-configured auto-restart defaults.
+    pub fn validate_with_defaults(
+        &self,
+        restart_defaults: &crate::local::managed::process::RestartDefaultsConfig,
+    ) -> Result<()> {
+        ensure_node_version(self.version)?;
         if let Some(executable) = &self.java.executable {
             nonempty(executable, "java.executable")?;
         }
@@ -220,7 +299,7 @@ impl NodeConfig {
             auth.validate()?;
             auth.validate_properties(&self.jvm.extra_arguments)?;
         }
-        self.restart_on.validate()?;
+        self.restart_on.validate_with_defaults(restart_defaults)?;
         for (index, rule) in self.restart_on.rules.iter().enumerate() {
             let matchers = match &rule.mode {
                 RestartMode::Simple(simple) => Some(&simple.exit_type.0),
@@ -229,15 +308,16 @@ impl NodeConfig {
             };
             if let Some(matchers) = matchers {
                 for matcher in matchers {
-                    if let Some(name) = match matcher {
-                        ExitMatcher::Watchdog => Some("watchdog"),
-                        ExitMatcher::OtherCrash => Some("other_crash"),
-                        _ => None,
-                    } {
+                    if !NODE_ALLOWED_EXIT_MATCHERS.contains(matcher) {
+                        let valid = NODE_ALLOWED_EXIT_MATCHER_NAMES
+                            .iter()
+                            .map(|name| format!("{name:?}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         anyhow::bail!(
-                            "restart_on rule {} uses exit_type {:?}, which is not supported for Velocity nodes (valid matchers: \"crash\", \"exit\", \"killed_by_user\", \"killed_by_kacco\", \"any\")",
+                            "restart_on rule {} uses exit_type {:?}, which is not supported for Velocity nodes (valid matchers: {valid})",
                             rule.display_name(index),
-                            name
+                            matcher.as_str()
                         );
                     }
                 }
