@@ -75,6 +75,7 @@ pub(crate) mod json {
             cluster: Option<{
                 port_range: Option<String>,
                 auto_start: bool,
+                override_auth: bool,
                 on_stop: String,
                 host: String,
                 try_order: Option<[String]>,
@@ -92,6 +93,7 @@ pub(crate) mod json {
                                 Fixed(u16),
                             },
                             auto_start: bool,
+                            override_auth: bool,
                             on_stop: String,
                             host: String,
                             port_range: Option<String>,
@@ -178,6 +180,7 @@ impl ToJson for NodeInfo {
                             path,
                             port,
                             auto_start,
+                            override_auth,
                             on_stop,
                             host,
                             port_range,
@@ -195,6 +198,7 @@ impl ToJson for NodeInfo {
                                 }
                             },
                             auto_start: *auto_start,
+                            override_auth: *override_auth,
                             on_stop: on_stop.stable_label().to_owned(),
                             host: host.clone(),
                             port_range: port_range.as_ref().map(ToString::to_string),
@@ -214,6 +218,7 @@ impl ToJson for NodeInfo {
             node_snapshot::Cluster {
                 port_range: summary.port_range.as_ref().map(ToString::to_string),
                 auto_start: summary.auto_start,
+                override_auth: summary.override_auth,
                 on_stop: summary.on_stop.stable_label().to_owned(),
                 host: summary.host.clone(),
                 try_order: summary.try_order.clone(),
@@ -409,8 +414,9 @@ fn write_plain(
         writeln!(output, "Cluster:")?;
         write!(
             output,
-            "  Defaults: auto_start={}, on_stop={}, host={}",
+            "  Defaults: auto_start={}, override_auth={}, on_stop={}, host={}",
             cluster.auto_start,
+            cluster.override_auth,
             cluster.on_stop.stable_label(),
             text(&cluster.host)
         )?;
@@ -433,13 +439,14 @@ fn write_plain(
                         path,
                         port,
                         auto_start,
+                        override_auth,
                         on_stop,
                         host,
                         port_range,
                     } => {
                         write!(
                             output,
-                            "    {route}: managed path={} port={port} auto_start={auto_start} on_stop={} host={}",
+                            "    {route}: managed path={} port={port} auto_start={auto_start} override_auth={override_auth} on_stop={} host={}",
                             text(path),
                             on_stop.stable_label(),
                             text(host)
@@ -564,8 +571,9 @@ fn write_cluster_summary_console(
         style.muted("Cluster:    "),
         style.normal(format_args!("{count} {noun}")),
         style.muted(format_args!(
-            "autoStart={} · onStop={} · host={}",
+            "autoStart={} · overrideAuth={} · onStop={} · host={}",
             cluster.auto_start,
+            cluster.override_auth,
             cluster.on_stop,
             text(&cluster.host)
         )),
@@ -607,6 +615,7 @@ fn write_cluster_summary_console(
                     path,
                     port,
                     auto_start,
+                    override_auth,
                     on_stop,
                     host,
                     port_range,
@@ -614,6 +623,9 @@ fn write_cluster_summary_console(
                     let mut attrs = vec![format!("port={port}"), format!("onStop={on_stop}")];
                     if !*auto_start {
                         attrs.push("autoStart=false".to_owned());
+                    }
+                    if *override_auth != cluster.override_auth {
+                        attrs.push(format!("overrideAuth={override_auth}"));
                     }
                     if host != &cluster.host {
                         attrs.push(format!("host={}", text(host)));

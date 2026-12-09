@@ -32,6 +32,9 @@ pub struct ClusterConfig {
     /// Default auto-start behavior for stopped managed servers (`true` when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_start: Option<bool>,
+    /// Default authlib-injector `apiUrl` override behavior for managed servers (`false` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_auth: Option<bool>,
     /// Default stop policy applied when the parent Velocity node shuts down gracefully (`owned` when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_stop: Option<OnStopPolicy>,
@@ -52,6 +55,11 @@ impl ClusterConfig {
         self.auto_start.unwrap_or(true)
     }
 
+    /// Returns the effective cluster-wide `overrideAuth` default (`false` when omitted).
+    pub fn default_override_auth(&self) -> bool {
+        self.override_auth.unwrap_or(false)
+    }
+
     /// Returns the effective cluster-wide `onStop` default ([`OnStopPolicy::Owned`] when omitted).
     pub fn default_on_stop(&self) -> OnStopPolicy {
         self.on_stop.unwrap_or_default()
@@ -65,6 +73,13 @@ impl ClusterConfig {
     /// Resolves the effective `autoStart` setting for `server` (server override > cluster default).
     pub fn effective_auto_start(&self, server: &ManagedClusterServer) -> bool {
         server.auto_start.unwrap_or_else(|| self.default_auto_start())
+    }
+
+    /// Resolves the effective `overrideAuth` setting for `server` (server override > cluster default).
+    pub fn effective_override_auth(&self, server: &ManagedClusterServer) -> bool {
+        server
+            .override_auth
+            .unwrap_or_else(|| self.default_override_auth())
     }
 
     /// Resolves the effective `onStop` policy for `server` (server override > cluster default).
@@ -274,6 +289,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
             path: Option<String>,
             port: Option<ClusterPortPolicy>,
             auto_start: Option<bool>,
+            override_auth: Option<bool>,
             on_stop: Option<OnStopPolicy>,
             host: Option<String>,
             port_range: Option<PortSet>,
@@ -284,6 +300,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
         let has_managed_fields = raw.path.is_some()
             || raw.port.is_some()
             || raw.auto_start.is_some()
+            || raw.override_auth.is_some()
             || raw.on_stop.is_some()
             || raw.host.is_some()
             || raw.port_range.is_some();
@@ -291,7 +308,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
         if let Some(address) = raw.address {
             if has_managed_fields {
                 return Err(de::Error::custom(
-                    "external cluster server with `address` cannot also set managed server fields (path, port, autoStart, onStop, host, portRange)",
+                    "external cluster server with `address` cannot also set managed server fields (path, port, autoStart, overrideAuth, onStop, host, portRange)",
                 ));
             }
             return Ok(Self::External(ExternalClusterServer { address }));
@@ -312,6 +329,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
             path,
             port,
             auto_start: raw.auto_start,
+            override_auth: raw.override_auth,
             on_stop: raw.on_stop,
             host: raw.host,
             port_range: raw.port_range,
@@ -330,6 +348,9 @@ pub struct ManagedClusterServer {
     /// Override cluster `autoStart` policy for this managed child server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_start: Option<bool>,
+    /// Override cluster `overrideAuth` policy for this managed child server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_auth: Option<bool>,
     /// Override cluster `onStop` policy for this managed child server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_stop: Option<OnStopPolicy>,

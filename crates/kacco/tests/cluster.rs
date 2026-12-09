@@ -35,8 +35,8 @@ use kacco::{
             AuthLaunchOptions, Command as ShimCommand, CommandInput, CommandPayload,
             CommandVisibility, ControlInput, FullStatus, FullStatusInput, FullStatusOutput, Kill,
             Launch, LaunchEvent, LaunchInput, LaunchOrigin, LaunchOverrides, LaunchTarget,
-            Launched, ServerLaunchOptions, ShimRef, Stop, StopEvent, StopInput, StopOutcome,
-            StopWaitMode,
+            LaunchWarning, Launched, ServerLaunchOptions, ShimRef, ShortcutOverride, Stop,
+            StopEvent, StopInput, StopOutcome, StopWaitMode,
         },
         status::{
             ClusterTargetKind, GraphNodeFlag, Query as StatusQuery, StatusQueryInput,
@@ -234,21 +234,39 @@ fn create_server(parent: &Path, name: &str, loader_json: serde_json::Value) -> P
     root
 }
 
+async fn run_launch_full(
+    session: &Session,
+    input: LaunchInput,
+) -> anyhow::Result<(
+    Launched,
+    Vec<kacco::operations::shim::ClusterIssue>,
+    Vec<LaunchWarning>,
+)> {
+    let mut stream = operation::call::<Launch>(session, &input).await?;
+    let mut launched = None;
+    let mut issues = Vec::new();
+    let mut warnings = Vec::new();
+    while let Some(event) = stream.next().await {
+        match event? {
+            LaunchEvent::ClusterIssue(issue) => issues.push(issue),
+            LaunchEvent::Warning(warning) => warnings.push(warning),
+            LaunchEvent::Launched(value) => launched = Some(value),
+            LaunchEvent::Progress { .. } | LaunchEvent::Starting => {}
+        }
+    }
+    Ok((
+        launched.expect("launch stream must emit Launched"),
+        issues,
+        warnings,
+    ))
+}
+
 async fn run_launch(
     session: &Session,
     input: LaunchInput,
 ) -> anyhow::Result<(Launched, Vec<kacco::operations::shim::ClusterIssue>)> {
-    let mut stream = operation::call::<Launch>(session, &input).await?;
-    let mut launched = None;
-    let mut issues = Vec::new();
-    while let Some(event) = stream.next().await {
-        match event? {
-            LaunchEvent::ClusterIssue(issue) => issues.push(issue),
-            LaunchEvent::Launched(value) => launched = Some(value),
-            LaunchEvent::Progress { .. } | LaunchEvent::Warning(_) | LaunchEvent::Starting => {}
-        }
-    }
-    Ok((launched.expect("launch stream must emit Launched"), issues))
+    let (launched, issues, _warnings) = run_launch_full(session, input).await?;
+    Ok((launched, issues))
 }
 
 async fn stop_and_wait(session: &Session, root: &Path) {
@@ -1876,4 +1894,426 @@ done
 
     stop_and_wait(&session, &lobby).await;
     stop_and_wait(&session, &event).await;
+}
+
+fn plant_managed_authlib_jar(workspace_root: &Path) -> PathBuf {
+    let dir = kacco_lib::config::layout::current().meta_path(workspace_root, "authlib-injector");
+    fs::create_dir_all(&dir).unwrap();
+    let jar = dir.join("authlib-injector.jar");
+    fs::write(&jar, b"").unwrap();
+    fs::write(
+        dir.join("meta.json"),
+        serde_json::json!({
+            "formatVersion": 1,
+            "buildNumber": 53,
+            "version": "1.2.5",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    jar
+}
+
+#[tokio::test]
+async fn cluster_override_auth_propagates_recursively_persists_cli_auth_and_warns_on_explicit_child_auth() {
+    let session = client().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = free_port_block(10);
+    let p_root = base;
+    let p_sub = base + 1;
+    let p_lobby = base + 2;
+    let p_optout = base + 3;
+    let p_grandchild = base + 4;
+    let p_deferred = base + 5;
+    let p_reloaded = base + 6;
+
+    // 1. Lobby has a custom manual JAR + existing authlib-injector settings; overrideAuth must
+    //    replace only apiUrl while preserving jar and noLogFile.
+    let lobby = create_server(tmp.path(), "lobby", serde_json::json!({ "type": "vanilla" }));
+    fs::write(lobby.join("custom-agent.jar"), b"manual-agent").unwrap();
+    fs::write(
+        lobby.join("conf.toml"),
+        format!(
+            "[java]\nexecutable = './runner'\n[server]\nport = {p_lobby}\n[authlib-injector]\napiUrl = 'https://old-lobby.example/api/'\njar = 'custom-agent.jar'\nnoLogFile = true\n"
+        ),
+    )
+    .unwrap();
+
+    // 2. Opt-out server disables overrideAuth per-server and has no authlib-injector.
+    let optout = create_server(tmp.path(), "optout", serde_json::json!({ "type": "vanilla" }));
+    fs::write(
+        optout.join("conf.toml"),
+        format!("[java]\nexecutable = './runner'\n[server]\nport = {p_optout}\n"),
+    )
+    .unwrap();
+
+    // 3. Grandchild server under nested Velocity has NO [authlib-injector] table in conf.toml;
+    //    plant a verified managed JAR so recursive propagation activates managed authlib-injector offline.
+    let grandchild = create_server(
+        tmp.path(),
+        "grandchild",
+        serde_json::json!({ "type": "vanilla" }),
+    );
+    let grandchild_managed_jar = plant_managed_authlib_jar(&grandchild);
+    fs::write(
+        grandchild.join("conf.toml"),
+        format!("[java]\nexecutable = './runner'\n[server]\nport = {p_grandchild}\n"),
+    )
+    .unwrap();
+
+    // 4. Nested Velocity sub-node enables overrideAuth = true and has a planted managed JAR.
+    let sub_node = create_node(
+        tmp.path(),
+        "sub-node",
+        &format!(
+            "[proxy]\nport = {p_sub}\n[cluster]\noverrideAuth = true\n[cluster.servers]\ngrandchild = {{ path = '../grandchild', port = 'inherit' }}\n"
+        ),
+    );
+    let sub_managed_jar = plant_managed_authlib_jar(&sub_node);
+
+    // 5. Deferred server (autoStart = false) for testing `launch @deferred` and explicit `-A` warning.
+    let deferred = create_server(
+        tmp.path(),
+        "deferred",
+        serde_json::json!({ "type": "vanilla" }),
+    );
+    let deferred_managed_jar = plant_managed_authlib_jar(&deferred);
+    fs::write(
+        deferred.join("conf.toml"),
+        format!("[java]\nexecutable = './runner'\n[server]\nport = {p_deferred}\n"),
+    )
+    .unwrap();
+
+    // 6. Reloaded server (added after parent launch) for testing `reload` inheriting CLI `-A`.
+    let reloaded = create_server(
+        tmp.path(),
+        "reloaded",
+        serde_json::json!({ "type": "vanilla" }),
+    );
+    let reloaded_managed_jar = plant_managed_authlib_jar(&reloaded);
+    fs::write(
+        reloaded.join("conf.toml"),
+        format!("[java]\nexecutable = './runner'\n[server]\nport = {p_reloaded}\n"),
+    )
+    .unwrap();
+
+    // --- Phase A: Parent enables overrideAuth = true WITHOUT [authlib-injector] -> silent no-op ---
+    let root = create_node(
+        tmp.path(),
+        "root",
+        &format!(
+            r#"[proxy]
+port = {p_root}
+[cluster]
+overrideAuth = true
+[cluster.servers]
+lobby = {{ path = "../lobby", port = "inherit" }}
+optout = {{ path = "../optout", port = "inherit", overrideAuth = false }}
+sub = {{ path = "../sub-node", port = "inherit" }}
+deferred = {{ path = "../deferred", port = "inherit", autoStart = false }}
+"#
+        ),
+    );
+    plant_managed_authlib_jar(&root);
+
+    let (_launched_no_auth, issues) = run_launch(
+        &session,
+        LaunchInput {
+            server: root.clone(),
+            target: LaunchTarget::Node,
+            overrides: LaunchOverrides::default(),
+            auth: Default::default(),
+            launch_request_id: "auth-noop".into(),
+            no_cluster: false,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    wait_done(&session, &root).await;
+    wait_done(&session, &lobby).await;
+    wait_done(&session, &optout).await;
+    wait_done(&session, &sub_node).await;
+    wait_done(&session, &grandchild).await;
+
+    let lobby_args_noop = fs::read_to_string(lobby.join("args.log")).unwrap();
+    assert!(
+        lobby_args_noop.contains("=https://old-lobby.example/api/"),
+        "parent without auth must keep lobby's own apiUrl, got:\n{lobby_args_noop}"
+    );
+    let grandchild_args_noop = fs::read_to_string(grandchild.join("args.log")).unwrap();
+    assert!(
+        !grandchild_args_noop.contains("-javaagent:"),
+        "parent without auth must not inject auth into grandchild, got:\n{grandchild_args_noop}"
+    );
+
+    stop_and_wait(&session, &root).await;
+    wait_exited(&session, &lobby).await;
+    wait_exited(&session, &optout).await;
+    wait_exited(&session, &sub_node).await;
+    wait_exited(&session, &grandchild).await;
+
+    // --- Phase B: Parent launched with transient CLI `-A` (not written in node.toml) ---
+    let cli_api_url = "https://cli-auth.example/api/";
+    let (_launched_cli_auth, issues) = run_launch(
+        &session,
+        LaunchInput {
+            server: root.clone(),
+            target: LaunchTarget::Node,
+            overrides: LaunchOverrides {
+                shortcuts: vec![ShortcutOverride {
+                    key: "auth".into(),
+                    value: cli_api_url.into(),
+                }],
+                ..Default::default()
+            },
+            auth: Default::default(),
+            launch_request_id: "auth-cli-propagate".into(),
+            no_cluster: false,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    wait_done(&session, &root).await;
+    wait_done(&session, &lobby).await;
+    wait_done(&session, &optout).await;
+    wait_done(&session, &sub_node).await;
+    wait_done(&session, &grandchild).await;
+
+    let lobby_args = fs::read_to_string(lobby.join("args.log")).unwrap();
+    let expected_lobby_agent = format!(
+        "-javaagent:{}={cli_api_url}",
+        lobby.join("custom-agent.jar").display()
+    );
+    assert!(
+        lobby_args.contains(&expected_lobby_agent)
+            && lobby_args.contains("-Dauthlibinjector.noLogFile"),
+        "lobby should override apiUrl while preserving manual jar & flags, got:\n{lobby_args}"
+    );
+
+    let optout_args = fs::read_to_string(optout.join("args.log")).unwrap();
+    assert!(
+        !optout_args.contains("-javaagent:"),
+        "overrideAuth = false child must not receive parent auth, got:\n{optout_args}"
+    );
+
+    let sub_args = fs::read_to_string(sub_node.join("args.log")).unwrap();
+    let expected_sub_agent = format!("-javaagent:{}={cli_api_url}", sub_managed_jar.display());
+    assert!(
+        sub_args.contains(&expected_sub_agent),
+        "nested Velocity sub-node should inherit parent CLI auth, got:\n{sub_args}"
+    );
+
+    let grandchild_args = fs::read_to_string(grandchild.join("args.log")).unwrap();
+    let expected_grandchild_agent = format!(
+        "-javaagent:{}={cli_api_url}",
+        grandchild_managed_jar.display()
+    );
+    assert!(
+        grandchild_args.contains(&expected_grandchild_agent),
+        "grandchild under nested Velocity should recursively receive parent CLI auth, got:\n{grandchild_args}"
+    );
+
+    // --- Phase C: `launch @deferred` inherits persisted CLI `-A` from running parent ---
+    let resolved_deferred = operation::call::<ResolveChild>(
+        &session,
+        &ResolveChildInput {
+            root: root.clone(),
+            raw: "@deferred".into(),
+            segments: vec!["deferred".into()],
+        },
+    )
+    .await
+    .unwrap();
+    let (_launched_def, issues, warnings) = run_launch_full(
+        &session,
+        LaunchInput {
+            server: resolved_deferred.target.clone(),
+            target: LaunchTarget::Server {
+                options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides::default(),
+            auth: Default::default(),
+            launch_request_id: "auth-child-inherit".into(),
+            no_cluster: false,
+            cluster_child: Some(resolved_deferred.child_ref()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    wait_done(&session, &deferred).await;
+    let deferred_args = fs::read_to_string(deferred.join("args.log")).unwrap();
+    let expected_deferred_agent = format!(
+        "-javaagent:{}={cli_api_url}",
+        deferred_managed_jar.display()
+    );
+    assert!(
+        deferred_args.contains(&expected_deferred_agent),
+        "`launch @deferred` should inherit parent's persisted CLI auth, got:\n{deferred_args}"
+    );
+
+    // --- Phase D: `launch @deferred -A <explicit>` wins and emits ClusterAuthOverridden warning ---
+    stop_and_wait(&session, &deferred).await;
+    let explicit_api_url = "https://explicit-child.example/api/";
+    let (_launched_def_explicit, issues, warnings) = run_launch_full(
+        &session,
+        LaunchInput {
+            server: resolved_deferred.target.clone(),
+            target: LaunchTarget::Server {
+                options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides {
+                shortcuts: vec![ShortcutOverride {
+                    key: "auth".into(),
+                    value: explicit_api_url.into(),
+                }],
+                ..Default::default()
+            },
+            auth: Default::default(),
+            launch_request_id: "auth-child-explicit".into(),
+            no_cluster: false,
+            cluster_child: Some(resolved_deferred.child_ref()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    assert_eq!(
+        warnings,
+        vec![LaunchWarning::ClusterAuthOverridden {
+            route: "deferred".into(),
+            parent_api_url: cli_api_url.into(),
+        }]
+    );
+    wait_done(&session, &deferred).await;
+    let deferred_explicit_args = fs::read_to_string(deferred.join("args.log")).unwrap();
+    let expected_explicit_agent = format!(
+        "-javaagent:{}={explicit_api_url}",
+        deferred_managed_jar.display()
+    );
+    assert!(
+        deferred_explicit_args.contains(&expected_explicit_agent),
+        "explicit `-A` on child must win over parent overrideAuth, got:\n{deferred_explicit_args}"
+    );
+
+    // --- Phase E: `reload` starts newly added child using parent's persisted CLI `-A` ---
+    fs::write(
+        root.join("node.toml"),
+        format!(
+            r#"version = 1
+[java]
+executable = "./runner"
+[entry]
+type = "jar"
+path = "velocity.jar"
+[proxy]
+port = {p_root}
+[cluster]
+overrideAuth = true
+[cluster.servers]
+lobby = {{ path = "../lobby", port = "inherit" }}
+optout = {{ path = "../optout", port = "inherit", overrideAuth = false }}
+sub = {{ path = "../sub-node", port = "inherit" }}
+deferred = {{ path = "../deferred", port = "inherit", autoStart = false }}
+reloaded = {{ path = "../reloaded", port = "inherit" }}
+"#
+        ),
+    )
+    .unwrap();
+    let reload_out = operation::call::<Reload>(
+        &session,
+        &ReloadInput {
+            server: root.clone(),
+            expected_domain: Some(HostDomain::Node),
+            no_start: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        reload_out.issues.is_empty(),
+        "unexpected reload issues: {:?}",
+        reload_out.issues
+    );
+    wait_done(&session, &reloaded).await;
+    let reloaded_args = fs::read_to_string(reloaded.join("args.log")).unwrap();
+    let expected_reloaded_agent = format!(
+        "-javaagent:{}={cli_api_url}",
+        reloaded_managed_jar.display()
+    );
+    assert!(
+        reloaded_args.contains(&expected_reloaded_agent),
+        "`reload` should keep and propagate parent's persisted CLI auth, got:\n{reloaded_args}"
+    );
+
+    stop_and_wait(&session, &root).await;
+    wait_exited(&session, &lobby).await;
+    wait_exited(&session, &optout).await;
+    wait_exited(&session, &sub_node).await;
+    wait_exited(&session, &grandchild).await;
+    wait_exited(&session, &reloaded).await;
+    stop_and_wait(&session, &deferred).await;
+
+    // --- Phase F: Parent launched with `--no-cluster -A` still persists auth for `launch @deferred` ---
+    let no_cluster_api_url = "https://no-cluster-auth.example/api/";
+    let (_launched_no_cluster, issues) = run_launch(
+        &session,
+        LaunchInput {
+            server: root.clone(),
+            target: LaunchTarget::Node,
+            overrides: LaunchOverrides {
+                shortcuts: vec![ShortcutOverride {
+                    key: "auth".into(),
+                    value: no_cluster_api_url.into(),
+                }],
+                ..Default::default()
+            },
+            auth: Default::default(),
+            launch_request_id: "auth-no-cluster-cli".into(),
+            no_cluster: true,
+            cluster_child: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    wait_done(&session, &root).await;
+
+    let (_launched_def_nc, issues, warnings) = run_launch_full(
+        &session,
+        LaunchInput {
+            server: resolved_deferred.target.clone(),
+            target: LaunchTarget::Server {
+                options: ServerLaunchOptions::default(),
+            },
+            overrides: LaunchOverrides::default(),
+            auth: Default::default(),
+            launch_request_id: "auth-no-cluster-child".into(),
+            no_cluster: false,
+            cluster_child: Some(resolved_deferred.child_ref()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(issues.is_empty(), "unexpected issues: {issues:?}");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    wait_done(&session, &deferred).await;
+    let deferred_nc_args = fs::read_to_string(deferred.join("args.log")).unwrap();
+    let expected_nc_agent = format!(
+        "-javaagent:{}={no_cluster_api_url}",
+        deferred_managed_jar.display()
+    );
+    assert!(
+        deferred_nc_args.contains(&expected_nc_agent),
+        "`--no-cluster -A` parent must still persist CLI auth for `launch @deferred`, got:\n{deferred_nc_args}"
+    );
+
+    stop_and_wait(&session, &root).await;
+    stop_and_wait(&session, &deferred).await;
 }

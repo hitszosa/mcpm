@@ -88,7 +88,7 @@
 ### 预指定 `run_id` 与集群子服关服账本（`cluster-state.json`）
 
 - **`PreparedLaunch::run_id`**：支持调用方预指定 `1..=128` 字节的安全 ASCII（`[A-Za-z0-9_-]`）运行标识并直接作为 `Record.reference.run_id`；省略时仍由 `shim::spawn_prepared` 生成 UUID v4。启动新运行前，`spawn_prepared` 会清理 `run_id` 不匹配的过期 `<meta_dir>/run/cluster-state.json`。
-- **`cluster-state.json` v1（`kacco::shim::cluster_state`）**：`<meta_dir>/run/cluster-state.json` 的唯一编解码入口，记录 `{ version: 1, run_id, children: [{ path, routes, action }], shutdown?: { triggered, dispatched, failures } }`，单条子服动作为 `ChildStopAction::{Keep, Owned { spawned_run_id }, Always}`。
+- **`cluster-state.json` v1（`kacco::shim::cluster_state`）**：`<meta_dir>/run/cluster-state.json` 的唯一编解码入口，记录 `{ version: 1, run_id, auth_api_url?, children: [{ path, routes, action }], shutdown?: { triggered, dispatched, failures } }`，单条子服动作为 `ChildStopAction::{Keep, Owned { spawned_run_id }, Always}`。
 - **父 `Node` 主动关服收尾**：`Node` shim 退出时在发布 `finished.json` 并释放监听套接字（`drop(listener)`）后执行 `finalize_shutdown`：若属于主动关服（`stop_requested` 导致的正常退出，或通过 `@stop`/`GracefulStop` 取消了待执行的 `Restarting`/`Draining`，严格排除 `KilledByKacco`、`KilledByUser` 及未触发主动关服的异常崩溃退出），则读取本运行的 `cluster-state.json`（绝不读取 `node.toml`），并发向直接子服投递带短超时的单次非阻塞 `CommandPayload::GracefulStop`（`Keep` 跳过；`Owned` 仅匹配 `spawned_run_id`；`Always` 查 `full_status` 并在 `Running`/`Restarting` 时投递），随后将 `ClusterShutdownReceipt` 原子写回 `cluster-state.json` 并释放 `teardown_done` 信号，最后才向已建立的 `SubscribeStatus` 连接推送最终 `Exited` 帧。
 
 ### 首次启动惰性端口刷新

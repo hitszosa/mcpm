@@ -346,6 +346,17 @@ pub struct LaunchInput {
     pub cluster_child: Option<ClusterChildRef>,
 }
 
+/// Non-blocking configuration warning observed during launch preparation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LaunchWarning {
+    JvmOverride(JvmOverrideWarning),
+    ClusterAuthOverridden {
+        route: String,
+        parent_api_url: String,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum LaunchEvent {
     Progress {
@@ -353,7 +364,7 @@ pub enum LaunchEvent {
         bytes: Option<(u64, Option<u64>)>,
     },
     /// Non-blocking configuration warning observed during launch preparation.
-    Warning(JvmOverrideWarning),
+    Warning(LaunchWarning),
     /// Non-fatal child-level cluster orchestration issue (sibling children continue).
     ClusterIssue(ClusterIssue),
     /// Preparation finished and validated; Host is entering the shim spawn window.

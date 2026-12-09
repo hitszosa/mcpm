@@ -67,7 +67,7 @@ Inspects a Velocity Node strictly via `workspace::inspect_node` and returns `Nod
 | `identity` | `NodeIdentity` | `Velocity { version, build }` or `Unrecognized` |
 | `configuration` | `ConfigurationFiles` | `{ node_toml: bool }` |
 | `velocity_toml` | `VelocityTomlStatus` | `Missing`, `Invalid { reason }`, or `Loaded(VelocityTomlSummary)` |
-| `cluster` | `Option<NodeClusterSummary>` | Static `[cluster]` summary from `node.toml` (`port_range`, `auto_start`, `on_stop`, `host`, `try_order`, `servers`); never probes processes |
+| `cluster` | `Option<NodeClusterSummary>` | Static `[cluster]` summary from `node.toml` (`port_range`, `auto_start`, `override_auth`, `on_stop`, `host`, `try_order`, `servers`); never probes processes |
 | `start` | `Option<StartCommand>` | Populated when `full_command = true` and `node.toml` is present |
 
 ## Velocity cluster orchestration (`kacco::cluster`)
@@ -77,7 +77,7 @@ When a Velocity Node's `node.toml` declares `[cluster]` and `shim.launch` is cal
 | Module | Responsibility |
 | --- | --- |
 | `cluster::port` | Strict child runtime gate (`Running(planned_port)` or `Stopped`; rejects `Restarting`, `Stopping`, `Killing`, and `Running` without `planned_port`), deterministic cold-state port extraction (`read_configured_port` for Server/Node), and OS TCP listener snapshots (`TcpListeners::listening_ports`) for in-memory `auto` port selection without host port locks. |
-| `cluster::launch` | In-memory `ClusterLaunchCtx { ancestors, used_ports }`, zero-side-effect `ensure_inactive_readonly` entry gate, `Kind::Remote` and same-layer same-path `port`/`onStop` conflict rejection, 4-tier priority ordering (`(0) fixed/inherit Server` → `(1) fixed/inherit Node` → `(2) auto Node` → `(3) auto Server`), on-the-fly child status evaluation, lossless `sync_velocity_toml`, `.mcpm/run/cluster-state.json` persistence, cycle interception (including read-only check on running child nodes), non-rollback partial failure bubbling via `LaunchEvent::ClusterIssue`, single-layer `reload_node`, and cluster-aware single-child `launch_cluster_child` (invoked when `LaunchInput.cluster_child` is set). |
+| `cluster::launch` | In-memory `ClusterLaunchCtx { ancestors, used_ports }`, zero-side-effect `ensure_inactive_readonly` entry gate, `Kind::Remote` and same-layer same-path `port`/`overrideAuth`/`onStop` conflict rejection, 4-tier priority ordering (`(0) fixed/inherit Server` → `(1) fixed/inherit Node` → `(2) auto Node` → `(3) auto Server`), on-the-fly child status evaluation, lossless `sync_velocity_toml`, `.mcpm/run/cluster-state.json` persistence (including active `auth_api_url`), cycle interception (including read-only check on running child nodes), non-rollback partial failure bubbling via `LaunchEvent::ClusterIssue`, single-layer `reload_node`, and cluster-aware single-child `launch_cluster_child` (invoked when `LaunchInput.cluster_child` is set). |
 | `cluster::resolve` | `@route[/subroute...]` syntax parsing (`parse_child_selector`) and Host-side read-only topology traversal (`resolve_child`), requiring every ancestor Velocity node along the route chain to be `State::Running` while guarding against missing routes, non-Node intermediates, external targets, and cycles. |
 | `cluster::graph` | On-demand read-only DFS topology collector building `ClusterStatusGraph` (`root_path`, `root_loader`, `root_routes`, `children`, `shared_targets`) with cycle detection (`GraphNodeFlag::Cycle`), shared DAG target folding (`GraphNodeFlag::Shared`), planned-vs-routed address drift detection (`GraphNodeFlag::Drift`), offline/error states, loader identification, `spawned_by_parent`, and child `LaunchOrigin`. |
 | `cluster::stop` | Concurrent recursive shutdown waiter for `shim.stop` (`StopWaitMode::All`): consumes finalized `ClusterShutdownReceipt` target lists persisted in `cluster-state.json` by exiting Velocity shims, deduplicates shared DAG nodes and guards against cycles, streams `StopEvent::{Waiting, TargetExited, EscalatingKill}`, and reports unexited targets or escalates to kill on `--timeout`. |
@@ -92,7 +92,7 @@ Single-layer Velocity Node reload (`operations::node::reload::Reload`, `ID = "no
   - Reconciles only direct `[cluster.servers]` children using the same single-layer port/gate/priority pipeline (never cascades `reload` to already-running child Velocity nodes; newly started child Velocity nodes launch recursively).
   - Respects `no_start = true` (skips stopped children and only reuses running ones).
   - Synchronizes `velocity.toml` + `.mcpm/cluster-routes.json` via `sync_velocity_toml` while protecting unmanaged hand-written routes.
-  - Updates `.mcpm/run/cluster-state.json` when the parent run is active (preserving prior `spawned_run_id` ownership and dropping removed routes).
+  - Updates `.mcpm/run/cluster-state.json` when the parent run is active (preserving prior `spawned_run_id` ownership and `auth_api_url`, and dropping removed routes).
   - Sends `velocity reload` to `stdin` when the proxy is `State::Running` and returns `ReloadOutput { server, cluster_configured, proxy_running, reloaded_proxy, routes, issues }`.
 
 ## `status.query`

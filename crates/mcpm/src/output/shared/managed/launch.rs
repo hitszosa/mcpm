@@ -8,7 +8,7 @@ use std::{
 };
 
 use kacco::operations::shim::{
-    ClusterIssue, JvmOptionSource, JvmOverrideWarning, Launched, NodeStage, RuntimeChannel,
+    ClusterIssue, JvmOptionSource, LaunchWarning, Launched, NodeStage, RuntimeChannel,
     RuntimeState, ServerStage, Snapshot, State,
 };
 use kacco_rich::{Rich, Role, rich};
@@ -41,7 +41,7 @@ pub(crate) struct Output<'a> {
     pub(crate) waited_snapshot: Option<&'a Snapshot>,
     pub(crate) route: Option<&'a str>,
     pub(crate) waited: Option<&'static str>,
-    pub(crate) warnings: &'a [JvmOverrideWarning],
+    pub(crate) warnings: &'a [LaunchWarning],
     pub(crate) cluster_issues: &'a [ClusterIssue],
 }
 
@@ -60,6 +60,7 @@ pub(crate) mod json {
         pub(crate) struct LaunchWarning {
             kind: #[serde(rename_all = "snake_case")] enum {
                 JvmOverride,
+                ClusterAuthOverridden,
             },
             message: String,
         }
@@ -85,12 +86,18 @@ pub(crate) mod json {
     impl JsonOutput for LaunchDetached {}
 }
 
-impl ToJson for JvmOverrideWarning {
+impl ToJson for LaunchWarning {
     type Spec = json::LaunchWarning;
 
     fn to_json(&self) -> Self::Spec {
+        use json::launch_warning::Kind;
+
+        let kind = match self {
+            Self::JvmOverride(_) => Kind::JvmOverride,
+            Self::ClusterAuthOverridden { .. } => Kind::ClusterAuthOverridden,
+        };
         json::LaunchWarning {
-            kind: json::launch_warning::Kind::JvmOverride,
+            kind,
             message: format_warning_plain(self),
         }
     }
@@ -208,7 +215,7 @@ impl LaunchProgress {
         }
     }
 
-    pub(crate) fn warning(&mut self, warning: &JvmOverrideWarning) {
+    pub(crate) fn warning(&mut self, warning: &LaunchWarning) {
         if output::is_json_mode() {
             return;
         }
@@ -301,24 +308,46 @@ fn jvm_source_label(source: &JvmOptionSource) -> String {
     }
 }
 
-fn format_warning_plain(w: &JvmOverrideWarning) -> String {
-    format!(
-        "`{}` ({}) appears before `{}` ({}); Java may let the later option take precedence.",
-        w.earlier_flag,
-        jvm_source_label(&w.earlier_source),
-        w.later_flag,
-        jvm_source_label(&w.later_source),
-    )
+fn format_warning_plain(warning: &LaunchWarning) -> String {
+    match warning {
+        LaunchWarning::JvmOverride(w) => format!(
+            "`{}` ({}) appears before `{}` ({}); Java may let the later option take precedence.",
+            w.earlier_flag,
+            jvm_source_label(&w.earlier_source),
+            w.later_flag,
+            jvm_source_label(&w.later_source),
+        ),
+        LaunchWarning::ClusterAuthOverridden {
+            route,
+            parent_api_url,
+        } => format!(
+            "explicit `authlib-injector.apiUrl` overrides parent cluster `overrideAuth` ({parent_api_url}) for route `{route}`."
+        ),
+    }
 }
 
-fn format_warning_rich(w: &JvmOverrideWarning) -> Rich {
-    let earlier_flag = text(&w.earlier_flag);
-    let earlier_source = text(&jvm_source_label(&w.earlier_source));
-    let later_flag = text(&w.later_flag);
-    let later_source = text(&jvm_source_label(&w.later_source));
-    rich!(
-        "[warning:](warning) `{earlier_flag}` ({earlier_source}) appears before `{later_flag}` ({later_source}); Java may let the later option take precedence."
-    )
+fn format_warning_rich(warning: &LaunchWarning) -> Rich {
+    match warning {
+        LaunchWarning::JvmOverride(w) => {
+            let earlier_flag = text(&w.earlier_flag);
+            let earlier_source = text(&jvm_source_label(&w.earlier_source));
+            let later_flag = text(&w.later_flag);
+            let later_source = text(&jvm_source_label(&w.later_source));
+            rich!(
+                "[warning:](warning) `{earlier_flag}` ({earlier_source}) appears before `{later_flag}` ({later_source}); Java may let the later option take precedence."
+            )
+        }
+        LaunchWarning::ClusterAuthOverridden {
+            route,
+            parent_api_url,
+        } => {
+            let route = text(route);
+            let parent_api_url = text(parent_api_url);
+            rich!(
+                "[warning:](warning) explicit `authlib-injector.apiUrl` overrides parent cluster `overrideAuth` [({parent_api_url})](muted) for route `{route}`."
+            )
+        }
+    }
 }
 
 fn stage_label(state: &State) -> Option<Cow<'static, str>> {
