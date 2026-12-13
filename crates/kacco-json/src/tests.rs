@@ -285,6 +285,6 @@ fn untagged_dispatch_strategy_and_edge_ident_handling() {
     })
     .expect("digit/underscore fields should expand cleanly")
     .to_string();
-    assert!(edge_idents.contains("struct Field1"));
-    assert!(edge_idents.contains("struct Field"));
+    assert!(edge_idents.contains("struct Field1 {"));
+    assert!(edge_idents.contains("struct Field {"));
 }

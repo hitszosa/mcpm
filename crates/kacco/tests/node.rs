@@ -95,7 +95,7 @@ async fn node_init_info_unified_routing_and_prepare_remote_enforce_contracts() {
     let session = client().await;
     let node_dir = tempfile::tempdir().unwrap();
 
-    // 0. Invalid metadata fails during pre-write validation without creating .mcpm/ or .git/.
+    // 0. Invalid metadata fails during pre-write validation without creating the metadata dir or .git/.
     let invalid_dir = tempfile::tempdir().unwrap();
     let invalid_err = run_node_init(
         &session,
@@ -119,9 +119,11 @@ async fn node_init_info_unified_routing_and_prepare_remote_enforce_contracts() {
             || format!("{invalid_err:#}").contains("nonempty"),
         "unexpected error: {invalid_err:#}"
     );
+    let layout = kacco_lib::config::layout::current();
     assert!(
-        !invalid_dir.path().join(".mcpm").exists() && !invalid_dir.path().join(".git").exists(),
-        "failed pre-write validation must not leave .mcpm or .git behind"
+        !layout.meta_dir(invalid_dir.path()).exists() && !invalid_dir.path().join(".git").exists(),
+        "failed pre-write validation must not leave {} or .git behind",
+        layout.meta_dir_name()
     );
 
     // 1. Register with -e (generates node.toml) and overrides.

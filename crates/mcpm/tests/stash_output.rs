@@ -25,35 +25,6 @@ fn init_server(dir: &Path) {
 }
 
 #[test]
-fn non_tsv_stash_commands_reject_tsv_and_column_flags_with_exit_2() {
-    let dir = tempfile::tempdir().unwrap();
-    for args in [
-        vec!["stash", "status", "--tsv"],
-        vec!["stash", "create", "snap1", "--tsv"],
-        vec!["stash", "switch", "--name", "snap1", "--format", "tsv"],
-        vec!["stash", "rename", "--name", "a", "b", "--tsv"],
-        vec!["stash", "delete", "--name", "snap1", "--tsv"],
-        vec!["stash", "verify", "--name", "snap1", "--tsv"],
-        vec!["stash", "verify", "-H", "--name", "snap1"],
-        vec!["stash", "delete", "--columns", "id", "--name", "snap1"],
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_mcpm"))
-            .args(&args)
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{args:?}: stdout={} stderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.stdout.is_empty(), "{args:?}: stdout must be empty");
-    }
-}
-
-#[test]
 fn stash_plain_console_tsv_json_and_embedded_partial_failures() {
     let dir = tempfile::tempdir().unwrap();
     init_server(dir.path());

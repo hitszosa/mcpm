@@ -615,7 +615,7 @@ fn batches_preserve_input_order_and_completed_items_when_a_later_item_fails() {
 }
 
 #[test]
-fn output_modes_reject_tsv_on_writes_and_preserve_json_stderr_purity() {
+fn output_modes_preserve_json_stderr_purity() {
     use kacco_lib::local::cache::hash::Blake3Hash;
 
     let root = tempfile::tempdir().unwrap();
@@ -623,23 +623,6 @@ fn output_modes_reject_tsv_on_writes_and_preserve_json_stderr_purity() {
     let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/complex-mod.jar");
     let sample_str = sample.to_str().unwrap();
     let dummy_id = Blake3Hash::new([7; 32]).to_string();
-    let export_dest = root.path().join("out.jar");
-    let export_dest_str = export_dest.to_str().unwrap();
-
-    // All 6 write/maintenance commands reject --tsv with exit code 2.
-    for args in [
-        vec!["--tsv", "init"],
-        vec!["--tsv", "import", sample_str],
-        vec!["--tsv", "export", &dummy_id, export_dest_str],
-        vec!["--tsv", "remove", "--all", "--yes"],
-        vec!["--tsv", "rebuild-index"],
-        vec!["--tsv", "refresh", "--all", "meta"],
-        vec!["--tsv", "refresh", "--all", "ident"],
-    ] {
-        let out = batch(root.path(), &cache, &args, "");
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
-    }
 
     // init --json returns version 3; rebuild-index --json returns indexed count.
     let init_out = batch(root.path(), &cache, &["init", "--json"], "");

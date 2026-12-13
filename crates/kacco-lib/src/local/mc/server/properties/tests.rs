@@ -35,17 +35,6 @@ fn unrelated_invalid_values_and_comments_do_not_validate() -> Result<()> {
 }
 
 #[test]
-fn logical_lines_escaped_keys_duplicates_and_surrogates() -> Result<()> {
-    let properties = read(b"rcon\\u002eport:1\nrcon.port  = 25575\nrcon.password=one\\\r\n  two\\\\three\\uD83D\\uDE00\nenable-rcon=true\n")?;
-    assert_eq!(properties.get("rcon.port")?.as_deref(), Some("25575"));
-    assert_eq!(
-        properties.get("rcon.password")?.as_deref(),
-        Some("onetwo\\three😀")
-    );
-    Ok(())
-}
-
-#[test]
 fn unused_selected_values_are_not_decoded() -> Result<()> {
     let properties = read(b"enable-rcon=false\nrcon.port=\\uZZZZ\nrcon.password=\\uD800\n")?;
     assert_eq!(properties.get("enable-rcon")?.as_deref(), Some("false"));

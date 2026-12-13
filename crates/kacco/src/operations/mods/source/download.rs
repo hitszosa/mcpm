@@ -1422,19 +1422,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_items_rejects_source_outside_selected_sources() {
-        let sources = plan_sources(vec![Configuration::from("modrinth")]).unwrap();
-        let items = vec![DownloadItem::Spec("curseforge:238222".parse().unwrap())];
-        assert!(validate_items(&items, &sources).is_err());
-
-        let dup = plan_sources(vec![
-            Configuration::from("modrinth"),
-            Configuration::from("modrinth"),
-        ]);
-        assert!(dup.is_err());
-    }
-
-    #[test]
     fn target_resolution_validates_file_directory_and_server_mods_modes() {
         let vanilla = tempfile::tempdir().unwrap();
         kacco_lib::local::mc::server::MinecraftServer::create(

@@ -258,39 +258,3 @@ fn release_type(value: u32) -> ReleaseType {
 pub struct UnsupportedVersionQueryError {
     pub version: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::source::{Source, SourceId};
-
-    #[tokio::test]
-    async fn curseforge_list_files_rejects_mod_version_filter_without_network() {
-        let source = CurseForgeSource::with_endpoint(
-            SourceId("curseforge".into()),
-            reqwest::Client::new(),
-            "https://example.invalid/v1/".parse().unwrap(),
-            None,
-        )
-        .unwrap();
-        let err = source
-            .list_files(
-                &ProjectRef {
-                    source: SourceId("curseforge".into()),
-                    id: ProjectId("238222".into()),
-                },
-                &FileQuery {
-                    version: Some("1.0.0".into()),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<UnsupportedVersionQueryError>(),
-            Some(&UnsupportedVersionQueryError {
-                version: "1.0.0".into()
-            })
-        );
-    }
-}

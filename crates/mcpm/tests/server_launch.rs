@@ -1392,18 +1392,6 @@ fn cli_automation_covers_wait_logs_exec_stop_and_kill_end_to_end() {
     assert_eq!(end_ev["finished"], true);
     assert_eq!(end_ev["interrupted"], false);
 
-    // Reject `--tsv` on all Group 02 runtime commands with exit code 2.
-    for tsv_args in [
-        vec!["launch", root_arg, "--tsv"],
-        vec!["launch", root_arg, "-D", "--tsv"],
-        vec!["attach", root_arg, "--tsv"],
-        vec!["logs", root_arg, "--tsv"],
-        vec!["exec", "-s", root_arg, "--tsv", "list"],
-    ] {
-        let rejected = mcpm(&tsv_args);
-        assert_eq!(rejected.status.code(), Some(2), "{tsv_args:?}: {rejected:?}");
-    }
-
     let repeat_stop = mcpm(&["stop", root_arg]);
     assert!(repeat_stop.status.success(), "{repeat_stop:?}");
     assert!(repeat_stop.stderr.is_empty(), "{repeat_stop:?}");

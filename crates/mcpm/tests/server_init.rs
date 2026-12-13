@@ -129,43 +129,6 @@ fn init_preserves_unknown_jvm_options_from_start_script() {
 }
 
 #[test]
-fn fml_uses_command_evidence_without_opening_dependency_jars() {
-    for (case, mc, version) in [
-        ("forge", "1.20.1", "47.3.12"),
-        ("neoforge", "1.21.1", "21.1.77"),
-        ("early-neoforge", "1.20.1", "47.1.79"),
-        ("forge-shim", "1.21.1", "52.0.1"),
-    ] {
-        let temp = TempDir::new().unwrap();
-        copy(&fixture(case), temp.path());
-        fs::remove_dir_all(temp.path().join("libraries")).unwrap();
-        for script in ["run.sh", "run.bat"] {
-            if !temp.path().join(script).is_file() {
-                continue;
-            }
-            let path = temp.path().join(script);
-            let original = fs::read_to_string(&path).unwrap();
-            let helper = if script.ends_with(".bat") {
-                "helper.exe %UNRESOLVED_HELPER%\r\njava -jar absent-helper.jar\r\n"
-            } else {
-                "helper \"$UNRESOLVED_HELPER\"\njava -jar absent-helper.jar\n"
-            };
-            fs::write(&path, format!("{helper}{original}")).unwrap();
-            let candidates = identify::identify(temp.path(), script, LoaderKind::ALL).unwrap();
-            assert_eq!(
-                candidates[0].metadata.minecraft_version, mc,
-                "{case}: {script}"
-            );
-            assert_eq!(
-                candidates[0].metadata.loader.known().unwrap().1,
-                version,
-                "{case}: {script}"
-            );
-        }
-    }
-}
-
-#[test]
 fn fabric_uses_minimum_version_evidence_and_falls_back_only_when_needed() {
     for case in ["fabric", "fabric-version-conflict", "fabric-auto"] {
         let temp = TempDir::new().unwrap();

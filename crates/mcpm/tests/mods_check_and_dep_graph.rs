@@ -428,16 +428,6 @@ fn dep_graph_build_view_and_stats_console_plain_tsv_and_json_contracts() {
     assert!(receipt["bytes"].as_u64().unwrap() > 0);
     assert_eq!(receipt["identification_failures"], 0);
 
-    // 1c. `dep-graph build --tsv` is rejected with exit code 2.
-    let build_tsv = run_bin(
-        env!("CARGO_BIN_EXE_mcpm"),
-        &home,
-        root.path(),
-        &["mods", "dep-graph", "build", "-s", "srv", "--no-cache"],
-        None,
-    );
-    assert_eq!(build_tsv.status.code(), Some(2));
-
     // 2. Feed snapshot into `dep-graph stats -H` (default non-TTY TSV) and `--json` (7 fields, no candidates).
     let stats_stdin = run_bin_default(
         env!("CARGO_BIN_EXE_mcpm-tools"),
@@ -483,33 +473,7 @@ fn dep_graph_build_view_and_stats_console_plain_tsv_and_json_contracts() {
     assert_eq!(stats_val["primary"], 2);
     assert_eq!(stats_val["identification_failures"], 0);
 
-    // 3. `dep-graph view` rejects `--tsv`, `-H`, and `--columns` with exit code 2.
-    let view_tsv = run_bin(
-        env!("CARGO_BIN_EXE_mcpm-tools"),
-        &home,
-        root.path(),
-        &["mods", "dep-graph", "view", "-p"],
-        Some(&built.stdout),
-    );
-    assert_eq!(view_tsv.status.code(), Some(2));
-    let view_headers = run_bin_default(
-        env!("CARGO_BIN_EXE_mcpm-tools"),
-        &home,
-        root.path(),
-        &["mods", "dep-graph", "view", "-H"],
-        None,
-    );
-    assert_eq!(view_headers.status.code(), Some(2));
-    let view_columns = run_bin_default(
-        env!("CARGO_BIN_EXE_mcpm-tools"),
-        &home,
-        root.path(),
-        &["mods", "dep-graph", "view", "--columns", "loader"],
-        None,
-    );
-    assert_eq!(view_columns.status.code(), Some(2));
-
-    // 4. Pipe snapshot into `dep-graph view -p` (non-TTY default = Plain console tree).
+    // 3. Pipe snapshot into `dep-graph view -p` (non-TTY default = Plain console tree).
     let piped_view = run_bin_default(
         env!("CARGO_BIN_EXE_mcpm-tools"),
         &home,

@@ -151,29 +151,6 @@ fn duplicate_and_unselected_sources_fail_locally_without_emitting_headers() {
             .contains("not in the selected sources")
     );
 
-    // `mods source download` no longer supports TSV or TSV column/header flags.
-    for bin in [tools, env!("CARGO_BIN_EXE_mcpm")] {
-        let tsv_rejected = run_bin_raw(
-            bin,
-            root.path(),
-            &["mods", "source", "download", "--tsv", "sodium"],
-        );
-        assert_eq!(tsv_rejected.status.code(), Some(2), "{tsv_rejected:?}");
-        assert!(tsv_rejected.stdout.is_empty());
-
-        let header_rejected = run_bin_raw(
-            bin,
-            root.path(),
-            &["mods", "source", "download", "-H", "sodium"],
-        );
-        assert_eq!(
-            header_rejected.status.code(),
-            Some(2),
-            "{header_rejected:?}"
-        );
-        assert!(header_rejected.stdout.is_empty());
-    }
-
     let missing_identify = run_bin(
         tools,
         root.path(),

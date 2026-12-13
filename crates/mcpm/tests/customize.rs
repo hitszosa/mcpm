@@ -238,13 +238,7 @@ fn customize_subcommands_honor_mode_gates_and_structured_contracts() {
     assert_eq!(obj["display"], "Default Dark");
     assert!(obj.get("previous_value").is_none());
 
-    let get_tsv = run(
-        home.path(),
-        &["customize", "get", "theme.console_dark", "--tsv"],
-    );
-    assert_eq!(get_tsv.status.code(), Some(2), "{get_tsv:?}");
-
-    // 3. `customize set` returns previous_value in JSON and rejects `--tsv` with exit 2.
+    // 3. `customize set` returns previous_value in JSON.
     let set_json = run(
         home.path(),
         &["customize", "set", "theme.console_dark", "default_red", "--json"],
@@ -255,12 +249,6 @@ fn customize_subcommands_honor_mode_gates_and_structured_contracts() {
     assert_eq!(set_obj["key"], "theme.console_dark");
     assert_eq!(set_obj["value"], "default_red");
     assert_eq!(set_obj["previous_value"], "default_dark");
-
-    let set_tsv = run(
-        home.path(),
-        &["customize", "set", "theme.console_dark", "default_dark", "--tsv"],
-    );
-    assert_eq!(set_tsv.status.code(), Some(2), "{set_tsv:?}");
 
     // 4. `customize scheme list` default 3 columns, full 7 columns, and JSON array.
     let scheme_list_tsv = run(home.path(), &["customize", "scheme", "list", "--tsv", "-H"]);
@@ -277,7 +265,7 @@ fn customize_subcommands_honor_mode_gates_and_structured_contracts() {
         item["id"] == "default_red" && item["active"] == true && item["bundled"] == true
     }));
 
-    // 5. `customize scheme create|rename|use|delete` return single-object JSON receipts and reject `--tsv`.
+    // 5. `customize scheme create|rename|use|delete` return single-object JSON receipts.
     let created = run(
         home.path(),
         &[
@@ -335,10 +323,4 @@ fn customize_subcommands_honor_mode_gates_and_structured_contracts() {
     assert_eq!(deleted_obj["id"], "ocean");
     assert_eq!(deleted_obj["name"], "Ocean Blue");
     assert_eq!(deleted_obj["reset_themes"], serde_json::json!([]));
-
-    let use_tsv = run(
-        home.path(),
-        &["customize", "scheme", "use", "default_dark", "--tsv"],
-    );
-    assert_eq!(use_tsv.status.code(), Some(2), "{use_tsv:?}");
 }

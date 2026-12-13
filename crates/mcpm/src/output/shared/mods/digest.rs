@@ -13,7 +13,7 @@ use kacco_lib::source::FileSummary;
 use crate::{
     display::{console::ConsoleWriter, size::size, style::text},
     output::{
-        ConsoleMode, ModeSpec, OutputFormat, ToConsole, ToJson, ToTsv, TsvColumn, console_mode,
+        ConsoleMode, ModeSpec, OutputFormat, ToConsole, ToJson, TsvColumn, console_mode,
         tsv::{write_columns_header, write_columns_row},
     },
 };
@@ -135,49 +135,6 @@ impl ToJson for Item<'_> {
     }
 }
 
-/// Batch output model for `mods digest` (`Console`, `TSV`, `JSON`).
-#[allow(dead_code)] // Re-exported in leaf mirrors and exercised by unit tests; streaming command uses Presentation
-pub(crate) struct Output<'a> {
-    pub(crate) items: &'a [Item<'a>],
-}
-
-impl ToConsole for Output<'_> {
-    fn to_console(&self, out: &mut impl Write, mode: ConsoleMode) -> io::Result<()> {
-        for (index, item) in self.items.iter().enumerate() {
-            if index > 0 {
-                writeln!(out)?;
-            }
-            item.to_console(out, mode)?;
-        }
-        Ok(())
-    }
-}
-
-impl ToTsv for Output<'_> {
-    type Column = DigestColumn;
-
-    fn to_tsv(
-        &self,
-        out: &mut impl Write,
-        columns: &[Self::Column],
-        headers: bool,
-    ) -> io::Result<()> {
-        write_columns_header(out, headers, columns)?;
-        for item in self.items {
-            write_tsv_item(out, item, columns)?;
-        }
-        Ok(())
-    }
-}
-
-impl ToJson for Output<'_> {
-    type Spec = Vec<json::DigestItem>;
-
-    fn to_json(&self) -> Self::Spec {
-        self.items.iter().map(ToJson::to_json).collect()
-    }
-}
-
 fn write_tsv_item(
     out: &mut impl Write,
     item: &Item<'_>,
@@ -296,79 +253,5 @@ impl<W: Write> Presentation<W> {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn digest_json_tsv_and_plain_console_include_errors_and_preserve_order() {
-        let ok = FileSummary {
-            size: 1_048_576,
-            sha1: "a9993e364706816aba3e25717850c26c9cd0d89d".into(),
-            sha256: None,
-            murmur2: Some(2_587_093_961),
-        };
-        let err = PortableError::from(anyhow::anyhow!("failed to open local file \"missing.jar\""));
-
-        let items = [
-            Item {
-                path: Path::new("good.jar"),
-                outcome: Ok(&ok),
-                murmur2: true,
-            },
-            Item {
-                path: Path::new("missing.jar"),
-                outcome: Err(&err),
-                murmur2: true,
-            },
-        ];
-        let batch = Output { items: &items };
-
-        // JSON: 5 fields including error
-        let mut json_buf = Vec::new();
-        crate::output::json::write_value(&mut json_buf, &batch).unwrap();
-        let parsed: serde_json::Value = serde_json::from_slice(&json_buf).unwrap();
-        assert_eq!(parsed.as_array().unwrap().len(), 2);
-        assert_eq!(parsed[0]["file"], "good.jar");
-        assert_eq!(parsed[0]["size"], 1_048_576);
-        assert_eq!(parsed[0]["sha1"], "a9993e364706816aba3e25717850c26c9cd0d89d");
-        assert_eq!(parsed[0]["murmur2"], 2_587_093_961u64);
-        assert!(parsed[0]["error"].is_null());
-        assert_eq!(parsed[1]["file"], "missing.jar");
-        assert!(parsed[1]["size"].is_null());
-        assert!(parsed[1]["sha1"].is_null());
-        assert!(parsed[1]["murmur2"].is_null());
-        assert_eq!(parsed[1]["error"], "failed to open local file \"missing.jar\"");
-
-        // TSV: 4 columns with blanks on error
-        let mut tsv_buf = Vec::new();
-        batch.to_tsv(&mut tsv_buf, DigestColumn::DEFAULTS, true).unwrap();
-        assert_eq!(
-            String::from_utf8(tsv_buf).unwrap(),
-            concat!(
-                "file\tsize\tsha1\tmurmur2\n",
-                "good.jar\t1048576\ta9993e364706816aba3e25717850c26c9cd0d89d\t2587093961\n",
-                "missing.jar\t\t\t\n",
-            )
-        );
-
-        // Plain Console: zero ANSI, exact bytes and error message
-        let mut plain_buf = Vec::new();
-        batch.to_console(&mut plain_buf, ConsoleMode::Plain).unwrap();
-        assert_eq!(
-            String::from_utf8(plain_buf).unwrap(),
-            concat!(
-                "File: good.jar\n",
-                "  Size: 1.00MiB (1048576 bytes)\n",
-                "  SHA-1: a9993e364706816aba3e25717850c26c9cd0d89d\n",
-                "  Murmur2: 2587093961\n",
-                "\n",
-                "File: missing.jar\n",
-                "  Error: failed to open local file \"missing.jar\"\n",
-            )
-        );
     }
 }

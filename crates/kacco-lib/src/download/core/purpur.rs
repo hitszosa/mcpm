@@ -292,14 +292,14 @@ mod tests {
         let with_current = decode_project_versions(
             br#"{
                 "project": "purpur",
-                "metadata": {"current": "26.3"},
+                "metadata": {"current": "1.21.4"},
                 "versions": ["1.14.1", "1.21.4", "26.3", "26.4-rc1"]
             }"#,
         )
         .unwrap();
         assert_eq!(
             select_latest_mc_version(CoreKind::Purpur, &with_current).unwrap(),
-            "26.3"
+            "1.21.4"
         );
 
         let without_current = decode_project_versions(

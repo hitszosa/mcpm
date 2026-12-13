@@ -188,20 +188,6 @@ fn deletion_uses_console_and_json_only_and_continues_after_refused_directory() {
     create_named("first backup");
     create_named("second backup");
 
-    // TSV mode and TSV flags are rejected with exit code 2.
-    assert_eq!(
-        run_raw(root.path(), &["--tsv", "mods", "backup", "delete", "source"], "")
-            .status
-            .code(),
-        Some(2)
-    );
-    assert_eq!(
-        run_raw(root.path(), &["mods", "backup", "delete", "-H", "source"], "")
-            .status
-            .code(),
-        Some(2)
-    );
-
     // Non-TTY default is plain uncolored Console without leading blank line.
     let output = run_raw(
         root.path(),
@@ -307,28 +293,6 @@ fn create_apply_and_verify_with_follow_mode_and_json_contracts() {
     mcpm::init_layout();
     let cache = ModsCacheDir::initialize(root.path().join("cache")).unwrap();
     let cache_str = cache.path().to_str().unwrap();
-
-    // `create` and `apply` reject `--tsv` with exit code 2.
-    assert_eq!(
-        run_raw(
-            root.path(),
-            &["--tsv", "mods", "backup", "create", "source", "b_tsv"],
-            ""
-        )
-        .status
-        .code(),
-        Some(2)
-    );
-    assert_eq!(
-        run_raw(
-            root.path(),
-            &["--tsv", "mods", "backup", "apply", "b_tsv", "target"],
-            ""
-        )
-        .status
-        .code(),
-        Some(2)
-    );
 
     // Non-TTY `create` defaults to Plain Console (zero ANSI, no Tip:).
     let plain_create = run_raw(

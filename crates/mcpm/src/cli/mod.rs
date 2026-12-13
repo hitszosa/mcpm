@@ -639,38 +639,12 @@ mod tests {
             Some(OutputFormat::Tsv)
         );
 
-        // Legacy `--raw` and all `--no-ui` / `-N` flags are removed.
-        for (program, removed) in [
-            (Program::Mcpm, vec!["mcpm", "--raw", "status"]),
-            (Program::Mcpm, vec!["mcpm", "launch", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "attach", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "status", "-d", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "node", "launch", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "node", "attach", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "node", "status", "-d", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "mods", "list", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "mods", "list", "-N"]),
-            (Program::Mcpm, vec!["mcpm", "mods", "source", "search", "foo", "--no-ui"]),
-            (Program::Mcpm, vec!["mcpm", "mods", "source", "files", "foo", "--no-ui"]),
-            (Program::McpmTools, vec!["mcpm-tools", "customize", "--no-ui"]),
-            (Program::McpmTools, vec!["mcpm-tools", "customize", "-N"]),
-            (Program::McpmTools, vec!["mcpm-tools", "debug", "palette", "--no-ui"]),
-        ] {
-            let err = parse(program, &removed).unwrap_err();
-            assert_eq!(
-                err.kind(),
-                ErrorKind::UnknownArgument,
-                "expected UnknownArgument for removed flag {removed:?}, got {err}"
-            );
-        }
-
         // Clap error under `--json` serializes into a valid single-line JsonErrorEnvelope.
         let clap_err = parse(Program::Mcpm, &["mcpm", "--json", "--not-a-flag"]).unwrap_err();
-        let json_line =
-            crate::output::json::to_line(&crate::output::shared::error::json::Envelope {
-                error: clap_err.to_json(),
-            })
-            .unwrap();
+        let json_line = serde_json::to_string(&crate::output::shared::error::json::Envelope {
+            error: clap_err.to_json(),
+        })
+        .unwrap();
         assert!(!json_line.contains('\n'));
         let parsed: serde_json::Value = serde_json::from_str(&json_line).unwrap();
         assert_eq!(parsed["error"]["remote"], false);
@@ -689,11 +663,10 @@ mod tests {
             missing_sub.kind(),
             ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
         );
-        let missing_json =
-            crate::output::json::to_line(&crate::output::shared::error::json::Envelope {
-                error: missing_sub.to_json(),
-            })
-            .unwrap();
+        let missing_json = serde_json::to_string(&crate::output::shared::error::json::Envelope {
+            error: missing_sub.to_json(),
+        })
+        .unwrap();
         assert!(!missing_json.contains('\n'));
         let missing_parsed: serde_json::Value = serde_json::from_str(&missing_json).unwrap();
         assert_eq!(missing_parsed["error"]["remote"], false);

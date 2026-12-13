@@ -732,7 +732,7 @@ mod tests {
     };
 
     use super::{FilesColumn, Output, ProjectEntry, ProjectOutcome, cell_value};
-    use crate::output::{ConsoleMode, ToConsole, ToJson, json};
+    use crate::output::{ConsoleMode, ToConsole, ToJson};
 
     #[derive(Parser)]
     struct TestCli {
@@ -863,7 +863,7 @@ mod tests {
             explicit_columns: false,
         };
 
-        let line = json::to_line(&report.to_json()).unwrap();
+        let line = serde_json::to_string(&report.to_json()).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed["projects"][0]["limit"], 20);
         assert_eq!(parsed["projects"][0]["count"], 1);

@@ -161,16 +161,6 @@ impl ModeSpec {
         }
         false
     }
-
-    #[cfg(test)]
-    pub(crate) const fn default_tty(self) -> OutputFormat {
-        self.default_tty
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn default_non_tty(self) -> OutputFormat {
-        self.default_non_tty
-    }
 }
 
 /// CLI argument or output-mode usage error mapped to process exit code `2`.

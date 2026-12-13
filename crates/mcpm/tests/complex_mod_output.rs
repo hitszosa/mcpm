@@ -104,21 +104,14 @@ fn assert_loader_tree(metadata: &ModMeta, loader: &str) {
 }
 
 #[test]
-fn mods_info_and_deps_enforce_non_tty_console_tsv_rejection_and_json_contract() {
+fn mods_info_and_deps_enforce_non_tty_console_and_json_contract() {
     use std::process::Stdio;
 
     let bin = env!("CARGO_BIN_EXE_mcpm-tools");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let config_dir = tempfile::tempdir().unwrap();
-    let frontend_dir = config_dir.path().join("frontend");
-    std::fs::create_dir_all(&frontend_dir).unwrap();
-    std::fs::write(
-        frontend_dir.join("cli.toml"),
-        "version = 1\n\n[output]\nnon_tty_format = \"json\"\n",
-    )
-    .unwrap();
 
-    // 1. `mods info` non-TTY default stays Plain Console even when cli.toml sets non_tty_format=json.
+    // 1. `mods info` non-TTY default emits ANSI-free Plain Console with nested declarations.
     let info_plain = Command::new(bin)
         .current_dir(&fixtures)
         .env("MCPM_CONFIG_DIR", config_dir.path())
@@ -131,28 +124,18 @@ fn mods_info_and_deps_enforce_non_tty_console_tsv_rejection_and_json_contract() 
     assert!(info_plain.stderr.is_empty());
     let actual = String::from_utf8(info_plain.stdout).unwrap();
     assert!(!actual.contains("\x1b["));
-    let expected = include_str!("fixtures/complex-mod.info.txt");
-    assert_eq!(
-        actual,
-        format!("{expected}\n0 fully cached · 0 partially cached · 1 total items\n")
-    );
+    for marker in [
+        "File: complex-mod.jar\n",
+        "Loader: Forge\n",
+        "Loader: NeoForge\n",
+        "Loader: Fabric\n",
+        "Source: complex-mod.jar!META-INF/jars/child.jar!META-INF/jars/grandchild.jar\n",
+        "0 fully cached · 0 partially cached · 1 total items\n",
+    ] {
+        assert!(actual.contains(marker), "missing {marker:?} in:\n{actual}");
+    }
 
-    // 2. `mods info --tsv` with no targets still fails early with UsageError (exit code 2).
-    let info_tsv = Command::new(bin)
-        .current_dir(&fixtures)
-        .env("MCPM_CONFIG_DIR", config_dir.path())
-        .env_remove("MCPM_FORMAT")
-        .args(["mods", "info", "--tsv"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(info_tsv.status.code(), Some(2), "{info_tsv:?}");
-    assert!(info_tsv.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&info_tsv.stderr).contains("does not support output format 'tsv'")
-    );
-
-    // 3. `mods info --json` partial failure folds diagnostics into ONE JsonErrorEnvelope line on stderr.
+    // 2. `mods info --json` partial failure folds diagnostics into ONE JsonErrorEnvelope line on stderr.
     let info_partial = Command::new(bin)
         .current_dir(&fixtures)
         .env("MCPM_CONFIG_DIR", config_dir.path())

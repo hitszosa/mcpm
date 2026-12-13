@@ -46,12 +46,6 @@ pub(crate) fn write_event<T: JsonOutput + ?Sized>(
     out.flush()
 }
 
-/// Serializes one stable JSON payload into a single compact JSON line (without trailing `\n`).
-#[cfg(test)]
-pub(crate) fn to_line<T: JsonOutput + ?Sized>(value: &T) -> io::Result<String> {
-    serde_json::to_string(value).map_err(io::Error::other)
-}
-
 /// Folds multiple diagnostics into a single `anyhow::Error` (`CombinedError` when `len >= 2`)
 /// so JSON mode emits exactly one `JsonErrorEnvelope` line on `stderr`.
 pub(crate) fn fold_errors(errors: Vec<anyhow::Error>) -> Option<anyhow::Error> {

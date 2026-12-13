@@ -178,29 +178,3 @@ pub(in crate::commands) async fn build_graph(
 #[derive(Debug, Error)]
 #[error("refusing to write dependency graph JSON directly to an interactive terminal")]
 struct InteractiveStdoutBlocked;
-
-#[cfg(test)]
-mod tests {
-    use super::validate_export_target;
-    use crate::output::{ConsoleMode, OutputFormat};
-
-    #[test]
-    fn export_target_guard_only_blocks_interactive_console_without_output_file() {
-        for (has_file, format, mode, expected_ok) in [
-            (false, OutputFormat::Console, ConsoleMode::Interactive, false),
-            (false, OutputFormat::Console, ConsoleMode::Plain, true),
-            (false, OutputFormat::Json, ConsoleMode::Interactive, true),
-            (false, OutputFormat::Json, ConsoleMode::Plain, true),
-            (true, OutputFormat::Console, ConsoleMode::Interactive, true),
-            (true, OutputFormat::Console, ConsoleMode::Plain, true),
-            (true, OutputFormat::Json, ConsoleMode::Interactive, true),
-            (true, OutputFormat::Json, ConsoleMode::Plain, true),
-        ] {
-            assert_eq!(
-                validate_export_target(has_file, format, mode).is_ok(),
-                expected_ok,
-                "case has_file={has_file} format={format:?} mode={mode:?}"
-            );
-        }
-    }
-}

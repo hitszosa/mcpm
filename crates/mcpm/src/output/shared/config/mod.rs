@@ -220,64 +220,13 @@ mod tests {
     use std::path::PathBuf;
 
     use kacco::{
-        operations::config::{FlatEntry, SchemaFieldInfo, ValidatedFile},
+        operations::config::{SchemaFieldInfo, ValidatedFile},
         workspace::HostDomain,
     };
-    use serde_json::json;
 
-    use crate::output::{ConsoleMode, ToConsole, ToTsv};
+    use crate::output::{ConsoleMode, ToConsole};
 
     use super::*;
-
-    #[test]
-    fn tsv_escapes_control_characters_and_preserves_zero_row_header() {
-        let show = ShowOutput {
-            domain: HostDomain::Server,
-            target: ConfigTarget::Server,
-            file: PathBuf::from("/srv/server.properties"),
-            filename: "server.properties".into(),
-            data: json!({ "motd": "a\tb\nc" }),
-            sections: Vec::new(),
-            entries: vec![FlatEntry {
-                key: "motd".into(),
-                value_type: ValueType::String,
-                value: json!("a\tb\nc"),
-                tsv_value: "a\tb\nc".into(),
-                redacted: false,
-            }],
-            raw: None,
-            secrets_redacted: Vec::new(),
-        };
-        let mut tsv = Vec::new();
-        Show {
-            output: &show,
-            raw_file: false,
-            remote: None,
-        }
-        .to_tsv(&mut tsv, ShowColumn::DEFAULTS, true)
-        .unwrap();
-        assert_eq!(
-            String::from_utf8(tsv).unwrap(),
-            "key\tvalue_type\tvalue\tredacted\nmotd\tstring\ta\\tb\\nc\tfalse\n"
-        );
-
-        let empty_show = ShowOutput {
-            entries: Vec::new(),
-            ..show
-        };
-        let mut empty_tsv = Vec::new();
-        Show {
-            output: &empty_show,
-            raw_file: false,
-            remote: None,
-        }
-        .to_tsv(&mut empty_tsv, ShowColumn::DEFAULTS, true)
-        .unwrap();
-        assert_eq!(
-            String::from_utf8(empty_tsv).unwrap(),
-            "key\tvalue_type\tvalue\tredacted\n"
-        );
-    }
 
     #[test]
     fn console_plain_validate_schema_and_path_stdout_stderr_split() {

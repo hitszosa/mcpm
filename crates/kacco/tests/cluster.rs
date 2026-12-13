@@ -913,7 +913,9 @@ child = {{ path = "../preflight-child", port = {p_good} }}
         "cluster preflight failure must not write velocity.toml"
     );
     assert!(
-        !v_preflight.join(".mcpm/run/cluster-state.json").exists(),
+        !kacco_lib::config::layout::current()
+            .meta_path(&v_preflight, "run/cluster-state.json")
+            .exists(),
         "cluster preflight failure must not write cluster-state.json"
     );
 

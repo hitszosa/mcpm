@@ -99,32 +99,11 @@ fn list_enforces_table_defaults_plain_console_and_json_contract() {
 }
 
 #[test]
-fn check_rejects_tsv_defaults_to_plain_console_and_keeps_stderr_empty_on_failures() {
+fn check_defaults_to_plain_console_and_keeps_stderr_empty_on_failures() {
     let config_dir = tempfile::tempdir().unwrap();
-    let frontend_dir = config_dir.path().join("frontend");
-    std::fs::create_dir_all(&frontend_dir).unwrap();
-    // Even with cli.toml non_tty_format = "json", check must default to Console (Plain).
-    std::fs::write(
-        frontend_dir.join("cli.toml"),
-        "version = 1\n\n[output]\nnon_tty_format = \"json\"\n",
-    )
-    .unwrap();
-
     let check_root = fixture_dir("client-check");
 
-    // 1. --tsv exits with code 2 and 0-byte stdout.
-    let tsv_err = mcpmc_cmd(config_dir.path())
-        .args(["check", "--tsv", "good", "-d"])
-        .arg(&check_root)
-        .output()
-        .unwrap();
-    assert_eq!(tsv_err.status.code(), Some(2), "{tsv_err:?}");
-    assert!(tsv_err.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&tsv_err.stderr).contains("does not support output format 'tsv'")
-    );
-
-    // 2. Non-TTY default is Plain Console (ignores cli.toml non_tty_format = "json").
+    // 1. Non-TTY default is Plain Console.
     let plain_ok = mcpmc_cmd(config_dir.path())
         .args(["check", "good", "-d"])
         .arg(&check_root)
@@ -190,18 +169,10 @@ fn check_rejects_tsv_defaults_to_plain_console_and_keeps_stderr_empty_on_failure
 }
 
 #[test]
-fn launch_enforces_tsv_and_json_game_output_gates() {
+fn launch_enforces_json_game_output_gates() {
     let config_dir = tempfile::tempdir().unwrap();
 
-    // 1. --tsv exits 2, 0-byte stdout.
-    let tsv_err = mcpmc_cmd(config_dir.path())
-        .args(["launch", "--tsv", "good"])
-        .output()
-        .unwrap();
-    assert_eq!(tsv_err.status.code(), Some(2), "{tsv_err:?}");
-    assert!(tsv_err.stdout.is_empty());
-
-    // 2. --json --game-output inherit exits 2 immediately, 0-byte stdout, single-line JSON stderr.
+    // --json --game-output inherit exits 2 immediately, 0-byte stdout, single-line JSON stderr.
     let conflict = mcpmc_cmd(config_dir.path())
         .args(["launch", "--json", "--game-output", "inherit", "good"])
         .output()

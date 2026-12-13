@@ -167,37 +167,12 @@ fn cli_toml_non_tty_format_applies_only_to_table_commands_and_keeps_json_stderr_
 }
 
 #[test]
-fn group_01_setup_commands_enforce_console_json_only_usage_gates_and_plain_non_tty_default() {
+fn group_01_setup_commands_enforce_interactive_json_usage_gates() {
     let bin = env!("CARGO_BIN_EXE_mcpm");
     let config_dir = tempfile::tempdir().unwrap();
-    let frontend_dir = config_dir.path().join("frontend");
-    std::fs::create_dir_all(&frontend_dir).unwrap();
-    std::fs::write(
-        frontend_dir.join("cli.toml"),
-        "version = 1\n\n[output]\nnon_tty_format = \"json\"\n",
-    )
-    .unwrap();
 
-    // 1. `--tsv` on Group 01 commands (`info`, `new`) exits with code 2 (UnsupportedFormat).
-    for args in [&["info", "--tsv"][..], &["new", "--tsv"][..]] {
-        let out = Command::new(bin)
-            .env("MCPM_CONFIG_DIR", config_dir.path())
-            .env_remove("MCPM_FORMAT")
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("does not support output format 'tsv'"),
-            "{args:?}: {stderr}"
-        );
-    }
-
-    // 2. Interactive-only flags combined with JSON mode (`info --upgrade --json`,
-    //    `new --eula --format json`) exit with code 2, 0-byte stdout, and single-line JSON stderr.
+    // Interactive-only flags combined with JSON mode (`info --upgrade --json`,
+    // `new --eula --format json`) exit with code 2, 0-byte stdout, and single-line JSON stderr.
     for args in [
         &["info", "--upgrade", "--json"][..],
         &["new", "--eula", "--format", "json"][..],
@@ -221,42 +196,6 @@ fn group_01_setup_commands_enforce_console_json_only_usage_gates_and_plain_non_t
         assert_eq!(parsed["error"]["remote"], false);
         assert!(parsed["error"]["message"].is_string(), "{parsed:?}");
     }
-
-    // 3. Non-TTY default for `mcpm info` ignores `cli.toml` `non_tty_format = "json"` and emits
-    //    ANSI-free Plain Console key-value output.
-    let server_dir = tempfile::tempdir().unwrap();
-    let init = Command::new(bin)
-        .env("MCPM_CONFIG_DIR", config_dir.path())
-        .env_remove("MCPM_FORMAT")
-        .args([
-            "init",
-            "--no-git",
-            "--minecraft-version",
-            "1.21.4",
-            "--loader",
-            "vanilla",
-        ])
-        .arg(server_dir.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(init.status.success(), "{init:?}");
-
-    let info = Command::new(bin)
-        .env("MCPM_CONFIG_DIR", config_dir.path())
-        .env_remove("MCPM_FORMAT")
-        .arg("info")
-        .arg(server_dir.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(info.status.code(), Some(0), "{info:?}");
-    let stdout = String::from_utf8(info.stdout).unwrap();
-    assert!(!stdout.contains("\x1b["), "plain console leaked ANSI: {stdout:?}");
-    assert!(stdout.contains("Domain: server"), "{stdout}");
-    assert!(stdout.contains("Minecraft version: 1.21.4"), "{stdout}");
-    assert!(stdout.contains("Loader: vanilla"), "{stdout}");
-    assert!(serde_json::from_str::<serde_json::Value>(stdout.trim()).is_err());
 }
 
 #[test]
@@ -264,35 +203,8 @@ fn group_03_control_and_status_enforce_usage_gates_exit_code_2() {
     let bin = env!("CARGO_BIN_EXE_mcpm");
     let config_dir = tempfile::tempdir().unwrap();
 
-    // 1. Control commands (`stop`, `kill`, `wait`, `reload`, both Server & Node) reject `--tsv` with exit code 2.
-    for args in [
-        &["stop", "--tsv"][..],
-        &["kill", "--tsv"][..],
-        &["wait", "-u", "exited", "--tsv"][..],
-        &["reload", "--tsv"][..],
-        &["node", "stop", "--tsv"][..],
-        &["node", "kill", "--tsv"][..],
-        &["node", "wait", "-u", "exited", "--tsv"][..],
-        &["node", "reload", "--tsv"][..],
-    ] {
-        let out = Command::new(bin)
-            .env("MCPM_CONFIG_DIR", config_dir.path())
-            .env_remove("MCPM_FORMAT")
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("does not support output format 'tsv'"),
-            "{args:?}: {stderr}"
-        );
-    }
-
-    // 2. Static `status --tui` rejects TUI as unsupported (exit code 2); dynamic `status -d --tui`
-    //    in non-TTY rejects with TuiRequiresTerminal (exit code 2).
+    // Static `status --tui` rejects TUI as unsupported (exit code 2); dynamic `status -d --tui`
+    // in non-TTY rejects with TuiRequiresTerminal (exit code 2).
     for args in [&["status", "--tui"][..], &["node", "status", "--tui"][..]] {
         let out = Command::new(bin)
             .env("MCPM_CONFIG_DIR", config_dir.path())

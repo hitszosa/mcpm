@@ -52,11 +52,9 @@ fn run(root: &Path, cache: &Path, args: &[&str]) -> Output {
     command
         .env("HOME", root.join("home"))
         .args(["--json", "--log-level", "off"])
-        .args(args);
-    if !args.windows(2).any(|part| part == ["server", "mods"]) {
-        command.arg("--cache-dir").arg(cache);
-    }
-    command
+        .args(args)
+        .arg("--cache-dir")
+        .arg(cache)
         .current_dir(root)
         .stdin(Stdio::null())
         .output()

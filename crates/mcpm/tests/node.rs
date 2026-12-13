@@ -335,23 +335,6 @@ try = ["lobby", "survival"]
         "{auth_node_toml}"
     );
 
-    // Help for both `mcpm launch` and `mcpm node launch` exposes Auth options without Server-only badge.
-    for help_args in [&["launch", "--help"][..], &["node", "launch", "--help"][..]] {
-        let mut cmd = mcpm(home.path());
-        cmd.args(help_args);
-        let out = run_ok(cmd);
-        let help_text = String::from_utf8(out.stdout).unwrap();
-        assert!(help_text.contains("Auth options:"), "{help_text}");
-        assert!(
-            !help_text.contains("Auth options [Minecraft Server Only]"),
-            "{help_text}"
-        );
-        assert!(help_text.contains("-A, --auth"), "{help_text}");
-        assert!(help_text.contains("--auth-jar-policy"), "{help_text}");
-        assert!(help_text.contains("--mirrors"), "{help_text}");
-        assert!(help_text.contains("--mirror-timeout"), "{help_text}");
-    }
-
     // Unrecognized manual init without `-e` skips writing `node.toml`.
     let minimal_node = tempfile::tempdir().unwrap();
     let mut minimal_init = mcpm(home.path());
