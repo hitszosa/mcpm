@@ -25,6 +25,7 @@ NAMES = sorted(t['name'] for p in METADATA['packages'] if p['name'] in {'mcpm', 
                for t in p['targets'] if t['kind'] == ['bin'])
 AGENT = 'mcloader-injector-agent.jar'
 VALIDATOR = '''if [ "$*" = 'debug validate --exact' ]; then
+ [ "${MCPM_FORMAT-}" = console ] || { echo "unexpected MCPM_FORMAT=${MCPM_FORMAT-}" >&2; exit 2; }
  exec python3 - "$0" <<'PYTHON'
 import hashlib, json, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve().parents[1]
@@ -35,7 +36,10 @@ for file in files:
 print('Validated fixture')
 PYTHON
 fi
-if [ "$*" = 'debug hello' ]; then echo 'Welcome fixture'; fi
+if [ "$*" = 'debug hello' ]; then
+ [ "${MCPM_FORMAT-}" = console ] || { echo "unexpected MCPM_FORMAT=${MCPM_FORMAT-}" >&2; exit 2; }
+ echo 'Welcome fixture'
+fi
 '''
 
 
@@ -59,6 +63,7 @@ class InstallerLifecycle(unittest.TestCase):
         self.record = self.home / '.kacco/daemon.path'
         self.env = dict(os.environ, HOME=str(self.home),
                         PATH=f'{self.shims}{os.pathsep}{os.environ["PATH"]}',
+                        MCPM_FORMAT='tui',
                         MCPM_TEST_RELEASES=str(self.releases))
         self.shim('curl', '''#!/bin/sh
 set -eu
