@@ -1,14 +1,15 @@
 //! Shared non-interactive command execution over the managed Host shim.
 
 use std::{
-    io::{self, BufRead},
+    io::{self, BufRead, Write},
     path::PathBuf,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use kacco::{
     operations::shim::{
-        CommandPayload, CommandVisibility, NodeStage, RuntimeState, ServerStage, State,
+        CommandOutcome as ShimCommandOutcome, CommandPayload, CommandResult, CommandStatus,
+        CommandVisibility, NodeStage, RuntimeState, ServerStage, State,
     },
     workspace::HostDomain,
 };
@@ -16,7 +17,10 @@ use kacco::{
 use super::shim_support;
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
-    display::{server::exec as display, workspace::format_exit},
+    output::{
+        self, OutputFormat, ToConsole, ToJson,
+        shared::{managed::exec as exec_output, workspace::format_exit},
+    },
     ssh::SshArgs,
 };
 
@@ -36,14 +40,16 @@ pub(crate) struct ExecRequest {
 
 /// Validates and executes one or more commands against the target Host shim.
 pub(crate) fn run(request: ExecRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("exec", exec_output::MODE)?;
     let commands = collect_commands(&request)?;
     let runtime = Runtime::new()?;
-    runtime.block_on(run_async(request, commands, ssh))
+    runtime.block_on(run_async(request, commands, format, ssh))
 }
 
 async fn run_async(
     request: ExecRequest,
     commands: Vec<(String, String)>,
+    format: OutputFormat,
     ssh: SshArgs,
 ) -> Result<CommandOutcome> {
     let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
@@ -67,15 +73,54 @@ async fn run_async(
             &snapshot.reference,
             Some(domain),
             &listener_id,
-            command_id,
-            CommandPayload::Literal(text),
+            command_id.clone(),
+            CommandPayload::Literal(text.clone()),
             CommandVisibility::User,
             request.require_rcon,
         )
         .await?;
-        display::write_result(&result, domain)?;
+        ensure_succeeded(&result)?;
+        let out = exec_output::Output {
+            run_id: &snapshot.reference.run_id,
+            domain,
+            command_id: &command_id,
+            command: &text,
+            result: &result,
+        };
+        let mut stdout = io::stdout().lock();
+        match format {
+            OutputFormat::Console => out.to_console(&mut stdout, output::console_mode())?,
+            OutputFormat::Json if request.stdin => {
+                output::json::write_event(&mut stdout, &out.to_json())?;
+            }
+            OutputFormat::Json => {
+                output::json::write_value(&mut stdout, &out)?;
+                stdout.flush()?;
+            }
+            OutputFormat::Tsv | OutputFormat::Tui => {
+                unreachable!("exec does not support {format:?}")
+            }
+        }
     }
     Ok(CommandOutcome::Completed)
+}
+
+fn ensure_succeeded(result: &CommandResult) -> Result<()> {
+    if result.status != CommandStatus::Accepted {
+        let detail = result
+            .diagnostic
+            .as_deref()
+            .unwrap_or("Java has exited");
+        bail!("{detail}");
+    }
+    if result.result == ShimCommandOutcome::Unknown {
+        let detail = result
+            .diagnostic
+            .as_deref()
+            .unwrap_or("command outcome is unknown; command was not replayed");
+        bail!("{detail}");
+    }
+    Ok(())
 }
 
 fn collect_commands(request: &ExecRequest) -> Result<Vec<(String, String)>> {

@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
+use kacco_macros::ConfigSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::local::managed::{
@@ -22,7 +23,7 @@ use crate::local::managed::{
 pub const DEFAULT_CLUSTER_HOST: &str = "127.0.0.1";
 
 /// Declarative single-hop Velocity cluster topology and default policies (`[cluster]` in `node.toml`).
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClusterConfig {
     /// Default port pool used by managed servers configured with `port = "auto"`.
@@ -31,6 +32,9 @@ pub struct ClusterConfig {
     /// Default auto-start behavior for stopped managed servers (`true` when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_start: Option<bool>,
+    /// Default authlib-injector `apiUrl` override behavior for managed servers (`false` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_auth: Option<bool>,
     /// Default stop policy applied when the parent Velocity node shuts down gracefully (`owned` when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_stop: Option<OnStopPolicy>,
@@ -51,6 +55,11 @@ impl ClusterConfig {
         self.auto_start.unwrap_or(true)
     }
 
+    /// Returns the effective cluster-wide `overrideAuth` default (`false` when omitted).
+    pub fn default_override_auth(&self) -> bool {
+        self.override_auth.unwrap_or(false)
+    }
+
     /// Returns the effective cluster-wide `onStop` default ([`OnStopPolicy::Owned`] when omitted).
     pub fn default_on_stop(&self) -> OnStopPolicy {
         self.on_stop.unwrap_or_default()
@@ -64,6 +73,13 @@ impl ClusterConfig {
     /// Resolves the effective `autoStart` setting for `server` (server override > cluster default).
     pub fn effective_auto_start(&self, server: &ManagedClusterServer) -> bool {
         server.auto_start.unwrap_or_else(|| self.default_auto_start())
+    }
+
+    /// Resolves the effective `overrideAuth` setting for `server` (server override > cluster default).
+    pub fn effective_override_auth(&self, server: &ManagedClusterServer) -> bool {
+        server
+            .override_auth
+            .unwrap_or_else(|| self.default_override_auth())
     }
 
     /// Resolves the effective `onStop` policy for `server` (server override > cluster default).
@@ -147,7 +163,7 @@ impl ClusterConfig {
 }
 
 /// Action taken on a direct managed child server when the parent Velocity node stops gracefully.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OnStopPolicy {
     /// Leave the child running untouched.
@@ -222,24 +238,27 @@ impl<'de> Deserialize<'de> for ClusterPortPolicy {
             }
 
             fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                let port = u16::try_from(value)
-                    .ok()
-                    .and_then(NonZeroU16::new)
-                    .ok_or_else(|| {
-                        E::custom(format!("cluster server port {value} must be in 1..=65535"))
-                    })?;
-                Ok(ClusterPortPolicy::Fixed(port))
+                parse_fixed_port_policy(value)
             }
 
             fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                let port = u16::try_from(value)
-                    .ok()
-                    .and_then(NonZeroU16::new)
-                    .ok_or_else(|| {
-                        E::custom(format!("cluster server port {value} must be in 1..=65535"))
-                    })?;
-                Ok(ClusterPortPolicy::Fixed(port))
+                parse_fixed_port_policy(value)
             }
+        }
+
+        fn parse_fixed_port_policy<T, E>(value: T) -> Result<ClusterPortPolicy, E>
+        where
+            T: Copy + fmt::Display + TryInto<u16>,
+            E: de::Error,
+        {
+            let port = value
+                .try_into()
+                .ok()
+                .and_then(NonZeroU16::new)
+                .ok_or_else(|| {
+                    E::custom(format!("cluster server port {value} must be in 1..=65535"))
+                })?;
+            Ok(ClusterPortPolicy::Fixed(port))
         }
 
         deserializer.deserialize_any(PortPolicyVisitor)
@@ -270,6 +289,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
             path: Option<String>,
             port: Option<ClusterPortPolicy>,
             auto_start: Option<bool>,
+            override_auth: Option<bool>,
             on_stop: Option<OnStopPolicy>,
             host: Option<String>,
             port_range: Option<PortSet>,
@@ -280,6 +300,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
         let has_managed_fields = raw.path.is_some()
             || raw.port.is_some()
             || raw.auto_start.is_some()
+            || raw.override_auth.is_some()
             || raw.on_stop.is_some()
             || raw.host.is_some()
             || raw.port_range.is_some();
@@ -287,7 +308,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
         if let Some(address) = raw.address {
             if has_managed_fields {
                 return Err(de::Error::custom(
-                    "external cluster server with `address` cannot also set managed server fields (path, port, autoStart, onStop, host, portRange)",
+                    "external cluster server with `address` cannot also set managed server fields (path, port, autoStart, overrideAuth, onStop, host, portRange)",
                 ));
             }
             return Ok(Self::External(ExternalClusterServer { address }));
@@ -308,6 +329,7 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
             path,
             port,
             auto_start: raw.auto_start,
+            override_auth: raw.override_auth,
             on_stop: raw.on_stop,
             host: raw.host,
             port_range: raw.port_range,
@@ -316,27 +338,35 @@ impl<'de> Deserialize<'de> for ClusterServerEntry {
 }
 
 /// Local `mcpm`-managed backend workspace (either a Minecraft Server or a nested Velocity Node).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManagedClusterServer {
     /// Path to the local child workspace (relative paths resolve against the parent node root).
     pub path: String,
     /// Mandatory port policy (`"inherit"`, `"auto"`, or `1..=65535`).
     pub port: ClusterPortPolicy,
+    /// Override cluster `autoStart` policy for this managed child server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_start: Option<bool>,
+    /// Override cluster `overrideAuth` policy for this managed child server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_auth: Option<bool>,
+    /// Override cluster `onStop` policy for this managed child server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_stop: Option<OnStopPolicy>,
+    /// Override cluster target `host` written into Velocity `[servers]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// Override cluster `portRange` used when `port = "auto"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_range: Option<PortSet>,
 }
 
 /// Unmanaged external Velocity backend endpoint (`host:port` or `[ipv6]:port`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalClusterServer {
+    /// External backend endpoint in `host:port` or `[ipv6]:port` format.
     pub address: String,
 }
 

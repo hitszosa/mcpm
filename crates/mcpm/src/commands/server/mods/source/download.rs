@@ -4,7 +4,10 @@ use anyhow::Result;
 use clap::{Args, builder::StyledStr};
 use kacco_rich::rich;
 
-use crate::{commands::source_support::download, help::Help};
+use crate::{
+    commands::{CommandOutcome, source_support::download},
+    help::Help,
+};
 
 fn after_help() -> StyledStr {
     let server = &crate::program::roots().server;
@@ -35,6 +38,7 @@ fn after_help() -> StyledStr {
             - `{server} mods source download sodium@mc1.21.1-0.6.0-fabric -o ./sodium.jar -n`
             - `{server} mods source download curseforge:238222 -s ./my-server -O ./downloads`
             - `{server} mods source download sodium@file:yaoBL9D9 -o ./sodium.jar -f`
+            - `{server} mods source download sodium -O ./downloads --json`
             "
         ),
     )
@@ -42,8 +46,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): download progress, file details, interactive disambiguation when an exact version matches multiple files, and a summary.
-            - [Raw](primary) (`--raw` or redirected stdout): 9-column TSV (`input`, `source`, `project_id`, `project_name`, `version`, `file_id`, `filename`, `size`, `path`); `-H`/`--headers` prints column names.
+            - [Console](primary) (default on TTY and non-TTY): download progress, file details, interactive disambiguation when an exact version matches multiple files on TTY, and a summary.
+            - [JSON](primary) (`--json`): JSON object containing `destination`, `dry_run`, `summary`, `items` (`completed` / `failed` / `ambiguous` with embedded errors and candidates), and `notices`.
             "
         ),
     );
@@ -59,7 +63,7 @@ pub(super) struct ServerDownloadArgs {
     download: download::DownloadArgs,
 }
 
-pub(super) fn run(args: ServerDownloadArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+pub(super) fn run(args: ServerDownloadArgs, ssh: crate::ssh::SshArgs) -> Result<CommandOutcome> {
     let server = args.server.path.clone();
     download::run_server_download(args.download, server, |path| args.server.context(path), ssh)
 }

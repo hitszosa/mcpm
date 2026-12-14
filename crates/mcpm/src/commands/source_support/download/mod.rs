@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    io,
+    io::{self, Write},
     path::PathBuf,
 };
 
@@ -20,21 +20,27 @@ use kacco::{
     },
 };
 use kacco_exec::service::Executor;
-use kacco_lib::source::{FileQuery, SourceId, validate_safe_filename};
+use kacco_lib::source::{FileQuery, SourceId};
 use kacco_rich::rich;
 
 use super::{Channel, SourcesArgs};
 use crate::{
     cli::mirror::MirrorArgs,
-    commands::{execution::Runtime, stdin},
+    commands::{CommandOutcome, execution::Runtime, stdin},
     display::style::text,
     help::Help,
+    output::{
+        self as output_mode, OUTPUT_OPTIONS_HEADING, OutputFormat, ToConsole,
+        json as json_output,
+        shared::source::download::{
+            self as download_contract, InstallNoticesView, ItemEntry, ItemOutcome, RecordView,
+            SummaryView,
+        },
+    },
     progress::Progress,
     ssh::SshArgs,
-    terminal,
 };
 
-mod output;
 mod selector;
 
 /// Arguments shared by `mods source download` and `mods install`.
@@ -70,14 +76,11 @@ pub(in crate::commands) struct CommonArgs {
     #[arg(long, value_enum, help_heading = "Query options")]
     release_type: Option<Channel>,
     /// Replace existing destination files after verifying the downloaded bytes.
-    #[arg(short = 'f', long, help_heading = "Output options")]
+    #[arg(short = 'f', long, help_heading = OUTPUT_OPTIONS_HEADING)]
     force: bool,
     /// Resolve targets and validate destination collisions without creating directories or writing files.
-    #[arg(short = 'n', long, help_heading = "Output options")]
+    #[arg(short = 'n', long, help_heading = OUTPUT_OPTIONS_HEADING)]
     dry_run: bool,
-    /// Print TSV column names before the first result in Raw mode; ignored in Console.
-    #[arg(short = 'H', long, help_heading = "Output options")]
-    headers: bool,
 }
 
 struct PreparedCommon {
@@ -87,7 +90,6 @@ struct PreparedCommon {
     release_type: Option<Channel>,
     force: bool,
     dry_run: bool,
-    headers: bool,
 }
 
 impl CommonArgs {
@@ -152,7 +154,6 @@ impl CommonArgs {
             release_type: self.release_type,
             force: self.force,
             dry_run: self.dry_run,
-            headers: self.headers,
         })
     }
 }
@@ -187,6 +188,7 @@ fn download_after_help() -> StyledStr {
             - `{tools} mods source download sodium@mc1.21.1-0.6.0-fabric -g 1.21.1 -l fabric -o ./sodium.jar`
             - `{tools} mods source download curseforge:238222@file:5846710 -O ./downloads -n`
             - `printf '%s\\n' sodium lithium | {tools} mods source download -g 1.21.1 -l fabric -O ./downloads`
+            - `{tools} mods source download sodium -g 1.21.1 -l fabric -O ./downloads --json`
             "
         ),
     )
@@ -194,8 +196,8 @@ fn download_after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): download progress, file details, interactive disambiguation when an exact version matches multiple files, and a summary.
-            - [Raw](primary) (`--raw` or redirected stdout): 9-column TSV (`input`, `source`, `project_id`, `project_name`, `version`, `file_id`, `filename`, `size`, `path`); `-H`/`--headers` prints column names. Ambiguous exact-version matches fail with a candidate list.
+            - [Console](primary) (default on TTY and non-TTY): download progress, file details, interactive disambiguation when an exact version matches multiple files on TTY, and a summary.
+            - [JSON](primary) (`--json`): JSON object containing `destination`, `dry_run`, `summary`, `items` (`completed` / `failed` / `ambiguous` with embedded errors and candidates), and `notices`.
             "
         ),
     );
@@ -214,7 +216,7 @@ pub(in crate::commands) struct DownloadArgs {
         long,
         value_name = "FILE",
         conflicts_with = "output_dir",
-        help_heading = "Output options"
+        help_heading = OUTPUT_OPTIONS_HEADING
     )]
     output: Option<PathBuf>,
     /// Destination directory on the execution host; defaults to . when neither -o nor -O is set.
@@ -223,7 +225,7 @@ pub(in crate::commands) struct DownloadArgs {
         long,
         value_name = "DIR",
         conflicts_with = "output",
-        help_heading = "Output options"
+        help_heading = OUTPUT_OPTIONS_HEADING
     )]
     output_dir: Option<PathBuf>,
     /// Filter files by Minecraft version when no explicit file ID is specified.
@@ -289,13 +291,14 @@ impl DownloadArgs {
 }
 
 /// Standalone `mcpm-tools mods source download`.
-pub(in crate::commands) fn run(args: DownloadArgs, ssh: SshArgs) -> Result<()> {
-    ssh.validate()?;
+pub(in crate::commands) fn run(args: DownloadArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output_mode::resolve("mods source download", download_contract::MODE)?;
     let (common, output, query) = args.prepare()?;
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
         let (executor, _, _) = ssh.create_executor(None).await?;
         run_at(
+            format,
             common,
             query,
             output.into_target(None),
@@ -313,13 +316,14 @@ pub(in crate::commands) fn run_server_download(
     server: PathBuf,
     make_context: impl FnOnce(PathBuf) -> ServerContext,
     ssh: SshArgs,
-) -> Result<()> {
-    ssh.validate()?;
+) -> Result<CommandOutcome> {
+    let format = output_mode::resolve("mods source download", download_contract::MODE)?;
     let (common, output, query) = args.prepare()?;
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
         let resolved = ssh.connect_workspace(server).await?;
         run_at(
+            format,
             common,
             query,
             output.into_target(Some(make_context(resolved.path))),
@@ -331,52 +335,8 @@ pub(in crate::commands) fn run_server_download(
     })
 }
 
-/// Server-scoped `mcpm mods install`, reusing `mod.source.download` with `Target::ServerMods`.
-pub(in crate::commands) fn run_server_install(
-    common: CommonArgs,
-    game_version: Option<String>,
-    filename: Option<String>,
-    server: PathBuf,
-    all_versions: bool,
-    ssh: SshArgs,
-) -> Result<()> {
-    ssh.validate()?;
-    let common = common.prepare()?;
-    if let Some(name) = &filename {
-        ensure!(
-            common.items.len() == 1,
-            "--name requires exactly one target"
-        );
-        validate_safe_filename(name)?;
-    }
-    let query = FileQuery {
-        version: None,
-        game_versions: game_version.into_iter().collect(),
-        loaders: Vec::new(),
-        release_type: common.release_type.map(Into::into),
-        offset: 0,
-        limit: 1,
-    };
-    let runtime = Runtime::new()?;
-    runtime.block_on(async move {
-        let resolved = ssh.connect_workspace(server).await?;
-        run_at(
-            common,
-            query,
-            Target::ServerMods {
-                server: resolved.path,
-                default_version: !all_versions,
-                filename,
-            },
-            &resolved.executor,
-            "Installed",
-            "install",
-        )
-        .await
-    })
-}
-
 struct PassSummary {
+    destination: Option<PathBuf>,
     succeeded: usize,
     failed: usize,
     ambiguous: Vec<selector::AmbiguousMatch>,
@@ -384,18 +344,40 @@ struct PassSummary {
     completed_projects: HashSet<(String, String)>,
     required_dependencies: Vec<RequiredDependencyNotice>,
     duplicate_modids: Vec<DuplicateModIdNotice>,
+    json_items: BTreeMap<usize, ItemEntry>,
 }
 
+fn fallback_destination(target: &Target) -> PathBuf {
+    match target {
+        Target::File { output_file, .. } => output_file.clone(),
+        Target::Directory { output_dir, .. } => output_dir.clone(),
+        Target::ServerMods {
+            server, filename, ..
+        } => {
+            let mods = server.join("mods");
+            match filename {
+                Some(name) => mods.join(name),
+                None => mods,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_at(
+    format: OutputFormat,
     common: PreparedCommon,
     query: FileQuery,
     target: Target,
     executor: &Executor,
     verb_past: &str,
     verb_noun: &str,
-) -> Result<()> {
-    let mut presenter = output::Presentation::new(io::stdout(), common.headers, common.dry_run);
+) -> Result<CommandOutcome> {
+    let fallback_dest = fallback_destination(&target);
+    let mut printed = false;
     let first = run_pass(
+        format,
+        common.dry_run,
         executor,
         Input {
             sources: common.sources,
@@ -406,22 +388,47 @@ async fn run_at(
             dry_run: common.dry_run,
             mirror_overrides: common.mirror_overrides.clone(),
         },
-        &mut presenter,
+        &mut printed,
     )
     .await?;
 
+    let destination = first.destination.unwrap_or(fallback_dest);
     let mut succeeded = first.succeeded;
     let mut failed = first.failed;
+    let mut ambiguous_count = 0usize;
     let mut downloaded_filenames = first.downloaded_filenames;
     let mut completed_projects = first.completed_projects;
     let mut required_dependencies = first.required_dependencies;
     let mut duplicate_modids = first.duplicate_modids;
+    let mut json_items = first.json_items;
 
     if !first.ambiguous.is_empty() {
-        if !terminal::stdout_is_tty() {
-            for item in &first.ambiguous {
-                crate::diagnostics::error(&selector::ambiguous_error(item));
-                failed += 1;
+        if !output_mode::prompts_enabled() {
+            for item in first.ambiguous {
+                if format == OutputFormat::Json {
+                    let err = selector::ambiguous_error(&item);
+                    crate::logging::record_error(&err);
+                    let error_json = selector::ambiguous_error_json(&item);
+                    json_items.insert(
+                        item.index,
+                        ItemEntry {
+                            index: item.index + 1,
+                            input: item.input,
+                            outcome: ItemOutcome::Ambiguous {
+                                source: item.source,
+                                project_name: item.project_name,
+                                version: item.version,
+                                candidates: item.candidates,
+                                error: error_json,
+                            },
+                        },
+                    );
+                    ambiguous_count += 1;
+                } else {
+                    let err = selector::ambiguous_error(&item);
+                    crate::diagnostics::error(&err);
+                    failed += 1;
+                }
             }
         } else {
             let directory_mode = matches!(
@@ -462,6 +469,8 @@ async fn run_at(
             }
             if !chosen_items.is_empty() {
                 let second = run_pass(
+                    format,
+                    common.dry_run,
                     executor,
                     Input {
                         sources: Vec::new(),
@@ -472,7 +481,7 @@ async fn run_at(
                         dry_run: common.dry_run,
                         mirror_overrides: common.mirror_overrides,
                     },
-                    &mut presenter,
+                    &mut printed,
                 )
                 .await?;
                 succeeded += second.succeeded;
@@ -486,14 +495,54 @@ async fn run_at(
 
     let merged_required = merge_required_notices(required_dependencies, &completed_projects);
     let merged_duplicates = merge_duplicate_notices(duplicate_modids);
-    presenter.finish(verb_past, verb_noun, succeeded, failed)?;
-    output::write_install_notices(
-        &merged_required,
-        &merged_duplicates,
-        &mut io::stderr().lock(),
-    )?;
-    ensure!(failed == 0, "{failed} mod {verb_noun}(s) failed");
-    Ok(())
+
+    if format == OutputFormat::Json {
+        let items: Vec<ItemEntry> = json_items.into_values().collect();
+        let destination_str = destination.to_string_lossy();
+        let report = download_contract::Output {
+            destination: &destination_str,
+            dry_run: common.dry_run,
+            verb_past,
+            verb_noun,
+            items: &items,
+            notices: None,
+        };
+        let mut stdout = io::stdout().lock();
+        json_output::write_value(&mut stdout, &report)?;
+        stdout.flush()?;
+        return Ok(if failed > 0 || ambiguous_count > 0 {
+            CommandOutcome::Exited(1)
+        } else {
+            CommandOutcome::Completed
+        });
+    }
+
+    let mut stdout = io::stdout().lock();
+    SummaryView {
+        verb_past,
+        verb_noun,
+        dry_run: common.dry_run,
+        succeeded,
+        failed,
+        leading_blank: printed,
+    }
+    .to_console(&mut stdout, output_mode::console_mode())?;
+    stdout.flush()?;
+
+    let mut stderr = io::stderr().lock();
+    InstallNoticesView {
+        required_dependencies: &merged_required,
+        duplicate_modids: &merged_duplicates,
+    }
+    .to_console(&mut stderr, output_mode::stderr_console_mode())?;
+    stderr
+        .flush()
+        .context("failed to flush post-install notices")?;
+
+    if failed > 0 {
+        anyhow::bail!("{failed} mod {verb_noun}(s) failed");
+    }
+    Ok(CommandOutcome::Completed)
 }
 
 fn merge_required_notices(
@@ -542,24 +591,32 @@ fn merge_duplicate_notices(notices: Vec<DuplicateModIdNotice>) -> Vec<DuplicateM
 }
 
 async fn run_pass(
+    format: OutputFormat,
+    dry_run: bool,
     executor: &Executor,
     input: Input,
-    presenter: &mut output::Presentation<io::Stdout>,
+    printed: &mut bool,
 ) -> Result<PassSummary> {
     let total = input.items.len();
     let mut stream = executor.call::<Download>(input).await?;
     let progress = Progress::new("Preparing mod download...", "Downloading mods");
+    let mut destination = None;
     let mut item_total = total;
     let mut ambiguous = Vec::new();
     let mut downloaded_filenames = HashSet::new();
     let mut completed_projects = HashSet::new();
     let mut required_dependencies = Vec::new();
     let mut duplicate_modids = Vec::new();
+    let mut json_items = BTreeMap::new();
     let mut completion = None;
 
     while let Some(event) = stream.next().await {
         match event? {
-            Event::Prepared { total, .. } => {
+            Event::Prepared {
+                destination: dest,
+                total,
+            } => {
+                destination = Some(dest);
                 item_total = total;
             }
             Event::Resolving {
@@ -620,23 +677,47 @@ async fn run_pass(
                     text(&filename)
                 ));
             }
-            Event::ItemCompleted { record, .. } => {
+            Event::ItemCompleted { index, record } => {
                 downloaded_filenames.insert(record.filename.clone());
                 completed_projects.insert((
                     record.source.0.clone(),
                     record.reference.project.id.0.clone(),
                 ));
-                progress.suspend(|| presenter.record(&record))?;
+                if format == OutputFormat::Json {
+                    let input_str = record.input.clone();
+                    json_items.insert(
+                        index,
+                        ItemEntry {
+                            index: index + 1,
+                            input: input_str,
+                            outcome: ItemOutcome::Completed(record),
+                        },
+                    );
+                } else {
+                    let leading_blank = *printed;
+                    progress.suspend(|| {
+                        let mut stdout = io::stdout().lock();
+                        RecordView {
+                            record: &record,
+                            dry_run,
+                            leading_blank,
+                        }
+                        .to_console(&mut stdout, output_mode::console_mode())?;
+                        stdout.flush()
+                    })?;
+                    *printed = true;
+                }
             }
             Event::Ambiguous {
+                index,
                 input,
                 source,
                 project_name,
                 version,
                 candidates,
-                ..
             } => {
                 ambiguous.push(selector::AmbiguousMatch {
+                    index,
                     input,
                     source,
                     project_name,
@@ -644,8 +725,25 @@ async fn run_pass(
                     candidates,
                 });
             }
-            Event::ItemFailed { error, .. } => {
-                progress.report(error.as_inner());
+            Event::ItemFailed {
+                index,
+                input,
+                error,
+            } => {
+                if format == OutputFormat::Json {
+                    let inner = error.into_inner();
+                    crate::logging::record_error(&inner);
+                    json_items.insert(
+                        index,
+                        ItemEntry {
+                            index: index + 1,
+                            input,
+                            outcome: ItemOutcome::Failed(crate::diagnostics::to_error_json(&inner)),
+                        },
+                    );
+                } else {
+                    progress.report(error.as_inner());
+                }
             }
             Event::InstallNotices {
                 required_dependencies: reqs,
@@ -666,6 +764,7 @@ async fn run_pass(
     let (succeeded, failed) =
         completion.context("mod download stream ended without a completion summary")?;
     Ok(PassSummary {
+        destination,
         succeeded,
         failed,
         ambiguous,
@@ -673,5 +772,6 @@ async fn run_pass(
         completed_projects,
         required_dependencies,
         duplicate_modids,
+        json_items,
     })
 }

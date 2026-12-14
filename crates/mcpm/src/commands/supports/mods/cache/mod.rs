@@ -1,8 +1,6 @@
 //! Executor orchestration and presentation for Host-owned explicit Mod caching.
 
-pub(in crate::commands) use kacco::operations::mods::cache::{
-    Event, Record, Stage, Status, Summary,
-};
+pub(in crate::commands) use kacco::operations::mods::cache::{Event, Record, Stage, Status};
 pub(in crate::commands) mod args;
 pub(in crate::commands) mod identification;
 pub(in crate::commands) mod output;
@@ -16,7 +14,7 @@ pub(in crate::commands) async fn run(
     specifications: &[kacco::operations::mods::source::Configuration],
     mirror_overrides: kacco::config::MirrorOverrides,
     mut output: output::Presentation,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<crate::commands::CommandOutcome> {
     identification::run(
         executor,
         scope,

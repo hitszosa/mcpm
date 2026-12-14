@@ -1,7 +1,7 @@
 //! Summarizes a saved dependency graph JSON file or stdin stream.
 
 use std::{
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal, Read, Write},
     path::PathBuf,
 };
 
@@ -14,7 +14,14 @@ use kacco_exec::service::{Executor, Target};
 use kacco_rich::rich;
 use thiserror::Error;
 
-use crate::{display::dep_graph::stats as display_stats, help::Help, ssh::SshArgs};
+use crate::{
+    help::Help,
+    output::{
+        self, OutputFormat, TsvArgs,
+        shared::mods::dep_graph::stats::{self as stats_output, StatsColumn},
+    },
+    ssh::SshArgs,
+};
 
 #[derive(Args, Debug)]
 #[command(after_help = after_help())]
@@ -22,9 +29,13 @@ pub(in crate::commands) struct StatsArgs {
     /// Saved dependency graph JSON file; omit or pass - to read from stdin.
     #[arg(value_name = "FILE")]
     file: Option<PathBuf>,
-    /// Include column names in Raw TSV output; ignored in Console.
-    #[arg(short = 'H', long)]
-    headers: bool,
+    #[command(flatten)]
+    tsv: TsvArgs<StatsColumn>,
+}
+
+/// Resolves and validates the active output format for `mods dep-graph stats`.
+pub(in crate::commands) fn resolve_format() -> Result<OutputFormat> {
+    Ok(output::resolve("mods dep-graph stats", stats_output::MODE)?)
 }
 
 fn after_help() -> StyledStr {
@@ -40,14 +51,19 @@ fn after_help() -> StyledStr {
         &rich!(
             "
             - [Console](primary) (terminal default): multi-line summary of nodes, candidates, edges, empty nodes, and identification failures.
-            - [Raw](primary) (`--raw` or redirected stdout): single-row 7-column TSV (`nodes`, `primary`, `nested`, `external`, `edges`, `empty_nodes`, `identification_failures`); `-H`/`--headers` prints column names.
+            - [TSV](primary) (`--tsv` or redirected stdout): single-row 7-column TSV (`nodes`, `primary`, `nested`, `external`, `edges`, `empty_nodes`, `identification_failures`); `-H`/`--headers` prints column names and `--columns`/`--column` selects columns.
+            - [JSON](primary) (`--json`): JSON object with `nodes`, `empty_nodes`, `external`, `primary`, `nested`, `edges`, and `identification_failures`.
             "
         ),
     );
     help.finish()
 }
 
-pub(in crate::commands) async fn run(args: StatsArgs, ssh: SshArgs) -> Result<()> {
+pub(in crate::commands) async fn run(
+    args: StatsArgs,
+    ssh: SshArgs,
+    format: OutputFormat,
+) -> Result<()> {
     if ssh.is_requested() {
         return Err(StatsWithSsh.into());
     }
@@ -64,7 +80,14 @@ pub(in crate::commands) async fn run(args: StatsArgs, ssh: SshArgs) -> Result<()
     else {
         anyhow::bail!("unexpected dependency graph inspection result");
     };
-    display_stats::write_output(&result, args.headers, &mut io::stdout().lock())
+    let columns = args.tsv.selected(StatsColumn::DEFAULTS);
+    let model = stats_output::Output { stats: &result };
+    let mut stdout = io::stdout().lock();
+    output::render_table(&mut stdout, &model, format, &columns, args.tsv.headers())
+        .context("failed to write dependency graph statistics")?;
+    stdout
+        .flush()
+        .context("failed to flush dependency graph statistics")
 }
 
 pub(crate) fn read_graph_input(

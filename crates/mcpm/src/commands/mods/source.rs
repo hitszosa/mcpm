@@ -5,7 +5,10 @@ use clap::{Args, Subcommand, builder::StyledStr};
 use kacco_rich::rich;
 
 use crate::{
-    commands::source_support::{download, files, identify, search},
+    commands::{
+        CommandOutcome,
+        source_support::{download, files, identify, search},
+    },
     help::Help,
 };
 
@@ -29,18 +32,18 @@ pub(super) struct SourceArgs {
 
 #[derive(Subcommand, Debug)]
 enum SourceCommand {
-    /// Search Minecraft mods; browse interactively or emit TSV with --raw.
+    /// Search Minecraft mods (TUI, Console, TSV, JSON).
     Search(search::SearchArgs),
-    /// List published files by project ID or exact slug; stdin accepts one per line.
+    /// List published files by project ID or exact slug; stdin accepts one per line (TUI, Console, TSV, JSON).
     #[command(visible_alias = "file")]
     Files(files::FilesArgs),
-    /// Download verified mod files by project ID or exact slug (Console, Raw).
+    /// Download verified mod files by project ID or exact slug (Console, JSON).
     Download(download::DownloadArgs),
-    /// Identify files with source providers on the local or SSH execution host; stdin accepts one path per line.
+    /// Identify files with source providers on the local or SSH execution host; stdin accepts one path per line (Console, TSV, JSON).
     Identify(identify::IdentifyArgs),
 }
 
-pub(super) fn run(args: SourceArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+pub(super) fn run(args: SourceArgs, ssh: crate::ssh::SshArgs) -> Result<CommandOutcome> {
     match args.command {
         SourceCommand::Search(args) => search::run(args, ssh),
         SourceCommand::Files(args) => files::run(args, ssh),

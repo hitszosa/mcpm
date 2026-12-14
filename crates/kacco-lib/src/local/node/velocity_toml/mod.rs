@@ -15,14 +15,29 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::local::managed::process::{ConfiguredPort, parse_nonzero_port};
+use crate::local::managed::{
+    process::{ConfiguredPort, parse_nonzero_port, resolve_working_dir_file},
+    schema::ConfigSchema,
+};
 
+pub mod edit;
 mod sync;
 pub use sync::{
     CLUSTER_ROUTES_FILE, CLUSTER_ROUTES_VERSION, ClusterRoutesLedger, cluster_routes_path,
     format_host_port, inspect_initial_velocity_toml_bind_port, read_cluster_routes,
     sync_velocity_toml, sync_velocity_toml_locked, write_cluster_routes_locked,
 };
+
+/// Returns the non-strict dynamic schema descriptor for `velocity.toml`.
+pub fn schema() -> ConfigSchema {
+    ConfigSchema::dynamic()
+}
+
+/// Locates `<working_dir>/velocity.toml` strictly inside the Velocity node workspace root,
+/// rejecting traversal, symlink escapes, reserved `.mcpm` paths, and non-regular targets.
+pub fn velocity_toml_path_from_node(root: &Path, working_dir: Option<&str>) -> Result<PathBuf> {
+    resolve_working_dir_file(root, working_dir, "velocity.toml")
+}
 
 /// Default secret filename used by Velocity when `forwarding-secret-file` is omitted.
 pub const DEFAULT_FORWARDING_SECRET_FILE: &str = "forwarding.secret";

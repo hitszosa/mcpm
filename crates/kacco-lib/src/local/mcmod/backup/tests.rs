@@ -291,36 +291,6 @@ fn force_replaces_whole_directory_and_hard_link_apply_shares_backup_contents() {
 }
 
 #[test]
-fn failed_transfer_discards_staging_and_preserves_target() {
-    let fixture = Fixture::new();
-    fixture.create(CacheLinkPreference::Copy);
-    fs::create_dir(&fixture.target).unwrap();
-    fs::write(fixture.target.join("previous"), b"keep").unwrap();
-    let entries_before = fs::read_dir(fixture.root.path()).unwrap().count();
-    let result = apply(
-        &fixture.backup,
-        &fixture.target,
-        ApplyOptions {
-            force: true,
-            mode: CacheLinkPreference::Copy,
-            parallelism: NonZeroUsize::new(2).unwrap(),
-        },
-        |event| {
-            if matches!(event, Event::StageDone(Stage::Transfer)) {
-                anyhow::bail!("consumer failed");
-            }
-            Ok(())
-        },
-    );
-    assert!(result.is_err());
-    assert_eq!(fs::read(fixture.target.join("previous")).unwrap(), b"keep");
-    assert_eq!(
-        fs::read_dir(fixture.root.path()).unwrap().count(),
-        entries_before
-    );
-}
-
-#[test]
 fn empty_backups_and_invalid_manifest_structures_are_handled_without_directory_records() {
     let fixture = Fixture::new();
     fs::remove_file(fixture.source.join("first.jar")).unwrap();

@@ -256,7 +256,8 @@ main() {
         LC_ALL=C unzip -p "$archive" "$entry" > "$stage/package/$entry"
     done < "$stage/entries"
     for name in $executables; do chmod 755 "$stage/package/bin/$name"; done
-    "$stage/package/bin/mcpm-tools" debug validate --exact
+    # Request human-readable console output via environment variable so older releases ignore it.
+    MCPM_FORMAT=console "$stage/package/bin/mcpm-tools" debug validate --exact
     for name in $executables; do
         executable=$stage/package/bin/$name
         [ "$("$executable" -V)" = "$name ${version#v}" ] || fail "executable version mismatch: $name"
@@ -304,7 +305,7 @@ main() {
         case " $executables " in *" $name "*) ;; *) if owned_link "$name"; then rm -f "$link"; fi ;; esac
     done
     printf 'Installed %s to %s.\n' "$version" "$install_dir/bin"
-    "$install_dir/bin/mcpm-tools" debug hello || printf 'Installed, but could not display the welcome guide.\n' >&2
+    MCPM_FORMAT=console "$install_dir/bin/mcpm-tools" debug hello || printf 'Installed, but could not display the welcome guide.\n' >&2
     # Keep shell variables literal in the command printed for the user.
     # shellcheck disable=SC2016
     case ":${PATH-}:" in *":$link_dir:"*) ;; *) printf 'Add ~/.local/bin to your shell PATH, for example in ~/.zshrc or ~/.bashrc:\n  export PATH="$HOME/.local/bin:$PATH"\n' ;; esac

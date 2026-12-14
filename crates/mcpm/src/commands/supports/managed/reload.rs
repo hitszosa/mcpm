@@ -16,6 +16,7 @@ use kacco_rich::rich;
 use super::shim_support;
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
+    output::{self, OutputFormat, shared::managed::reload as reload_contract},
     ssh::SshArgs,
 };
 
@@ -24,10 +25,13 @@ pub(crate) struct ReloadRequest {
     pub(crate) server: PathBuf,
     pub(crate) expected_domain: Option<HostDomain>,
     pub(crate) no_start: bool,
+    pub(crate) format: OutputFormat,
 }
 
-/// Runs single-layer Velocity node/cluster reload, prints issues to stderr, and writes stdout summary.
+/// Runs single-layer Velocity node/cluster reload, prints non-fatal issues to stderr in Console
+/// mode, and writes stdout summary in Console or JSON format.
 pub(crate) fn run(request: ReloadRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = request.format;
     let runtime = Runtime::new()?;
     let (result, remote) = runtime.block_on(async {
         let (executor, server, remote) = shim_support::connect(ssh, request.server).await?;
@@ -42,10 +46,16 @@ pub(crate) fn run(request: ReloadRequest, ssh: SshArgs) -> Result<CommandOutcome
         Ok::<_, anyhow::Error>((output, remote))
     })?;
 
-    crate::display::node::reload::write_issues(&result.issues);
+    if format == OutputFormat::Console {
+        crate::output::shared::managed::cluster::write_issues(&result.issues);
+    }
 
+    let out = reload_contract::Output {
+        result: &result,
+        remote: remote.as_ref(),
+    };
     let mut stdout = io::stdout().lock();
-    crate::display::node::reload::write(&mut stdout, &result, remote.as_ref())
+    output::render_console_json(&mut stdout, &out, format)
         .context("failed to write reload output")?;
     stdout.flush().context("failed to flush reload output")?;
     Ok(CommandOutcome::Completed)

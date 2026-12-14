@@ -1,13 +1,15 @@
-//! Shared process startup, terminal policy, initialization and command execution.
+//! Shared process startup, output mode initialization, logging, and command execution.
 
 use std::{process::ExitCode, time::SystemTime};
 
-use clap::ColorChoice;
+use kacco_rich::rich;
 
 use crate::{
-    broadcast, build_info, cli, commands, config, diagnostics, display, logging,
+    broadcast, build_info, cli, commands, config, diagnostics,
+    display::{console::ConsoleWriter, rich::block, style::OutputStyle},
+    logging, output,
     program::{CommandRoots, Program},
-    terminal, theme,
+    theme,
 };
 
 /// Installs `mcpm`'s application directory layout (`.mcpm`, `mcpm.json`) once per process.
@@ -23,23 +25,19 @@ pub fn run(program: Program) -> ExitCode {
     init_layout();
     CommandRoots::init(program);
     let args: Vec<_> = std::env::args_os().collect();
-    let raw = args
-        .iter()
-        .take_while(|arg| *arg != "--")
-        .any(|arg| arg == "--raw");
-    terminal::init(raw);
+    let early_requested = output::pre_scan_early(&args);
+    output::init_early(early_requested);
     theme::preload();
-    let cli = cli::parse(
-        program,
-        args,
-        if !raw && std::env::var_os("NO_COLOR").is_none() {
-            ColorChoice::Auto
-        } else {
-            ColorChoice::Never
-        },
-    );
+    let clap_color = output::early_clap_color();
+    let cli = match cli::parse(program, args, clap_color) {
+        cli::ParseOutcome::Parsed(invocation) => invocation,
+        cli::ParseOutcome::Exit(code) => return code,
+    };
     let result = (|| {
+        output::init_requested(cli.common.format.requested())?;
         let frontend = config::init()?;
+        output::set_non_tty_preference(frontend.cli.output.non_tty_format);
+        let explicit_console_logs = cli.common.log_level.is_some() || cli.remote_logs;
         let console_level = cli
             .common
             .log_level
@@ -47,16 +45,22 @@ pub fn run(program: Program) -> ExitCode {
         let file_level = frontend.cli.logging.file_level;
         let logs_dir = frontend.cli.resolved_logs_dir()?;
         let remote_logs = cli.remote_logs || frontend.cli.logging.remote_logs;
-        logging::init(console_level, file_level, &logs_dir, started, remote_logs)?;
+        logging::init(
+            console_level,
+            file_level,
+            &logs_dir,
+            started,
+            remote_logs,
+            explicit_console_logs,
+        )?;
         theme::init()?;
         broadcast::init();
         if build_info::is_unofficial_release() {
-            let mut stderr = std::io::stderr().lock();
-            let _ = display::build_info::unofficial_warning(
-                &mut display::console::ConsoleWriter::new(&mut stderr),
-            );
+            output::arm_startup_notices(emit_unofficial_warning);
         }
-        commands::run(cli.command, cli.ssh, program)
+        let outcome = commands::run(cli.command, cli.ssh, program);
+        output::emit_startup_notices();
+        outcome
     })();
     match result {
         Ok(commands::CommandOutcome::Completed) => ExitCode::SUCCESS,
@@ -70,7 +74,32 @@ pub fn run(program: Program) -> ExitCode {
         }
         Err(error) => {
             diagnostics::error(&error);
-            ExitCode::FAILURE
+            if error
+                .chain()
+                .any(|cause| cause.is::<output::UsageError>())
+            {
+                ExitCode::from(2)
+            } else if error
+                .chain()
+                .any(|cause| cause.is::<output::InterruptedError>())
+            {
+                ExitCode::from(130)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
+}
+
+fn emit_unofficial_warning() {
+    let mut stderr = std::io::stderr().lock();
+    let warning = rich!(
+        "[warning:](warning) This is not an official mcpm release build; it may be a third-party
+         build or contain changes that have not been officially released."
+    );
+    let _ = block(
+        &mut ConsoleWriter::new(&mut stderr),
+        &warning,
+        &OutputStyle::stderr(),
+    );
 }

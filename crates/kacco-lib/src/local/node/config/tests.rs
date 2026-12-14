@@ -421,13 +421,14 @@ path = "velocity.jar"
 [cluster]
 portRange = "30000,30001,30000-30005"
 autoStart = false
+overrideAuth = true
 onStop = "keep"
 host = "::1"
 try = ["lobby", "event"]
 
 [cluster.servers]
 lobby     = { path = "../lobby", port = "inherit" }
-survival  = { path = "../survival", port = "auto", autoStart = true, onStop = "owned", host = "127.0.0.1" }
+survival  = { path = "../survival", port = "auto", autoStart = true, overrideAuth = false, onStop = "owned", host = "127.0.0.1" }
 minigames = { path = "../sub-velocity", port = "auto", portRange = "31000-31010" }
 event     = { path = "../event", port = 30088, onStop = "always" }
 legacy    = { address = "192.168.1.20:25565" }
@@ -437,6 +438,7 @@ ipv6ext   = { address = "[2001:db8::1]:25566" }
     let cluster = cfg.cluster.as_ref().unwrap();
     assert_eq!(cluster.port_range.as_ref().unwrap().to_string(), "30000-30005");
     assert!(!cluster.default_auto_start());
+    assert!(cluster.default_override_auth());
     assert_eq!(cluster.default_on_stop(), OnStopPolicy::Keep);
     assert_eq!(cluster.default_host(), "::1");
     assert_eq!(
@@ -449,6 +451,7 @@ ipv6ext   = { address = "[2001:db8::1]:25566" }
     };
     assert_eq!(lobby.port, ClusterPortPolicy::Inherit);
     assert!(!cluster.effective_auto_start(lobby));
+    assert!(cluster.effective_override_auth(lobby));
     assert_eq!(cluster.effective_on_stop(lobby), OnStopPolicy::Keep);
     assert_eq!(cluster.effective_host(lobby), "::1");
 
@@ -457,6 +460,7 @@ ipv6ext   = { address = "[2001:db8::1]:25566" }
     };
     assert_eq!(survival.port, ClusterPortPolicy::Auto);
     assert!(cluster.effective_auto_start(survival));
+    assert!(!cluster.effective_override_auth(survival));
     assert_eq!(cluster.effective_on_stop(survival), OnStopPolicy::Owned);
     assert_eq!(cluster.effective_host(survival), "127.0.0.1");
 
@@ -495,6 +499,7 @@ game = { path = "../game", port = "auto", portRange = "32000-32010" }
     let scoped = decode_node(server_scoped_auto).unwrap();
     let scoped_cluster = scoped.cluster.as_ref().unwrap();
     assert!(scoped_cluster.default_auto_start());
+    assert!(!scoped_cluster.default_override_auth());
     assert_eq!(scoped_cluster.default_on_stop(), OnStopPolicy::Owned);
     assert_eq!(scoped_cluster.default_host(), DEFAULT_CLUSTER_HOST);
 
@@ -558,6 +563,11 @@ game = { path = "../game", port = "auto", portRange = "32000-32010" }
         (
             "external mixed with managed fields",
             "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\next = { address = '192.168.1.2:25565', onStop = 'keep' }\n",
+            "cannot also set managed server fields",
+        ),
+        (
+            "external mixed with overrideAuth",
+            "[entry]\ntype='jar'\npath='v.jar'\n[cluster.servers]\next = { address = '192.168.1.2:25565', overrideAuth = true }\n",
             "cannot also set managed server fields",
         ),
     ] {

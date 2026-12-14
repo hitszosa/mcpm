@@ -13,6 +13,7 @@ use crate::{
         },
     },
     help::{Help, NODE_ONLY_TAG},
+    output::{self, server::reload as reload_output},
     ssh::SshArgs,
 };
 
@@ -34,8 +35,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): human-readable reload summary and per-route outcomes on terminal stdout; non-fatal child issues on stderr.
-            - [Raw](primary) (`--raw` or redirected stdout): deterministic 8-column TSV (`mode\\tproxy_reloaded\\troute\\taction\\taddress\\ttarget\\tdomain\\trun_id`); non-fatal issues on stderr.
+            - [Console](primary) (default on terminals and redirected output): reload summary and per-route outcomes on stdout; non-fatal child issues on stderr.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`server`, `cluster_configured`, `proxy_running`, `reloaded_proxy`, `remote`, `routes`, `issues`); `stderr` stays empty on success.
             "
         ),
     );
@@ -63,11 +64,13 @@ pub(super) struct ReloadArgs {
 }
 
 pub(super) fn run(args: ReloadArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("reload", reload_output::MODE)?;
     managed_reload::run(
         ReloadRequest {
             server: args.target.server,
             expected_domain: None,
             no_start: args.no_start,
+            format,
         },
         ssh,
     )

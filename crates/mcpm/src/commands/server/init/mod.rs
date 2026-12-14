@@ -7,13 +7,15 @@ use std::{
     path::PathBuf,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use clap::Args;
 
 use crate::{
-    commands::execution::Runtime,
+    commands::{CommandOutcome, execution::Runtime},
     help::{self, Help},
+    output::{self, OUTPUT_OPTIONS_HEADING, OutputFormat, UsageError, server::init as init_output},
     progress::Progress,
+    server::RemoteInfo,
     ssh::SshArgs,
 };
 use kacco::operations::server::init::{
@@ -23,13 +25,13 @@ use kacco::operations::server::init::{
 use kacco_lib::local::{
     loader::LoaderKind,
     mc::server::{
-        MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, properties,
+        MinecraftServerMetadata, SERVER_METADATA_VERSION, ServerLoader, identify::SkippedStatement,
+        properties,
     },
 };
 use kacco_rich::rich;
 
 mod manual;
-mod output;
 mod presentation;
 mod rcon_prompt;
 mod reference;
@@ -43,7 +45,7 @@ fn after_help() -> clap::builder::StyledStr {
         "Initialization Modes",
         &rich!(
             "
-            - [Recognize a startup script](primary) (default when identity options are omitted): scans a launch script (`run.sh` then `start.sh`; `run.bat` then `start.bat` on Windows) to import the server identity and launch configuration. A single match is used directly; multiple matches prompt in Console or fail with a candidate list in Raw.
+            - [Recognize a startup script](primary) (default when identity options are omitted): scans a launch script (`run.sh` then `start.sh`; `run.bat` then `start.bat` on Windows) to import the server identity and launch configuration. A single match is used directly; multiple matches prompt in interactive Console mode or fail with a candidate list in non-interactive or JSON mode.
             - [Set the identity manually](primary): pass `--minecraft-version` and `--loader` (plus `--loader-version` for known loaders). Add `--entry` to write `launch.toml` and `--conf` to set fields in `conf.toml`.
             - [Register a Remote workspace](primary): pass `--remote` with global `--ssh`; `PATH` is the local workspace directory and `REMOTE_PATH` names an already registered server on the SSH host.
             "
@@ -69,8 +71,8 @@ fn after_help() -> clap::builder::StyledStr {
         "RCON",
         &rich!(
             "
-            - For Minecraft `1.9-pre4` and later, Console prompts to enable RCON whenever `server.properties` lacks a complete enabled setup (default: `Y`, default port: `25575`, missing password generates a UUID).
-            - Raw skips prompting and leaves `server.properties` unchanged unless `--rcon`, `--rcon-port`, or `--rcon-password` is passed.
+            - For Minecraft `1.9-pre4` and later, interactive Console prompts to enable RCON whenever `server.properties` lacks a complete enabled setup (default: `Y`, default port: `25575`, missing password generates a UUID).
+            - Non-interactive and JSON modes skip prompting and leave `server.properties` unchanged unless `--rcon`, `--rcon-port`, or `--rcon-password` is passed.
             - Explicit `--rcon*` options skip prompting, require Minecraft `1.9-pre4+`, override matching fields, and require both `rcon.port` and `rcon.password` to be specified or already valid in `server.properties`.
             "
         ),
@@ -86,7 +88,12 @@ fn after_help() -> clap::builder::StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw with `--raw` or redirected stdout."),
+        &rich!(
+            "
+            - [Console](primary) (default on terminals and redirected output): styled server snapshot on TTY or plain untruncated key-value output when redirected; publication and RCON notices go to stderr.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`server`, `git`, `publication`, `rcon_outcome`, `skipped_statements`, `remote`); `stderr` stays empty on success.
+            "
+        ),
     );
     help.finish()
 }
@@ -101,7 +108,7 @@ pub(super) struct InitArgs {
     #[arg(value_name = "PATH", default_value = ".")]
     path: PathBuf,
     /// Show the complete startup command generated from launch.toml and conf.toml.
-    #[arg(long)]
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
     full_command: bool,
     #[arg(
         short = 'r',
@@ -266,11 +273,12 @@ impl fmt::Debug for InitArgs {
 }
 
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
-pub(super) fn run(args: InitArgs, ssh: SshArgs) -> Result<()> {
-    Runtime::new()?.block_on(run_async(args, ssh))
+pub(super) fn run(args: InitArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("init", init_output::MODE)?;
+    Runtime::new()?.block_on(run_async(args, format, ssh))
 }
 
-async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
+async fn run_async(args: InitArgs, format: OutputFormat, ssh: SshArgs) -> Result<CommandOutcome> {
     let force = args.force || args.force_all;
     let replace_conf = args.foverride_conf || args.force_all;
     if let Some(remote_path) = args.remote {
@@ -284,14 +292,15 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
             args.full_command,
         )
         .await?;
-        return write_info(&info, args.full_command);
+        return write_info(&info, args.full_command, &[], None, format);
     }
     let manual = manual_metadata(args.minecraft_version, args.loader, args.loader_version)?;
     let (manual_configuration, conf_overrides) = args.manual.build()?;
-    let invoked_path =
-        (manual.is_none() && crate::terminal::stdout_is_tty()).then(|| args.path.clone());
-    let (executor, path, _) = ssh.create_executor(Some(args.path)).await?;
+    let interactive = output::prompts_enabled();
+    let invoked_path = (manual.is_none() && interactive).then(|| args.path.clone());
+    let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
     let path = path.context("server initialization requires a path")?;
+    let mut skipped_statements: Vec<SkippedStatement> = Vec::new();
     let progress = RefCell::new(None);
     let phase = |phase| {
         let description = match phase {
@@ -318,7 +327,13 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
                     RecognizeEvent::Stage(stage) => phase(stage),
                     RecognizeEvent::Warning(warning) => {
                         progress.borrow_mut().take();
-                        output::write_skipped_statement(&mut io::stderr().lock(), &warning)?;
+                        if format != OutputFormat::Json {
+                            init_output::write_skipped_statement(
+                                &mut io::stderr().lock(),
+                                &warning,
+                            )?;
+                        }
+                        skipped_statements.push(warning);
                     }
                     RecognizeEvent::Candidates(candidates) => result = Some(candidates),
                 }
@@ -353,7 +368,7 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
                     replace_conf,
                 )?
                 else {
-                    return Ok(());
+                    return Ok(CommandOutcome::Completed);
                 };
                 index
             };
@@ -367,9 +382,7 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
             port: args.rcon_port,
             password: args.rcon_password,
         })
-    } else if crate::terminal::stdout_is_tty()
-        && properties::supports_rcon_properties(&metadata.minecraft_version)
-    {
+    } else if interactive && properties::supports_rcon_properties(&metadata.minecraft_version) {
         match executor
             .call::<ProbeInitRcon>(ProbeRcon {
                 path: path.clone(),
@@ -379,10 +392,11 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
         {
             Ok(InitRconProbe::AlreadyComplete) => None,
             Ok(InitRconProbe::ParseFailed { reason }) => {
-                output::write_rcon_warning(
-                    &mut io::stderr().lock(),
-                    &format!("Failed to parse server.properties ({reason}); skipping RCON setup."),
-                )?;
+                let message =
+                    format!("Failed to parse server.properties ({reason}); skipping RCON setup.");
+                if format != OutputFormat::Json {
+                    init_output::write_rcon_warning(&mut io::stderr().lock(), &message)?;
+                }
                 None
             }
             Ok(InitRconProbe::NeedsPrompt {
@@ -397,12 +411,12 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
                 invalid_port.as_deref(),
             )?,
             Err(error) => {
-                output::write_rcon_warning(
-                    &mut io::stderr().lock(),
-                    &format!(
-                        "Failed to inspect server.properties ({error:#}); skipping RCON setup."
-                    ),
-                )?;
+                let message = format!(
+                    "Failed to inspect server.properties ({error:#}); skipping RCON setup."
+                );
+                if format != OutputFormat::Json {
+                    init_output::write_rcon_warning(&mut io::stderr().lock(), &message)?;
+                }
                 None
             }
         }
@@ -445,7 +459,13 @@ async fn run_async(args: InitArgs, ssh: SshArgs) -> Result<()> {
             )
             .await?;
     }
-    write_info(&result, args.full_command)
+    write_info(
+        &result,
+        args.full_command,
+        &skipped_statements,
+        remote.as_ref(),
+        format,
+    )
 }
 
 fn manual_metadata(
@@ -456,25 +476,47 @@ fn manual_metadata(
     let (minecraft_version, loader) = match (minecraft_version, loader, &loader_version) {
         (None, None, None) => return Ok(None),
         (Some(minecraft_version), Some(loader), _) => (minecraft_version, loader),
-        _ => bail!("manual initialization requires both --minecraft-version and --loader"),
+        _ => {
+            return Err(UsageError::InvalidArgument(
+                "manual initialization requires both --minecraft-version and --loader".to_owned(),
+            )
+            .into());
+        }
     };
-    ensure!(
-        !minecraft_version.trim().is_empty()
-            && loader_version
-                .as_ref()
-                .is_none_or(|version| !version.trim().is_empty()),
-        "version options must not be empty"
-    );
+    if minecraft_version.trim().is_empty()
+        || loader_version
+            .as_ref()
+            .is_some_and(|version| version.trim().is_empty())
+    {
+        return Err(
+            UsageError::InvalidArgument("version options must not be empty".to_owned()).into(),
+        );
+    }
     let loader = match (loader.as_str(), loader_version) {
         ("vanilla", None) => ServerLoader::Vanilla,
-        ("vanilla", Some(_)) => bail!("vanilla does not have a loader version"),
+        ("vanilla", Some(_)) => {
+            return Err(UsageError::InvalidArgument(
+                "vanilla does not have a loader version".to_owned(),
+            )
+            .into());
+        }
         ("unrecognized", None) => ServerLoader::Unrecognized,
-        ("unrecognized", Some(_)) => bail!("unrecognized does not have a loader version"),
+        ("unrecognized", Some(_)) => {
+            return Err(UsageError::InvalidArgument(
+                "unrecognized does not have a loader version".to_owned(),
+            )
+            .into());
+        }
         (other, Some(version)) => {
             let kind: LoaderKind = other.parse()?;
             ServerLoader::Known { kind, version }
         }
-        (other, None) => bail!("manual initialization with {other} requires --loader-version"),
+        (other, None) => {
+            return Err(UsageError::InvalidArgument(format!(
+                "manual initialization with {other} requires --loader-version"
+            ))
+            .into());
+        }
     };
     Ok(Some(MinecraftServerMetadata {
         version: SERVER_METADATA_VERSION,
@@ -483,31 +525,39 @@ fn manual_metadata(
     }))
 }
 
-fn write_info(info: &Initialized, full_command: bool) -> Result<()> {
-    if let Some(publication) = &info.publication {
-        output::write_publication(&mut io::stderr().lock(), publication)?;
+fn write_info(
+    info: &Initialized,
+    full_command: bool,
+    skipped_statements: &[SkippedStatement],
+    remote: Option<&RemoteInfo>,
+    format: OutputFormat,
+) -> Result<CommandOutcome> {
+    if format == OutputFormat::Console
+        && let Some(publication) = &info.publication
+    {
+        init_output::write_publication(&mut io::stderr().lock(), publication)?;
     }
-    let mut stdout = io::stdout().lock();
-    crate::display::workspace::write_git(&mut stdout, info.git.as_ref())
-        .context("failed to write Git initialization result")?;
-    crate::display::server::write_snapshot(&mut stdout, &info.server, full_command, None)
-        .context("failed to write initialized server information")?;
-    let launch_missing = info
-        .server
-        .configuration
-        .as_ref()
-        .is_some_and(|configuration| !configuration.launch);
-    output::write_success(&mut stdout, launch_missing)
-        .context("failed to write initialization success output")?;
-    stdout
-        .flush()
-        .context("failed to flush initialized server information")?;
-    drop(stdout);
-    if let Some(outcome) = &info.rcon_outcome {
-        output::write_rcon_outcome(&mut io::stderr().lock(), outcome)
+    let out = init_output::Output {
+        initialized: info,
+        full_command,
+        skipped_statements,
+        remote,
+    };
+    {
+        let mut stdout = io::stdout().lock();
+        output::render_console_json(&mut stdout, &out, format)
+            .context("failed to write initialized server information")?;
+        stdout
+            .flush()
+            .context("failed to flush initialized server information")?;
+    }
+    if format == OutputFormat::Console
+        && let Some(outcome) = &info.rcon_outcome
+    {
+        init_output::write_rcon_outcome(&mut io::stderr().lock(), outcome)
             .context("failed to write RCON initialization outcome")?;
     }
-    Ok(())
+    Ok(CommandOutcome::Completed)
 }
 
 /// CLI choices come from the same loader registry used by recognition and initialization.

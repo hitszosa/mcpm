@@ -5,7 +5,6 @@
 
 use std::io::{self, Write};
 
-use kacco_exec::service::control::BroadcastLevel;
 use kacco_rich::{Block, Rich, Role, Span};
 
 use super::{
@@ -30,17 +29,15 @@ pub(crate) fn block(
     layout(out, value, None, 0, style)
 }
 
-/// Broadcast notice or warning prefixed with a styled label at the writer's current indentation.
-pub(crate) fn broadcast(
+/// Rich block prefixed with a styled semantic label at the writer's current indentation.
+pub(crate) fn labeled_block(
     out: &mut ConsoleWriter<'_>,
-    level: BroadcastLevel,
+    role: Role,
+    label: &str,
     message: &Rich,
     style: &OutputStyle,
 ) -> io::Result<()> {
-    let label = match level {
-        BroadcastLevel::Notice => style.primary("Notice:"),
-        BroadcastLevel::Warning => style.warning("Warning:"),
-    };
+    let label = style.role(role, label);
     layout(out, message, Some(&label), 0, style)
 }
 

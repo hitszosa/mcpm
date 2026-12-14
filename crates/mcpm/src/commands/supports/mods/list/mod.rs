@@ -4,15 +4,6 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 use clap::Args;
-use thiserror::Error;
-
-use crate::cli::mirror::MirrorArgs;
-use crate::commands::source_support::{SourcesArgs, identify::Location};
-use crate::{progress, terminal};
-
-use super::source_path::PathArgs;
-use columns::ColumnArgs;
-use filter::Filter;
 use kacco::{
     config::MirrorOverrides,
     operations::mods::{
@@ -20,10 +11,23 @@ use kacco::{
         loading::selection::SelectedFile,
     },
 };
+use thiserror::Error;
+
+use crate::{
+    cli::mirror::MirrorArgs,
+    commands::source_support::{SourcesArgs, identify::Location},
+    output::{
+        OutputFormat, TsvHeaderArgs, render_table,
+        shared::mods::list::{ListColumnArgs, Output as ListOutput},
+    },
+    progress,
+};
+
+use super::source_path::PathArgs;
+use filter::Filter;
 
 mod columns;
 mod filter;
-mod output;
 mod rows;
 mod tui;
 
@@ -32,10 +36,7 @@ pub(in crate::commands) struct ListDisplayArgs {
     /// Filter matching rows with the same expression used by the TUI Filter card.
     #[arg(short = 'F', long, value_name = "FILTER", help_heading = "Filter", long_help = filter::HELP)]
     filter: Option<Filter>,
-    /// Print a Console list instead of opening the TUI.
-    #[arg(short = 'N', long, help_heading = "Mode options")]
-    no_ui: bool,
-    /// TUI only: maximum simultaneous source lookups; ignored by Console and Raw.
+    /// TUI only: maximum simultaneous source lookups; ignored by Console, TSV, and JSON.
     #[arg(
         short = 'P',
         long,
@@ -47,7 +48,7 @@ pub(in crate::commands) struct ListDisplayArgs {
     sources: SourcesArgs,
     #[command(flatten)]
     mirror: MirrorArgs,
-    /// Expand all branches in TUI; print every mod declaration in Console and Raw. Console also lists ignored filenames.
+    /// Expand all branches in TUI; print every mod declaration in Console, TSV, and JSON. Console also lists ignored filenames.
     #[arg(short = 'E', long, help_heading = "Style options")]
     expanded: bool,
     /// Index layout: full indices or aligned first items with compact nesting and indented names.
@@ -59,14 +60,13 @@ pub(in crate::commands) struct ListDisplayArgs {
         help_heading = "Style options"
     )]
     index_type: rows::IndexType,
-    /// Include the column header row in Raw TSV output; ignored by TUI and Console.
-    #[arg(short = 'H', long, help_heading = "Style options")]
-    headers: bool,
-    /// Override Console layout width; ignored by TUI, --raw or redirected output.
+    #[command(flatten)]
+    header: TsvHeaderArgs,
+    /// Override Console layout width; ignored by TUI, TSV, or JSON output.
     #[arg(long, value_name = "WIDTH", value_parser = clap::value_parser!(u16).range(1..), help_heading = "Style options")]
     width: Option<u16>,
-    #[command(flatten, next_help_heading = "Style options")]
-    columns: ColumnArgs,
+    #[command(flatten)]
+    columns: ListColumnArgs,
     #[command(flatten, next_help_heading = "Style options")]
     paths_output: PathArgs,
 }
@@ -88,8 +88,9 @@ pub(in crate::commands) fn modes_help() -> kacco_rich::Rich {
     kacco_rich::rich!(
         "
         - [TUI](primary) (terminal default): browse, filter, and inspect mods; identifies outer JARs on configured sources (override with `--source`/`--sources`; default parallelism: `10`).
-        - [Console](primary) (`-N`/`--no-ui`): prints a formatted table; ignores `--source`/`--sources` and `--mirrors`/`--mirror-timeout`.
-        - [Raw](primary) (`--raw` or redirected stdout): tab-separated rows without tree indentation or loader brackets; `-H`/`--headers` prints column names.
+        - [Console](primary) (`--console`): prints an adaptive table on interactive terminals or unwrapped plain key-value blocks when piped; ignores `--source`/`--sources` and `--mirrors`/`--mirror-timeout`.
+        - [TSV](primary) (`--tsv` or redirected stdout): 6 default / 7 selectable columns (`index`, `name`, `modid`, `version`, `filename`, `status`, `loaders`); `-H`/`--headers` prints column names and `-C`/`--columns`/`--column` selects columns.
+        - [JSON](primary) (`--json`): JSON array of mod row objects (`index`, `name`, `modid`, `version`, `path`, `filename`, `source`, `status`, `loaders`, `failed_loaders`, `extra_declarations`, `error`).
         "
     )
 }
@@ -126,57 +127,79 @@ pub(in crate::commands) fn run(
     mut input: Input,
     args: ListDisplayArgs,
     ssh: crate::ssh::SshArgs,
+    format: OutputFormat,
 ) -> Result<()> {
-    let interactive = terminal::stdout_is_tty() && terminal::stderr_is_tty() && !args.no_ui;
+    let interactive = format == OutputFormat::Tui;
     let selected_sources = if interactive {
-        Some((args.sources.selected_described()?, args.mirror.mirror_overrides()?))
+        Some((
+            args.sources.selected_described()?,
+            args.mirror.mirror_overrides()?,
+        ))
     } else {
         None
     };
     let runtime = crate::commands::execution::Runtime::new()?;
-    let (executor, files, counts, source_loaders, hidden, cache) = runtime.block_on(async {
-        let executor = super::target::executor(&mut input.scope, ssh).await?;
-        let mut stream = executor.call::<List>(input).await?;
-        let progress = progress::Progress::new("Scanning mod directory...", "Identifying mods");
-        let mut files = Vec::new();
-        let mut completion = None;
-        while let Some(event) = stream.next().await {
-            anyhow::ensure!(completion.is_none(), "Mod list data after completion");
-            match event? {
-                Event::Progress { completed, total } => {
-                    if completed == 0 {
-                        progress.set_total(total);
+    let (executor, files, counts, source_loaders, hidden, cache, json_errors) =
+        runtime.block_on(async {
+            let executor = super::target::executor(&mut input.scope, ssh).await?;
+            let mut stream = executor.call::<List>(input).await?;
+            let progress = progress::Progress::new("Scanning mod directory...", "Identifying mods");
+            let mut files = Vec::new();
+            let mut json_errors = Vec::new();
+            let mut completion = None;
+            while let Some(event) = stream.next().await {
+                anyhow::ensure!(completion.is_none(), "Mod list data after completion");
+                match event? {
+                    Event::Progress { completed, total } => {
+                        if completed == 0 {
+                            progress.set_total(total);
+                        }
+                        progress.set_position(completed);
                     }
-                    progress.set_position(completed);
-                }
-                Event::Error { error } => progress.report(&error.into_inner()),
-                Event::File { file } => files.push(file),
-                Event::Done {
-                    input_errors,
-                    failed,
-                    cache,
-                    source_loaders,
-                    hide_unrecognized,
-                    cache_selection,
-                } => {
-                    completion = Some((
-                        Counts {
-                            input_errors,
-                            failed,
-                            cache: Some(cache),
-                        },
+                    Event::Error { error } => {
+                        let error = error.into_inner();
+                        if format == OutputFormat::Json {
+                            json_errors.push(error);
+                        } else {
+                            progress.report(&error);
+                        }
+                    }
+                    Event::File { file } => files.push(file),
+                    Event::Done {
+                        input_errors,
+                        failed,
+                        cache,
                         source_loaders,
                         hide_unrecognized,
                         cache_selection,
-                    ));
+                    } => {
+                        completion = Some((
+                            Counts {
+                                input_errors,
+                                failed,
+                                cache: Some(cache),
+                            },
+                            source_loaders,
+                            hide_unrecognized,
+                            cache_selection,
+                        ));
+                    }
                 }
             }
-        }
-        let (counts, source_loaders, hidden, cache) =
-            completion.context("missing Mod list completion")?;
-        Ok::<_, anyhow::Error>((executor, files, counts, source_loaders, hidden, cache))
-    })?;
+            let (counts, source_loaders, hidden, cache) =
+                completion.context("missing Mod list completion")?;
+            Ok::<_, anyhow::Error>((
+                executor,
+                files,
+                counts,
+                source_loaders,
+                hidden,
+                cache,
+                json_errors,
+            ))
+        })?;
     present_with_sources(
+        format,
         files,
         hidden,
         args,
@@ -184,12 +207,18 @@ pub(in crate::commands) fn run(
         source_loaders,
         selected_sources,
         Location::new(&executor, cache.as_ref()),
+        json_errors,
     )
 }
 
 /// Shared filtering, layout and summary for path-based and query-based listing.
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Explicit resolved format and JSON diagnostic buffer passed down for presentation"
+)]
 fn present_with_sources(
+    format: OutputFormat,
     files: Vec<ListedFile>,
     hide_unrecognized: bool,
     args: ListDisplayArgs,
@@ -203,6 +232,7 @@ fn present_with_sources(
         MirrorOverrides,
     )>,
     location: Location<'_>,
+    json_errors: Vec<anyhow::Error>,
 ) -> Result<()> {
     let Counts {
         input_errors,
@@ -210,16 +240,10 @@ fn present_with_sources(
         cache,
     } = counts;
     let local_files = location.is_local();
-    let formatted = terminal::stdout_is_tty();
-    let interactive = formatted && terminal::stderr_is_tty() && !args.no_ui;
+    let interactive = format == OutputFormat::Tui;
+    let formatted = format == OutputFormat::Console;
     tracing::debug!(
-        mode = if interactive {
-            "TUI"
-        } else if formatted {
-            "Console"
-        } else {
-            "Raw"
-        },
+        mode = %format,
         local_files,
         files = files.len(),
         failed,
@@ -250,20 +274,26 @@ fn present_with_sources(
             }
         })
         .collect();
-    tracing::debug!(retained = files.len(), ignored, filter = ?args.filter.as_ref().map(Filter::as_str), "Applied mod list visibility constraints");
+    tracing::debug!(
+        retained = files.len(),
+        ignored,
+        filter = ?args.filter.as_ref().map(Filter::as_str),
+        "Applied mod list visibility constraints"
+    );
     let columns = args.columns.selected();
-    let color = terminal::stdout_color_enabled();
-    let width = formatted.then(|| {
-        args.width
-            .map(usize::from)
-            .unwrap_or_else(textwrap::termwidth)
-    });
+    let width = args.width.map(usize::from);
     let options = rows::RowOptions {
         expanded: args.expanded,
         paths: &args.paths_output,
         index_type: args.index_type,
     };
-    tracing::debug!(?columns, ?width, color, expanded = args.expanded, index_type = ?args.index_type, "Selected mod list layout");
+    tracing::debug!(
+        ?columns,
+        ?width,
+        expanded = args.expanded,
+        index_type = ?args.index_type,
+        "Selected mod list layout"
+    );
     let presented = std::time::Instant::now();
     if interactive {
         let (sources, mirror_overrides) = match selected_sources {
@@ -316,8 +346,11 @@ fn present_with_sources(
                         .filter(|row| filter.matches(row));
                     if options.expanded {
                         matches.collect::<Vec<_>>()
+                    } else if let Some(mut first) = matches.next() {
+                        first.record.extra_declarations = matches.count();
+                        vec![first]
                     } else {
-                        matches.next().into_iter().collect()
+                        Vec::new()
                     }
                 })
                 .collect();
@@ -331,14 +364,18 @@ fn present_with_sources(
             files = files.len(),
             "Built and filtered mod list rows"
         );
+        let list_rows: Vec<_> = rows.into_iter().map(rows::Row::into_list_row).collect();
+        let output = ListOutput {
+            rows: &list_rows,
+            columns: &columns,
+            width,
+            ignored,
+            ignored_filenames: &ignored_filenames,
+            cache,
+        };
         let mut stdout = io::stdout().lock();
-        output::write_list(&mut stdout, &rows, &columns, color, width, args.headers)
+        render_table(&mut stdout, &output, format, &columns, args.header.headers)
             .context("failed to write mod list")?;
-        super::ignored_output::write_loader_filtered(&mut stdout, ignored, &ignored_filenames)
-            .context("failed to write ignored mod files summary")?;
-        if let Some(cache) = cache {
-            super::reuse::write_summary(&mut stdout, cache)?;
-        }
         stdout.flush().context("failed to flush mod list")?;
     }
 
@@ -351,11 +388,18 @@ fn present_with_sources(
         "Mod list presentation completed"
     );
     if input_errors > 0 || failed > 0 {
-        let error = ListError::FailedListing {
+        let summary = ListError::FailedListing {
             input_paths: input_errors,
             mod_files: failed,
-        }
-        .into();
+        };
+        let error: anyhow::Error = if format == OutputFormat::Json {
+            match crate::output::json::fold_errors(json_errors) {
+                Some(folded) => folded.context(summary),
+                None => summary.into(),
+            }
+        } else {
+            summary.into()
+        };
         return Err(if local_files {
             error
         } else {

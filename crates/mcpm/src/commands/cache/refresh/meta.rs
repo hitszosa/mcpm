@@ -1,10 +1,15 @@
-//! Loader metadata refresh over cached bytes, with rendering delegated to display.
+//! Loader metadata refresh over cached bytes, delegating rendering to `output::cache::refresh`.
 
-use super::Presentation;
-use crate::{commands::supports::mods::loaders::LoaderArgs, help::Help};
 use anyhow::Result;
 use clap::Args;
+use kacco::operations::cache::refresh::{Meta, MetaEvent, MetaInput};
 use kacco_rich::rich;
+
+use super::Presentation;
+use crate::{
+    commands::{CommandOutcome, supports::mods::loaders::LoaderArgs},
+    help::Help,
+};
 
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
@@ -23,8 +28,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Output",
         &rich!(
             "
-            - Console defaults to short output for more than 3 entries; use `--short` or `--details` to override (`--headers` has no effect).
-            - Errors are written to stderr with their cause chain.
+            - Console defaults to short output for more than 3 entries; use `--short` or `--details` to override.
+            - In Console mode, per-entry error chains are written to stderr and a summary line is written to stdout.
             "
         ),
     );
@@ -34,6 +39,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - `{tools} cache refresh HASH1 HASH2 meta --loaders fabric,forge`
             - `{tools} cache refresh --all meta --details`
+            - `{tools} cache refresh --all meta --json`
             - `printf '%s\\n' HASH1 HASH2 | {tools} cache refresh meta`
             "
         ),
@@ -42,7 +48,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default) and [Raw](primary) (`--raw` or redirected stdout; silent on success, exit code 0).
+            - [Console](primary) (terminal and redirected default): prints detailed or short loader refresh results plus a final summary line.
+            - [JSON](primary) (`--json`): structured refresh report object on stdout (0 bytes on stderr even on item failures).
             "
         ),
     );
@@ -63,9 +70,17 @@ pub(super) async fn run(
     parallelism: Option<usize>,
     context: &super::super::Context,
     output: &mut Presentation<'_>,
-) -> Result<()> {
-    use kacco::operations::cache::refresh::{Meta, MetaEvent, MetaInput};
+) -> Result<CommandOutcome> {
     let loaders = args.loaders.ids();
+    let effective_loaders = if loaders.is_empty() {
+        vec![
+            "fabric".to_owned(),
+            "forge".to_owned(),
+            "neoforge".to_owned(),
+        ]
+    } else {
+        loaders.clone()
+    };
     let mut stream = context
         .executor()
         .await?
@@ -78,16 +93,33 @@ pub(super) async fn run(
         })
         .await?;
     let mut done = false;
+    let mut succeeded = 0;
+    let mut failed = 0;
+    let is_json = output.is_json();
     while let Some(event) = stream.next().await {
         match event? {
             MetaEvent::Selected(count) => output.selected(count),
-            MetaEvent::Entry { id, result } => {
-                let receipt = output.check(id, result.map_err(|error| error.into_inner()))?;
-                output.meta(&receipt)?;
-            }
+            MetaEvent::Entry { id, result } => match result {
+                Ok(receipt) => {
+                    succeeded += 1;
+                    output.meta_succeeded(id, receipt)?;
+                }
+                Err(error) => {
+                    failed += 1;
+                    if !is_json {
+                        crate::diagnostics::error(error.as_inner());
+                    }
+                    output.meta_failed(id, error)?;
+                }
+            },
             MetaEvent::Done => done = true,
         }
     }
     anyhow::ensure!(done, "missing metadata refresh completion");
-    Ok(())
+    output.finish_meta(&effective_loaders, force, succeeded, failed)?;
+    Ok(if failed == 0 {
+        CommandOutcome::Completed
+    } else {
+        CommandOutcome::Exited(1)
+    })
 }

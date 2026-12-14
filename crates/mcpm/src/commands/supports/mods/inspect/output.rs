@@ -1,33 +1,62 @@
-//! Console and Raw rendering of validated inspection events and frontend exit policy.
+//! Console, TSV, and JSON rendering of validated inspection events and frontend exit policy.
 
 use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 use thiserror::Error;
 
-use super::{Display, Event, deps, info};
-use crate::{commands::supports::mods::ignored_output, terminal};
+use super::{Display, Event, File};
+use crate::output::{
+    OutputFormat, ToConsole, console_mode,
+    shared::mods::{deps, info, scan},
+};
 
 /// Keeps diagnostics, styling, path display and final exit policy in the frontend.
 pub(in crate::commands) struct Presentation<'a> {
     display: Display<'a>,
+    format: OutputFormat,
     remote: bool,
     written: bool,
     header_written: bool,
     failed: usize,
+    json_files: Vec<File>,
+    json_errors: Vec<anyhow::Error>,
     progress: Option<crate::progress::Progress>,
 }
 
 impl<'a> Presentation<'a> {
-    pub(in crate::commands) fn new(display: Display<'a>, remote: bool) -> Self {
+    pub(in crate::commands) fn new(
+        display: Display<'a>,
+        format: OutputFormat,
+        remote: bool,
+    ) -> Self {
         Self {
             display,
+            format,
             remote,
             written: false,
             header_written: false,
             failed: 0,
+            json_files: Vec::new(),
+            json_errors: Vec::new(),
             progress: None,
         }
+    }
+
+    fn ensure_tsv_header(&mut self, stdout: &mut impl Write) -> Result<()> {
+        if self.header_written || self.format != OutputFormat::Tsv {
+            return Ok(());
+        }
+        match self.display {
+            Display::Info => unreachable!("mods info does not support TSV output"),
+            Display::Dependencies { tsv, .. } => {
+                let columns = tsv.selected(deps::DepsColumn::DEFAULTS);
+                deps::write_tsv_header(stdout, tsv.headers(), &columns)
+            }
+        }
+        .with_context(|| format!("failed to write {} TSV headers", self.display.description()))?;
+        self.header_written = true;
+        Ok(())
     }
 
     pub(in crate::commands) fn event(&mut self, event: Event) -> Result<()> {
@@ -52,60 +81,121 @@ impl<'a> Presentation<'a> {
             }
             Event::Error { error } => {
                 let error = error.into_inner();
-                match &self.progress {
-                    Some(progress) => progress.report(&error),
-                    None => crate::diagnostics::error(&error),
+                if self.format == OutputFormat::Json {
+                    self.json_errors.push(error);
+                } else {
+                    match &self.progress {
+                        Some(progress) => progress.report(&error),
+                        None => crate::diagnostics::error(&error),
+                    }
                 }
             }
-            Event::File { file, .. } => {
-                let raw = !terminal::stdout_is_tty();
-                if !raw && matches!(self.display, Display::Info) && file.metadata.is_empty() {
-                    return Ok(());
+            Event::File { file, .. } => match self.format {
+                OutputFormat::Json => {
+                    self.json_files.push(file);
                 }
-                let mut stdout = io::stdout().lock();
-                if raw {
+                OutputFormat::Tsv => {
+                    let mut stdout = io::stdout().lock();
+                    self.ensure_tsv_header(&mut stdout)?;
                     match self.display {
-                        Display::Info => info::write_raw(&mut stdout, &file),
-                        Display::Dependencies { paths, headers } => {
-                            if headers && !self.header_written {
-                                writeln!(stdout, "{}", deps::RAW_HEADER)?;
-                                self.header_written = true;
-                            }
-                            deps::write_raw(&mut stdout, &file, paths)
+                        Display::Info => unreachable!("mods info does not support TSV output"),
+                        Display::Dependencies { paths, tsv } => {
+                            let columns = tsv.selected(deps::DepsColumn::DEFAULTS);
+                            deps::write_tsv_file(
+                                &mut stdout,
+                                &file,
+                                |outer, nested, filename| {
+                                    paths.parts_with_filename(outer, nested, filename)
+                                },
+                                &columns,
+                            )
                         }
                     }
                     .with_context(|| format!("failed to write {}", self.display.description()))?;
-                } else {
+                    stdout
+                        .flush()
+                        .context("failed to flush mod inspection output")?;
+                    self.written = true;
+                }
+                OutputFormat::Console => {
+                    if matches!(self.display, Display::Info)
+                        && file.metadata.is_empty()
+                        && file.failed_loaders.is_empty()
+                    {
+                        return Ok(());
+                    }
+                    let mut stdout = io::stdout().lock();
                     if self.written {
                         writeln!(stdout).context("failed to write mod inspection separator")?;
                     }
+                    let mode = console_mode();
                     match self.display {
-                        Display::Info => info::write_info(&mut stdout, &file),
-                        Display::Dependencies { paths, .. } => {
-                            deps::write_deps(&mut stdout, &file, paths)
+                        Display::Info => info::FileConsole { file: &file }.to_console(&mut stdout, mode),
+                        Display::Dependencies { paths, .. } => deps::FileConsole {
+                            file: &file,
+                            source_parts: |outer: &std::path::Path, nested: &[String], filename: &str| {
+                                paths.parts_with_filename(outer, nested, filename)
+                            },
                         }
+                        .to_console(&mut stdout, mode),
                     }
                     .with_context(|| format!("failed to write {}", self.display.description()))?;
+                    stdout
+                        .flush()
+                        .context("failed to flush mod inspection output")?;
+                    self.written = true;
                 }
-                stdout
-                    .flush()
-                    .context("failed to flush mod inspection output")?;
-                self.written = true;
-            }
+                OutputFormat::Tui => {
+                    unreachable!("{} does not support TUI output", self.display.command_name())
+                }
+            },
             Event::Done {
                 failed,
                 ignored,
                 cache,
                 ..
             } => {
-                if terminal::stdout_is_tty() && matches!(self.display, Display::Info) {
-                    let mut stdout = io::stdout().lock();
-                    ignored_output::write_loader_filtered(&mut stdout, ignored, &[])
-                        .context("failed to write ignored mod files summary")?;
-                    if let Some(cache) = cache {
-                        super::super::reuse::write_summary(&mut stdout, cache)?;
+                match self.format {
+                    OutputFormat::Json => {
+                        let mut stdout = io::stdout().lock();
+                        match self.display {
+                            Display::Info => info::write_json(&mut stdout, &self.json_files),
+                            Display::Dependencies { .. } => {
+                                deps::write_json(&mut stdout, &self.json_files)
+                            }
+                        }
+                        .with_context(|| {
+                            format!("failed to write {}", self.display.description())
+                        })?;
+                        stdout
+                            .flush()
+                            .context("failed to flush mod inspection output")?;
                     }
-                    stdout.flush().context("failed to flush mod information")?;
+                    OutputFormat::Tsv => {
+                        let mut stdout = io::stdout().lock();
+                        self.ensure_tsv_header(&mut stdout)?;
+                        stdout
+                            .flush()
+                            .context("failed to flush mod inspection output")?;
+                    }
+                    OutputFormat::Console => {
+                        if matches!(self.display, Display::Info) {
+                            let mut stdout = io::stdout().lock();
+                            let mode = console_mode();
+                            scan::write_loader_filtered(&mut stdout, ignored, &[], mode)
+                                .context("failed to write ignored mod files summary")?;
+                            if let Some(cache) = cache {
+                                scan::write_cache_summary(&mut stdout, cache, mode)?;
+                            }
+                            stdout.flush().context("failed to flush mod information")?;
+                        }
+                    }
+                    OutputFormat::Tui => {
+                        unreachable!(
+                            "{} does not support TUI output",
+                            self.display.command_name()
+                        )
+                    }
                 }
                 self.failed = failed;
             }
@@ -118,11 +208,18 @@ impl<'a> Presentation<'a> {
         if failed == 0 {
             return Ok(());
         }
-        let error: anyhow::Error = match self.display {
+        let summary = match self.display {
             Display::Info => InspectionError::FailedInfo { count: failed },
             Display::Dependencies { .. } => InspectionError::FailedDependencies { count: failed },
-        }
-        .into();
+        };
+        let error: anyhow::Error = if self.format == OutputFormat::Json {
+            match crate::output::json::fold_errors(self.json_errors) {
+                Some(folded) => folded.context(summary),
+                None => summary.into(),
+            }
+        } else {
+            summary.into()
+        };
         Err(if self.remote {
             crate::diagnostics::RemoteError::wrap(error)
         } else {
@@ -137,159 +234,4 @@ enum InspectionError {
     FailedInfo { count: usize },
     #[error("dependency inspection completed with {count} input or identification failure(s)")]
     FailedDependencies { count: usize },
-}
-
-#[cfg(test)]
-mod tests {
-    use clap::Parser;
-    use kacco::operations::mods::loading::inspection::{Declaration, File, Metadata};
-    use kacco_lib::local::mcmod::{
-        ModInfo, VersionConstraint, VersionOperator,
-        dependency::{Dependency, DependencyKind, DependencySide},
-    };
-
-    use super::*;
-    use crate::commands::supports::mods::source_path::PathArgs;
-
-    #[derive(Parser)]
-    struct PathCli {
-        #[command(flatten)]
-        paths: PathArgs,
-    }
-
-    fn path_args(style: &str) -> PathArgs {
-        PathCli::parse_from(["test", "--path-style", style]).paths
-    }
-
-    #[test]
-    fn raw_ndjson_preserves_nested_declarations_and_failed_loader_only_files() {
-        let multi = File {
-            path: "mods/example.jar".into(),
-            filename: "example.jar".into(),
-            enabled: true,
-            metadata: vec![Metadata {
-                loader: "fabric".into(),
-                loader_name: "Fabric".into(),
-                records: vec![Declaration {
-                    info: ModInfo {
-                        name: "Example".into(),
-                        modid: "example".into(),
-                        version: "1.0.0".into(),
-                        dependencies: Vec::new(),
-                    },
-                    source: vec!["META-INF/jars/nested.jar".into()],
-                }],
-            }],
-            failed_loaders: vec!["forge".into()],
-        };
-        let failed_only = File {
-            path: "mods/broken.jar.disabled".into(),
-            filename: "broken.jar.disabled".into(),
-            enabled: false,
-            metadata: Vec::new(),
-            failed_loaders: vec!["neoforge".into()],
-        };
-
-        let mut out = Vec::new();
-        info::write_raw(&mut out, &multi).unwrap();
-        info::write_raw(&mut out, &failed_only).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 2);
-
-        let parsed_multi: File = serde_json::from_str(lines[0]).unwrap();
-        assert_eq!(parsed_multi.path, "mods/example.jar");
-        assert!(parsed_multi.enabled);
-        assert_eq!(parsed_multi.metadata.len(), 1);
-        assert_eq!(
-            parsed_multi.metadata[0].records[0].source,
-            vec!["META-INF/jars/nested.jar"]
-        );
-        assert_eq!(parsed_multi.failed_loaders, vec!["forge"]);
-
-        let parsed_failed: File = serde_json::from_str(lines[1]).unwrap();
-        assert_eq!(parsed_failed.path, "mods/broken.jar.disabled");
-        assert!(!parsed_failed.enabled);
-        assert!(parsed_failed.metadata.is_empty());
-        assert_eq!(parsed_failed.failed_loaders, vec!["neoforge"]);
-    }
-
-    #[test]
-    fn raw_deps_tsv_emits_nine_columns_and_skips_mods_without_dependencies() {
-        let file = File {
-            path: "mods\\pack.jar".into(),
-            filename: "pack.jar".into(),
-            enabled: true,
-            metadata: vec![Metadata {
-                loader: "fabric".into(),
-                loader_name: "Fabric".into(),
-                records: vec![
-                    Declaration {
-                        info: ModInfo {
-                            name: "No Deps".into(),
-                            modid: "empty_mod".into(),
-                            version: "0.1.0".into(),
-                            dependencies: Vec::new(),
-                        },
-                        source: Vec::new(),
-                    },
-                    Declaration {
-                        info: ModInfo {
-                            name: "With Deps".into(),
-                            modid: "dep_mod".into(),
-                            version: "2.0\tdev".into(),
-                            dependencies: vec![
-                                Dependency {
-                                    id: "fabric-api".into(),
-                                    kind: DependencyKind::Required,
-                                    version_requirement: VersionConstraint::Compare {
-                                        operator: VersionOperator::GreaterOrEqual,
-                                        version: "0.100.0".into(),
-                                    },
-                                    side: Some(DependencySide::Client),
-                                    ordering: None,
-                                    reason: None,
-                                },
-                                Dependency {
-                                    id: "legacy".into(),
-                                    kind: DependencyKind::Breaks,
-                                    version_requirement: VersionConstraint::Any,
-                                    side: None,
-                                    ordering: None,
-                                    reason: None,
-                                },
-                            ],
-                        },
-                        source: vec!["META-INF/jars/child.jar".into()],
-                    },
-                ],
-            }],
-            failed_loaders: Vec::new(),
-        };
-
-        let mut out = Vec::new();
-        writeln!(out, "{}", deps::RAW_HEADER).unwrap();
-        deps::write_raw(&mut out, &file, &path_args("full")).unwrap();
-        let rendered = String::from_utf8(out).unwrap();
-        assert_eq!(
-            rendered,
-            concat!(
-                "path\tsource\tloader\tmodid\tversion\tdep_kind\tdep_modid\tversion_req\tside\n",
-                "mods\\\\pack.jar\tmods\\\\pack.jar!META-INF/jars/child.jar\tfabric\tdep_mod\t2.0\\tdev\trequired\tfabric-api\t>=0.100.0\tclient\n",
-                "mods\\\\pack.jar\tmods\\\\pack.jar!META-INF/jars/child.jar\tfabric\tdep_mod\t2.0\\tdev\tbreaks\tlegacy\t*\t\n",
-            )
-        );
-
-        let mut inner = Vec::new();
-        deps::write_raw(&mut inner, &file, &path_args("inner")).unwrap();
-        let first_row: Vec<_> = String::from_utf8(inner)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .split('\t')
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(first_row[1], "child.jar");
-    }
 }

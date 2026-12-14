@@ -1,18 +1,31 @@
-//! Client launch command orchestration and per-version failure handling.
+//! Client launch command orchestration and per-version lifecycle reporting.
 
-mod options;
-mod output;
+// Imports
 
-use std::{collections::HashSet, io, path::PathBuf};
+use std::{collections::HashSet, io, path::PathBuf, process::ExitStatus};
 
 use anyhow::{Context, Result};
 use clap::Args;
 use kacco_lib::local::mc::client::{MinecraftDirectory, launch::LaunchProcess};
 use kacco_rich::rich;
-use thiserror::Error;
 
-use super::{input, output as client_output, platform, selector};
-use crate::help::{self, Help};
+use super::{input, platform, selector};
+use crate::{
+    commands::CommandOutcome,
+    display::style::text,
+    help::{self, Help},
+    output::{
+        self, ConsoleMode, OutputFormat, ToConsole,
+        client::{
+            self as client_output,
+            launch::{self as launch_output, LaunchEvent},
+        },
+    },
+};
+
+// Private Modules
+
+mod options;
 
 fn after_help() -> clap::builder::StyledStr {
     let client = &crate::program::roots().client;
@@ -44,7 +57,8 @@ fn after_help() -> clap::builder::StyledStr {
             - `{client} launch`
             - `{client} launch 1.21.1 --username Steve --max-memory 4096`
             - `{client} launch 1.21.1 --verify default --java /path/to/java`
-            - `{client} launch 1.21.1 --quick-play-multiplayer play.example.com`
+            - `{client} launch 1.21.1 --game-output null`
+            - `{client} launch 1.21.1 --json`
             "
         ),
     );
@@ -52,8 +66,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): interactive selector when no version is given, formatted status lines on stdout.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated status lines without prompts; specify `VERSION`.
+            - [Console](primary) (terminal and redirected stdout default): interactive selector when no version is given, formatted status lines on stdout; `--game-output` defaults to `inherit`.
+            - [JSON](primary) (`--json`): real-time NDJSON lifecycle events on stdout; `--game-output` defaults to `null` and cannot be set to `inherit`; specify `VERSION`.
             "
         ),
     );
@@ -83,13 +97,48 @@ pub(super) struct LaunchArgs {
     options: options::OptionArgs,
 }
 
-#[derive(Debug, Error)]
-enum LaunchError {
-    #[error("{versions} client version(s) failed to launch or exited unsuccessfully")]
-    Incomplete { versions: usize },
+/// Remembers stdout write failures while still reaping every child already launched so a broken
+/// pipe never orphans running game processes.
+struct LaunchReporter {
+    format: OutputFormat,
+    console_mode: ConsoleMode,
+    error: Option<io::Error>,
 }
 
-pub(super) fn run(args: LaunchArgs) -> Result<()> {
+impl LaunchReporter {
+    fn new(format: OutputFormat) -> Self {
+        Self {
+            format,
+            console_mode: output::console_mode(),
+            error: None,
+        }
+    }
+
+    fn emit(&mut self, event: &LaunchEvent<'_>) {
+        if self.error.is_some() {
+            return;
+        }
+        let mut stdout = io::stdout().lock();
+        let result = match self.format {
+            OutputFormat::Json => launch_output::write_event(&mut stdout, event),
+            OutputFormat::Console => event.to_console(&mut stdout, self.console_mode),
+            OutputFormat::Tsv | OutputFormat::Tui => {
+                unreachable!("client launch supports only Console and Json")
+            }
+        };
+        if let Err(error) = result {
+            self.error = Some(error);
+        }
+    }
+
+    fn finish(self) -> io::Result<()> {
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+pub(super) fn run(args: LaunchArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("client launch", launch_output::MODE)?;
+    let game_output = args.options.resolve_game_output(format)?;
     let input = input::resolve(args.directory)?;
     let client_config = &crate::config::get().client;
     let directory =
@@ -101,13 +150,14 @@ pub(super) fn run(args: LaunchArgs) -> Result<()> {
             &crate::program::roots()
                 .client
                 .command("launch --directory ."),
+            format,
         )
         .context("failed to write Minecraft root hint")?;
     }
     let names = if args.versions.is_empty() {
         let versions = directory.versions()?;
         let Some(selected) = selector::select(&versions, selector::Purpose::Launch)? else {
-            return Ok(());
+            return Ok(CommandOutcome::Completed);
         };
         vec![versions[selected].name().to_owned()]
     } else {
@@ -115,54 +165,99 @@ pub(super) fn run(args: LaunchArgs) -> Result<()> {
     };
     let rules = platform::current().context("failed to determine client launch platform")?;
     let mut seen = HashSet::new();
-    let mut failed = 0;
-    let mut reporter = output::Reporter::new();
-    let mut processes: Vec<(String, LaunchProcess)> = Vec::new();
+    let mut attempted = 0usize;
+    let mut failed = 0usize;
+    let mut single_status: Option<ExitStatus> = None;
+    let mut reporter = LaunchReporter::new(format);
+    let mut processes: Vec<(String, u32, LaunchProcess)> = Vec::new();
+
     for name in names {
         if !seen.insert(name.clone()) {
             continue;
         }
-        reporter.event(&name, output::Event::Preparing);
+        attempted += 1;
+        reporter.emit(&LaunchEvent::Preparing { version: &name });
         let start = || -> Result<LaunchProcess> {
             let version = directory.version(&name)?;
-            let options = args.options.build(&version, &rules)?;
+            let options = args.options.build(&version, &rules, game_output)?;
             let plan = directory.plan_launch(&version, &options)?;
             Ok(plan.prepare()?.spawn()?)
         };
-        match start()
-            .with_context(|| format!("failed to launch client {:?}", client_output::text(&name)))
-        {
+        match start().with_context(|| format!("failed to launch client {:?}", text(&name))) {
             Ok(process) => {
-                reporter.event(&name, output::Event::Started { pid: process.id() });
-                processes.push((name, process));
+                let pid = process.id();
+                reporter.emit(&LaunchEvent::Started {
+                    version: &name,
+                    pid,
+                });
+                processes.push((name, pid, process));
             }
             Err(error) => {
-                crate::diagnostics::error(&error);
+                if format == OutputFormat::Json {
+                    crate::logging::record_error(&error);
+                    let error_json = crate::diagnostics::to_error_json(&error);
+                    reporter.emit(&LaunchEvent::Failed {
+                        version: &name,
+                        pid: None,
+                        error: &error_json,
+                    });
+                } else {
+                    crate::diagnostics::error(&error);
+                }
                 failed += 1;
             }
         }
     }
+
     // All selected versions get a launch attempt before waiting for any game.
-    for (name, mut process) in processes {
+    for (name, pid, mut process) in processes {
         match process
             .wait()
-            .with_context(|| format!("failed to wait for client {:?}", client_output::text(&name)))
+            .with_context(|| format!("failed to wait for client {:?}", text(&name)))
         {
             Ok(status) => {
-                reporter.event(&name, output::Event::Exited { status });
-                failed += usize::from(!status.success());
+                reporter.emit(&LaunchEvent::Exited {
+                    version: &name,
+                    pid,
+                    status,
+                });
+                single_status = Some(status);
+                if !status.success() {
+                    failed += 1;
+                }
             }
             Err(error) => {
-                crate::diagnostics::error(&error);
+                if format == OutputFormat::Json {
+                    crate::logging::record_error(&error);
+                    let error_json = crate::diagnostics::to_error_json(&error);
+                    reporter.emit(&LaunchEvent::Failed {
+                        version: &name,
+                        pid: Some(pid),
+                        error: &error_json,
+                    });
+                } else {
+                    crate::diagnostics::error(&error);
+                }
                 failed += 1;
             }
         }
     }
+
     reporter
         .finish()
         .context("failed to write client launch status")?;
-    if failed > 0 {
-        return Err(LaunchError::Incomplete { versions: failed }.into());
+
+    if attempted == 1
+        && let Some(status) = single_status
+    {
+        return Ok(match launch_output::passthrough_exit_code(status) {
+            None => CommandOutcome::Completed,
+            Some(code) => CommandOutcome::Exited(code),
+        });
     }
-    Ok(())
+    if failed > 0 {
+        Ok(CommandOutcome::Exited(1))
+    } else {
+        Ok(CommandOutcome::Completed)
+    }
 }

@@ -29,9 +29,9 @@ pub(super) struct DepGraphArgs {
 
 #[derive(Subcommand, Debug)]
 enum DepGraphCommand {
-    /// Build a server dependency graph and export JSON.
+    /// Build a server dependency graph and export JSON (Console, JSON).
     Build(BuildArgs),
-    /// Show a server dependency tree live or inspect a saved graph JSON.
+    /// Show a server dependency tree live or inspect a saved graph JSON (Console, JSON).
     View(ViewArgs),
 }
 
@@ -84,27 +84,32 @@ fn view_help() -> StyledStr {
 pub(super) fn run(args: DepGraphArgs, ssh: SshArgs) -> Result<()> {
     match args.command {
         DepGraphCommand::Build(args) => {
-            args.options.ensure_export_target()?;
+            let format = build::resolve_format()?;
+            args.options.ensure_export_target(format)?;
             Runtime::new()?.block_on(async move {
                 let (executor, scope) = args.server.resolve(args.cache.no_cache, ssh).await?;
-                args.options.run(scope, &executor).await
+                args.options.run(scope, &executor, format).await
             })
         }
-        DepGraphCommand::View(args) => Runtime::new()?.block_on(async move {
-            let has_explicit_live_args =
-                args.server.is_some() || args.cache.no_cache || args.build.has_explicit_args();
-            let ssh_requested = ssh.is_requested();
-            let server_path = args.server.unwrap_or_else(|| PathBuf::from("."));
-            let no_cache = args.cache.no_cache;
-            view::run(
-                args.from_file,
-                has_explicit_live_args,
-                ssh_requested,
-                args.build,
-                args.query,
-                move || resolve_server_scope(server_path, no_cache, ssh),
-            )
-            .await
-        }),
+        DepGraphCommand::View(args) => {
+            let format = view::resolve_format()?;
+            Runtime::new()?.block_on(async move {
+                let has_explicit_live_args =
+                    args.server.is_some() || args.cache.no_cache || args.build.has_explicit_args();
+                let ssh_requested = ssh.is_requested();
+                let server_path = args.server.unwrap_or_else(|| PathBuf::from("."));
+                let no_cache = args.cache.no_cache;
+                view::run(
+                    args.from_file,
+                    has_explicit_live_args,
+                    ssh_requested,
+                    args.build,
+                    args.query,
+                    format,
+                    move || resolve_server_scope(server_path, no_cache, ssh),
+                )
+                .await
+            })
+        }
     }
 }

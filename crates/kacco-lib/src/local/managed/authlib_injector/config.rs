@@ -4,33 +4,46 @@
 use std::{collections::HashSet, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use kacco_macros::ConfigFields;
+use kacco_macros::{ConfigFields, ConfigSchema};
 use serde::{Deserialize, Serialize};
 
 use crate::local::{java::command, managed::jvm::nonempty};
 
 /// Explicit agent configuration; a missing or empty JAR path selects workspace-local management.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigFields, ConfigSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthlibInjector {
+    /// Optional manual path to an authlib-injector JAR; omit to use the managed JAR.
     pub jar: Option<String>,
     #[serde(default)]
     /// Authentication API URL for authlib-injector.
     #[config(command = "auth", command_short = 'A')]
     pub api_url: String,
+    /// Disable writing authlib-injector log files.
     pub no_log_file: Option<bool>,
+    /// Control Mojang namespace compatibility mode.
     pub mojang_namespace: Option<FeatureOption>,
+    /// Optional HTTP proxy URL for Mojang requests.
     pub mojang_proxy: Option<String>,
+    /// Control legacy skin polyfill support.
     pub legacy_skin_polyfill: Option<FeatureOption>,
+    /// authlib-injector debug flags.
     #[serde(default)]
     pub debug: Vec<String>,
+    /// Java package prefixes ignored by authlib-injector class transformation.
     #[serde(default)]
     pub ignored_packages: Vec<String>,
+    /// Disable authlib-injector's embedded HTTP server.
     pub disable_httpd: Option<bool>,
+    /// Port for authlib-injector's embedded HTTP server.
     pub httpd_port: Option<u16>,
+    /// Suppress showing server name in authlib-injector logs.
     pub no_show_server_name: Option<bool>,
+    /// Control Mojang anti-feature overrides.
     pub mojang_anti_features: Option<FeatureOption>,
+    /// Control player profile key handling.
     pub profile_key: Option<FeatureOption>,
+    /// Control username validation behavior.
     pub username_check: Option<FeatureOption>,
 }
 
@@ -148,7 +161,7 @@ impl AuthlibInjector {
 }
 
 /// Feature behavior chosen by the agent, with explicit upstream default support.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ConfigSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum FeatureOption {
     Default,

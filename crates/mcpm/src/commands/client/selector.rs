@@ -1,7 +1,7 @@
 //! Interactive client selection rendered through the shared TUI theme.
 
 use kacco_rich::Role;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -15,15 +15,14 @@ use kacco_lib::local::mc::client::MinecraftVersion;
 use thiserror::Error;
 use unicode_width::UnicodeWidthChar;
 
-use super::output::text;
-use crate::terminal as policy;
+use crate::{display::style::text, output};
 
 #[derive(Debug, Error)]
 enum SelectError {
     #[error("no client versions found in the selected directory")]
     NoVersions,
     #[error(
-        "interactive version selection requires terminal stdin, stdout, and stderr without --raw; {hint}"
+        "interactive version selection requires an interactive console terminal (stdin, stdout, and stderr TTYs); {hint}"
     )]
     Unavailable { hint: &'static str },
 }
@@ -52,7 +51,7 @@ pub(super) fn select(versions: &[MinecraftVersion], purpose: Purpose) -> Result<
     if versions.is_empty() {
         return Err(SelectError::NoVersions.into());
     }
-    if !policy::stdout_is_tty() || !io::stdin().is_terminal() {
+    if !output::selector_enabled() {
         return Err(SelectError::Unavailable {
             hint: purpose.hint(),
         }

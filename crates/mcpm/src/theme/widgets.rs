@@ -1,21 +1,21 @@
 //! Ratatui adapters for the active semantic theme and loader colors.
 
 use super::{Role, get};
-use crate::terminal;
+use crate::{output, terminal};
 use crossterm::style::{Attribute, ContentStyle};
 use ratatui::style::{Color, Modifier, Style};
 
 pub(crate) fn style(role: Role) -> Style {
-    content(get().tui(role, terminal::stderr_color_enabled()))
+    content(get().tui(role, output::stderr_color_enabled()))
 }
 
 pub(crate) fn loader(id: &str) -> Style {
-    content(get().tui_loader(id, terminal::stderr_color_enabled()))
+    content(get().tui_loader(id, output::stderr_color_enabled()))
 }
 
 pub(crate) fn source(id: &str) -> Style {
     let mut result = style(Role::Secondary);
-    if terminal::stderr_color_enabled()
+    if output::stderr_color_enabled()
         && let Some(value) = get().config.source_color(true, id)
     {
         result = result.fg(color(value.tui()));

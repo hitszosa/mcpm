@@ -14,6 +14,7 @@ use crate::{
         },
     },
     help::Help,
+    output::{self, node::kill as kill_output},
     ssh::SshArgs,
 };
 
@@ -34,8 +35,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): concise kill result on terminal stdout; idempotent notices on stderr.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated `action\\tstate\\trun_id\\tdetail`.
+            - [Console](primary) (default on terminals and redirected output): concise kill result (including idempotent notices) on stdout.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`action`, `state`, `domain`, `server`, `run_id`, `exit`); `stderr` stays empty on success.
             "
         ),
     );
@@ -53,11 +54,13 @@ pub(super) struct KillArgs {
 }
 
 pub(super) fn run(args: KillArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("node kill", kill_output::MODE)?;
     managed_kill::run(
         KillRequest {
             server: args.target.server,
             expected_domain: Some(HostDomain::Node),
             no_wait: args.no_wait,
+            format,
         },
         ssh,
     )

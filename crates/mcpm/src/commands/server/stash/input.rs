@@ -99,10 +99,3 @@ impl Multiple {
         Ok(selected)
     }
 }
-
-pub(super) fn label(selector: &Selector) -> String {
-    match selector {
-        Selector::Id(id) => id.to_string(),
-        Selector::Name(name) => name.clone(),
-    }
-}

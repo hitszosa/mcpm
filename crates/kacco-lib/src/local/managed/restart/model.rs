@@ -109,6 +109,15 @@ pub enum RestartAction {
 }
 
 impl RestartAction {
+    pub const ALL_NAMES: &[&str] = &["restart", "stop"];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Stop => "stop",
+        }
+    }
+
     fn is_default(&self) -> bool {
         matches!(self, Self::Restart)
     }
@@ -357,17 +366,45 @@ pub enum ExitMatcher {
 }
 
 impl ExitMatcher {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "crash" => Some(Self::Crash),
-            "watchdog" => Some(Self::Watchdog),
-            "other_crash" => Some(Self::OtherCrash),
-            "exit" => Some(Self::Exit),
-            "killed_by_user" => Some(Self::KilledByUser),
-            "killed_by_kacco" | "killed_by_mcpm" => Some(Self::KilledByKacco),
-            "any" => Some(Self::Any),
-            _ => None,
+    pub const ALL: &[Self] = &[
+        Self::Crash,
+        Self::Watchdog,
+        Self::OtherCrash,
+        Self::Exit,
+        Self::KilledByUser,
+        Self::KilledByKacco,
+        Self::Any,
+    ];
+
+    pub const ALL_NAMES: &[&str] = &[
+        Self::Crash.as_str(),
+        Self::Watchdog.as_str(),
+        Self::OtherCrash.as_str(),
+        Self::Exit.as_str(),
+        Self::KilledByUser.as_str(),
+        Self::KilledByKacco.as_str(),
+        Self::Any.as_str(),
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Crash => "crash",
+            Self::Watchdog => "watchdog",
+            Self::OtherCrash => "other_crash",
+            Self::Exit => "exit",
+            Self::KilledByUser => "killed_by_user",
+            Self::KilledByKacco => "killed_by_kacco",
+            Self::Any => "any",
         }
+    }
+
+    /// Parses a symbolic matcher name via [`ExitMatcher`]'s sole Serde [`Deserialize`] codec
+    /// (honoring aliases such as `"killed_by_mcpm"` without duplicating them).
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::deserialize(serde::de::value::StrDeserializer::<
+            serde::de::value::Error,
+        >::new(value))
+        .ok()
     }
 
     pub fn matches(self, kind: ExitKind, crash_type: Option<CrashReportType>) -> bool {
@@ -435,44 +472,56 @@ impl<'de> Deserialize<'de> for ExitMatchers {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum RuleKind {
+pub(super) enum RuleKind {
     #[default]
     Simple,
     Backoff,
     Custom,
 }
 
+impl RuleKind {
+    pub(super) const ALL_NAMES: &[&str] = &["simple", "backoff", "custom"];
+
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Backoff => "backoff",
+            Self::Custom => "custom",
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RestartRuleWire {
+pub(super) struct RestartRuleWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
+    pub(super) name: Option<String>,
     #[serde(default, skip_serializing_if = "RestartAction::is_default")]
-    action: RestartAction,
+    pub(super) action: RestartAction,
     #[serde(default, rename = "type")]
-    kind: RuleKind,
+    pub(super) kind: RuleKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    exit_type: Option<ExitMatchers>,
+    pub(super) exit_type: Option<ExitMatchers>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    exit_codes: Option<Vec<u32>>,
+    pub(super) exit_codes: Option<Vec<u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_runs: Option<u32>,
+    pub(super) max_runs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    window: Option<String>,
+    pub(super) window: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    delay: Option<String>,
+    pub(super) delay: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    initial_delay: Option<String>,
+    pub(super) initial_delay: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_delay: Option<String>,
+    pub(super) max_delay: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    multiplier: Option<f64>,
+    pub(super) multiplier: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    reset_after: Option<String>,
+    pub(super) reset_after: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    max_consecutive: Option<u32>,
+    pub(super) max_consecutive: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    condition: Option<String>,
+    pub(super) condition: Option<String>,
 }
 
 impl RestartRuleWire {

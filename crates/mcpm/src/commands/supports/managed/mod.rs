@@ -10,6 +10,7 @@ use kacco_rich::rich;
 use crate::help;
 
 pub(crate) mod attach;
+pub(crate) mod config;
 pub(crate) mod exec;
 pub(crate) mod kill;
 pub(crate) mod launch;
@@ -21,7 +22,7 @@ pub(crate) mod stop;
 pub(crate) mod wait;
 
 /// Platform modifier key name (`Option` on macOS, `Alt` elsewhere) used by inline attach resize help.
-pub(crate) use crate::display::attach::modifier_name;
+pub(crate) use attach::ui::modifier_name;
 
 /// The registered workspace directory that a managed command targets (`[PATH]`).
 #[derive(Debug, Args)]
@@ -41,11 +42,8 @@ pub(crate) struct ServerFlagArgs {
 
 /// Inline attachment presentation; ignored when `--detach` is used.
 #[derive(Debug, Args)]
-#[command(next_help_heading = "Mode options")]
+#[command(next_help_heading = crate::output::OUTPUT_OPTIONS_HEADING)]
 pub(crate) struct AttachmentArgs {
-    /// Disable the inline interface and use Console/Raw output.
-    #[arg(long)]
-    pub(crate) no_ui: bool,
     #[arg(
         long,
         value_parser = clap::value_parser!(u16).range(3..),

@@ -14,8 +14,9 @@ use kacco_rich::rich;
 use tokio::sync::OnceCell;
 
 use crate::{
-    commands::execution::Runtime,
+    commands::{CommandOutcome, execution::Runtime},
     help::{self, Help},
+    output::{self, OutputFormat},
     ssh::SshArgs,
 };
 
@@ -58,7 +59,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - [Commands that modify a server stash cache are refused](warning), including `verify --autoremove`, because snapshots depend on their contents.
             - Pass `--no-protect-stash` to bypass this guard; read-only `list`, `info`, `verify`, and `export` remain available.
-            - `remove --all` requires confirmation; pass `--yes` in Raw or non-interactive mode.
+            - `remove --all` requires confirmation; pass `--yes` in non-interactive or machine output mode.
             "
         ),
     );
@@ -66,8 +67,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default) and [Raw](primary) (`--raw` or redirected stdout).
-            - Raw `list`, `info`, and storage operations emit TSV; `refresh` succeeds silently.
+            - Query and verification commands (`list`, `info`, `verify`): [Console](primary) (terminal default), [TSV](primary) (redirected stdout default, or `--tsv`), and [JSON](primary) (`--json`), with `-H`/`--headers` and `--columns`/`--column`.
+            - Write and maintenance commands (`init`, `import`, `refresh`, `export`, `remove`, `rebuild-index`): [Console](primary) (terminal and redirected default; plain without ANSI when redirected) and [JSON](primary) (`--json`).
             "
         ),
     );
@@ -96,44 +97,45 @@ pub(crate) struct CacheArgs {
         ))
     )]
     no_protect_stash: bool,
-    #[arg(
-        long,
-        global = true,
-        help_heading = "Cache options",
-        help = help::inline(&rich!(
-            "Include a header row in Raw TSV output; ignored by Console and `refresh`"
-        ))
-    )]
-    headers: bool,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Initialize a missing or empty cache directory (Console, Raw).
-    #[command(after_help = init::after_help())]
-    Init,
-    /// Import content without calculating meta or ident (Console, Raw).
+    /// Initialize a missing or empty cache directory (Console, JSON).
+    Init(init::InitArgs),
+    /// Import content without calculating meta or ident (Console, JSON).
     Import(import::ImportArgs),
-    /// List BLAKE3 IDs or selected cache columns (Console, Raw).
+    /// List BLAKE3 IDs or selected cache columns (Console, TSV, JSON).
     List(list::ListArgs),
-    /// Inspect cached content and named metadata (Console, Raw).
+    /// Inspect cached content and named metadata (Console, TSV, JSON).
     Info(info::InfoArgs),
-    /// Refresh meta or ident metadata (Console, Raw).
+    /// Refresh meta or ident metadata (Console, JSON).
     Refresh(refresh::RefreshArgs),
-    /// Verify cached content without reading metadata (Console, Raw).
+    /// Verify cached content without reading metadata (Console, TSV, JSON).
     Verify(verify::VerifyArgs),
-    /// Export one object's bytes to multiple destinations (Console, Raw).
+    /// Export one object's bytes to multiple destinations (Console, JSON).
     Export(export::ExportArgs),
-    /// Remove selected or all cache-owned names; exported hard links remain (Console, Raw).
+    /// Remove selected or all cache-owned names; exported hard links remain (Console, JSON).
     Remove(remove::RemoveArgs),
-    /// Rebuild the optional imohash lookup index (Console, Raw).
-    #[command(after_help = rebuild_index::after_help())]
-    RebuildIndex,
+    /// Rebuild the optional imohash lookup index (Console, JSON).
+    RebuildIndex(rebuild_index::RebuildIndexArgs),
 }
 
-pub(crate) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
+pub(crate) fn run(args: CacheArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let (command_name, mode) = match &args.command {
+        Command::Init(_) => ("cache init", output::cache::init::MODE),
+        Command::Import(_) => ("cache import", output::cache::import::MODE),
+        Command::List(_) => ("cache list", output::cache::list::MODE),
+        Command::Info(_) => ("cache info", output::cache::info::MODE),
+        Command::Refresh(refresh) => (refresh.command_name(), output::cache::refresh::MODE),
+        Command::Verify(_) => ("cache verify", output::cache::verify::MODE),
+        Command::Export(_) => ("cache export", output::cache::export::MODE),
+        Command::Remove(_) => ("cache remove", output::cache::remove::MODE),
+        Command::RebuildIndex(_) => ("cache rebuild-index", output::cache::rebuild_index::MODE),
+    };
+    let format = output::resolve(command_name, mode)?;
     let selection = match args.directory {
         Some(path) => ModsCacheSelection::Directory { path },
         None => ModsCacheSelection::Default,
@@ -156,31 +158,32 @@ pub(crate) fn run(args: CacheArgs, ssh: SshArgs) -> Result<()> {
             selection,
             no_protect_stash: args.no_protect_stash,
         },
-        headers: args.headers,
+        format,
         target,
         ssh,
         executor: OnceCell::new(),
     };
     Runtime::new()?.block_on(async {
-        match command {
-            Command::Init => init::run(&context, &mut out).await?,
+        let outcome = match command {
+            Command::Init(args) => init::run(args, &context, &mut out).await?,
             Command::Import(args) => import::run(args, &context, &mut out).await?,
             Command::List(args) => list::run(args, &context, &mut out).await?,
             Command::Info(args) => info::run(args, &context, &mut out).await?,
             Command::Verify(args) => verify::run(args, &context, &mut out).await?,
             Command::Export(args) => export::run(args, &context, &mut out).await?,
             Command::Remove(args) => remove::run(args, &context, &mut out).await?,
-            Command::RebuildIndex => rebuild_index::run(&context, &mut out).await?,
+            Command::RebuildIndex(args) => rebuild_index::run(args, &context, &mut out).await?,
             Command::Refresh(args) => refresh::run(args, &context, &mut out).await?,
-        }
-        out.flush().map_err(Into::into)
+        };
+        out.flush()?;
+        Ok(outcome)
     })
 }
 
 /// Resolve execution only after each leaf has validated its input; reuse one connection.
 struct Context {
     cache: CacheInput,
-    headers: bool,
+    format: OutputFormat,
     target: String,
     ssh: SshArgs,
     executor: OnceCell<Executor>,

@@ -2,18 +2,29 @@
 
 use clap::Args;
 
-pub(super) use crate::display::source_match::Column;
+pub(super) use crate::output::shared::source::identify::IdentifyColumn as Column;
+use crate::output::OUTPUT_OPTIONS_HEADING;
 
 #[derive(Args, Debug)]
 pub(super) struct ColumnArgs {
     /// Columns: I=index, P=path, O=source, J=project, F=id, A=filename, B=size, R=role, S=status; Q=query_status, C=cache_coverage, G=origin are optional.
-    #[arg(short = 'C', value_name = "COLUMNS", value_parser = parse_letters)]
+    #[arg(
+        short = 'C',
+        value_name = "COLUMNS",
+        value_parser = parse_letters,
+        help_heading = OUTPUT_OPTIONS_HEADING
+    )]
     compact: Vec<String>,
     /// Comma-separated columns, combined with -C and --column.
-    #[arg(long, value_enum, value_delimiter = ',')]
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        help_heading = OUTPUT_OPTIONS_HEADING
+    )]
     columns: Vec<Column>,
     /// Select one column; repeat to select multiple columns.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, help_heading = OUTPUT_OPTIONS_HEADING)]
     column: Vec<Column>,
 }
 

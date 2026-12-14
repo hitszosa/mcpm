@@ -9,9 +9,15 @@ use kacco_rich::rich;
 
 use super::columns::{self, Columns};
 use crate::{
-    display::cache::{self, Column},
+    commands::CommandOutcome,
     help::{self, Help},
-    terminal,
+    output::{
+        self, OutputFormat, ToConsole, ToTsv,
+        cache::{
+            list::{self, DEFAULT_COLUMNS, ListColumn, Output, Row},
+            shared::CacheColumn,
+        },
+    },
 };
 
 fn after_help() -> clap::builder::StyledStr {
@@ -22,8 +28,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - Shows only `blake3` by default; pass `--details` for all columns, or `-C` / `--column` / `--columns` to pick specific columns (explicit column selection takes precedence over `--details`).
-            - The `metadatas` column shows full metadata details in Console and metadata names only in Raw.
-            - In Console mode, prompts `Y/n` (default [Yes](primary)) before listing more than 80 entries (configurable in `frontend/cli.toml`).
+            - The `metadatas` column shows full metadata details in Console and JSON (when selected), and comma-separated metadata names in TSV.
+            - In interactive Console mode, prompts `Y/n` (default [Yes](primary)) before listing more than 80 entries (configurable in `frontend/cli.toml`).
             "
         ),
     );
@@ -33,7 +39,8 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - `{tools} cache list`
             - `{tools} cache list --details`
-            - `{tools} --raw cache --headers list -C BSM`
+            - `{tools} cache list --tsv -H -C BSM`
+            - `{tools} cache list --json --details`
             "
         ),
     );
@@ -42,7 +49,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [Console](primary) (terminal default): prints each selected field on its own line.
-            - [Raw](primary) (TSV; `--raw` or redirected stdout): `--headers` adds a header row.
+            - [TSV](primary) (redirected stdout default, or `--tsv`): tab-separated rows; supports `-H`/`--headers`, `-C`, `--columns`, and `--column`.
+            - [JSON](primary) (`--json`): JSON array of cache entry objects on stdout.
             "
         ),
     );
@@ -56,6 +64,7 @@ pub(super) struct ListArgs {
     columns: Columns,
     #[arg(
         long,
+        help_heading = output::OUTPUT_OPTIONS_HEADING,
         help = help::inline(&rich!(
             "Select all columns by default; explicit column selection takes precedence"
         ))
@@ -67,31 +76,60 @@ pub(super) async fn run(
     args: ListArgs,
     context: &super::Context,
     out: &mut impl Write,
-) -> Result<()> {
-    let columns = args.columns.selected(if args.details {
-        &Column::ALL
+) -> Result<CommandOutcome> {
+    let columns: Vec<ListColumn> = args.columns.selected(if args.details {
+        &CacheColumn::ALL
     } else {
-        &[Column::Blake3]
+        DEFAULT_COLUMNS
     });
     let executor = context.executor().await?;
     let inventory = executor.call::<List>(context.cache.clone()).await?;
     if !crate::commands::confirm::reading(inventory.entries.len(), "cache entries")? {
-        return Ok(());
+        return Ok(CommandOutcome::Completed);
     }
-    if terminal::stdout_is_tty() && columns.len() == 1 {
-        cache::single_header(out, columns[0], args.columns.explicit() || args.details)?;
-    } else {
-        cache::headers(out, &columns, context.headers)?;
-    }
-    let options = columns::read_options(&columns);
-    let mut first = true;
-    let mut render = |entry: &kacco::operations::cache::Entry| -> Result<()> {
-        if !first && terminal::stdout_is_tty() && columns.len() > 1 {
-            writeln!(out)?;
+    let console_mode = output::console_mode();
+    let explicit_columns = args.columns.explicit() || args.details;
+    match context.format {
+        OutputFormat::Console if columns.len() == 1 => {
+            list::write_console_single_header(out, columns[0], explicit_columns, console_mode)?;
         }
-        cache::list_entry(out, entry, &columns)?;
-        out.flush()?;
-        first = false;
+        OutputFormat::Tsv => {
+            list::write_tsv_header(out, args.columns.headers(), &columns)?;
+        }
+        OutputFormat::Console | OutputFormat::Json => {}
+        OutputFormat::Tui => unreachable!("cache list does not support TUI"),
+    }
+    let options = columns::read_options(&columns, context.format);
+    let mut json_entries = Vec::new();
+    let mut first = true;
+    let mut render = |entry: kacco::operations::cache::Entry| -> Result<()> {
+        match context.format {
+            OutputFormat::Json => {
+                json_entries.push(entry);
+            }
+            OutputFormat::Console => {
+                if !first && columns.len() > 1 {
+                    writeln!(out)?;
+                }
+                Row {
+                    entry: &entry,
+                    columns: &columns,
+                }
+                .to_console(out, console_mode)?;
+                out.flush()?;
+                first = false;
+            }
+            OutputFormat::Tsv => {
+                Row {
+                    entry: &entry,
+                    columns: &columns,
+                }
+                .to_tsv(out, &columns, false)?;
+                out.flush()?;
+                first = false;
+            }
+            OutputFormat::Tui => unreachable!("cache list does not support TUI"),
+        }
         Ok(())
     };
     if options.sha256 || (options.metadata && options.metadata_details) {
@@ -113,12 +151,24 @@ pub(super) async fn run(
             })
             .await?;
         while let Some(entry) = stream.next().await {
-            render(&entry?)?;
+            render(entry?)?;
         }
     } else {
+        let include_meta_names = options.metadata || context.format == OutputFormat::Json;
         for entry in inventory.entries {
-            render(&entry.into_entry(options.metadata)?)?;
+            render(entry.into_entry(include_meta_names)?)?;
         }
     }
-    Ok(())
+    if context.format == OutputFormat::Json {
+        output::json::write_value(
+            out,
+            &Output {
+                entries: &json_entries,
+                columns: &columns,
+                explicit_columns,
+                decoded_metadatas: options.metadata_details,
+            },
+        )?;
+    }
+    Ok(CommandOutcome::Completed)
 }

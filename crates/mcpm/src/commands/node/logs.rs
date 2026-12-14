@@ -47,8 +47,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): colored Velocity log headers on terminal stdout, with Java stderr prefixed by `[[java stderr]]`.
-            - [Raw](primary) (`--raw` or redirected stdout): raw log bytes on stdout; retention gaps and `--print-cursor` summaries go to stderr.
+            - [Console](primary) (default on TTY and when redirected): cleaned Velocity log lines on stdout (colored on terminal, plain without ANSI when redirected, with Java stderr prefixed by `[[java stderr]]`); retention gaps and `--print-cursor` summaries go to stderr.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`run_id`, `domain`, `server`, `source_filter`, `oldest_cursor`, `latest_cursor`, `cursor`, `gaps`, `entries`) for snapshot queries, or an NDJSON event stream (`log`, `gap`, trailing `end`) with `-f`/`--follow`; `stderr` stays empty on success.
             "
         ),
     );

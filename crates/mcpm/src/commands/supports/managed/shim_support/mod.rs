@@ -265,7 +265,7 @@ pub(crate) async fn wait_until(
                         bail!(
                             "{observed_subject} exited before reaching {}: {}",
                             target.label(),
-                            crate::display::workspace::format_exit(&reason)
+                            crate::output::shared::workspace::format_exit(&reason)
                         );
                     }
                     WaitStep::Continue => {}

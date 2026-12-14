@@ -45,6 +45,7 @@ regex = { workspace = true }
 kacco-lib = { workspace = true }
 kacco = { workspace = true }
 kacco-exec = { workspace = true }
+kacco-json = { workspace = true }
 kacco-rich = { workspace = true }
 owo-colors = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

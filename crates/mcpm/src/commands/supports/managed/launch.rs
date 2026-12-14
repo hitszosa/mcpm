@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    io::{self, Write},
     path::PathBuf,
     time::Duration,
 };
@@ -21,6 +22,13 @@ use super::{
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
     help,
+    output::{
+        self, OutputFormat, StableLabel, ToJson,
+        shared::managed::{
+            attach::{self as attach_output, json::AttachEvent},
+            launch::{self as launch_output, LaunchProgress},
+        },
+    },
     ssh::SshArgs,
 };
 
@@ -87,12 +95,16 @@ pub(crate) struct LaunchRequest {
     pub(crate) detach: bool,
     pub(crate) wait: Option<WaitTarget>,
     pub(crate) wait_timeout: Option<Duration>,
-    pub(crate) no_ui: bool,
     pub(crate) input_height: u16,
 }
 
 /// Runs Host-routed streaming launch, optional detached wait, or interactive attachment.
 pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = if request.detach {
+        output::resolve("launch --detach", launch_output::DETACHED_MODE)?
+    } else {
+        output::resolve("launch", launch_output::ATTACH_MODE)?
+    };
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
         let resolved = ssh.connect_workspace(request.server).await?;
@@ -100,6 +112,9 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
         let server = resolved.path;
         let remote = resolved.remote;
         let cluster_selection = resolved.cluster_selection;
+        let route = cluster_selection
+            .as_ref()
+            .map(|selection| selection.route_path.join("/"));
         let mut events = executor
             .call::<shim::Launch>(shim::LaunchInput {
                 server: server.clone(),
@@ -113,9 +128,12 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
                     .map(|selection| selection.direct_child.clone()),
             })
             .await?;
-        let mut progress = crate::display::server::launch::LaunchProgress::default();
+        let emit_json_events = format == OutputFormat::Json && !request.detach;
+        let mut progress = (format != OutputFormat::Json).then(LaunchProgress::default);
         let mut starting = false;
         let mut launched = None;
+        let mut warnings = Vec::new();
+        let mut cluster_issues = Vec::new();
         let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
         loop {
             tokio::select! {
@@ -130,19 +148,70 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
                 }
                 event = events.next() => match event {
                     Some(Ok(shim::LaunchEvent::Progress { message, bytes })) => {
-                        progress.host_event(&message, bytes);
+                        if emit_json_events {
+                            let mut stdout = io::stdout().lock();
+                            attach_output::write_event(
+                                &mut stdout,
+                                &AttachEvent::LaunchProgress {
+                                    message,
+                                    bytes_received: bytes.map(|(received, _)| received),
+                                    bytes_total: bytes.and_then(|(_, total)| total),
+                                },
+                            )?;
+                        } else if let Some(progress) = &mut progress {
+                            progress.host_event(&message, bytes);
+                        }
                     }
                     Some(Ok(shim::LaunchEvent::Warning(warning))) => {
-                        progress.warning(&warning);
+                        if emit_json_events {
+                            let mut stdout = io::stdout().lock();
+                            attach_output::write_event(
+                                &mut stdout,
+                                &AttachEvent::LaunchWarning(warning.to_json()),
+                            )?;
+                        } else if let Some(progress) = &mut progress {
+                            progress.warning(&warning);
+                        }
+                        warnings.push(warning);
                     }
                     Some(Ok(shim::LaunchEvent::ClusterIssue(issue))) => {
-                        progress.cluster_issue(&issue);
+                        if emit_json_events {
+                            let mut stdout = io::stdout().lock();
+                            attach_output::write_event(
+                                &mut stdout,
+                                &AttachEvent::ClusterIssue(issue.to_json()),
+                            )?;
+                        } else if let Some(progress) = &mut progress {
+                            progress.cluster_issue(&issue);
+                        }
+                        cluster_issues.push(issue);
                     }
                     Some(Ok(shim::LaunchEvent::Starting)) => {
                         starting = true;
-                        progress.starting();
+                        if emit_json_events {
+                            let mut stdout = io::stdout().lock();
+                            attach_output::write_event(&mut stdout, &AttachEvent::LaunchStarting)?;
+                        } else if let Some(progress) = &mut progress {
+                            progress.starting();
+                        }
                     }
-                    Some(Ok(shim::LaunchEvent::Launched(value))) => launched = Some(value),
+                    Some(Ok(shim::LaunchEvent::Launched(value))) => {
+                        if emit_json_events {
+                            let mut stdout = io::stdout().lock();
+                            attach_output::write_event(
+                                &mut stdout,
+                                &AttachEvent::Launched {
+                                    run_id: value.reference.run_id.clone(),
+                                    domain: value.domain.stable_label().to_owned(),
+                                    server: value.reference.server.to_string_lossy().into_owned(),
+                                    route: route.clone(),
+                                    initial_cursor: value.initial_cursor,
+                                    state: value.state.to_json(),
+                                },
+                            )?;
+                        }
+                        launched = Some(value);
+                    }
                     Some(Err(error)) => return Err(error),
                     None => break,
                 }
@@ -151,6 +220,7 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
         drop(progress);
         let launched = launched.context("launch ended without a shim handle")?;
         if request.detach {
+            let mut waited_snapshot = None;
             if let Some(wait_target) = request.wait {
                 match shim_support::wait_until(
                     &executor,
@@ -161,13 +231,24 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
                 )
                 .await?
                 {
-                    WaitOutcome::Reached(_) => {}
+                    WaitOutcome::Reached(snap) => waited_snapshot = Some(snap),
                     WaitOutcome::Interrupted => {
                         return Ok(CommandOutcome::Exited(130));
                     }
                 }
             }
-            println!("{}", launched.reference.run_id);
+            let out = launch_output::Output {
+                launched: &launched,
+                waited_snapshot: waited_snapshot.as_deref(),
+                route: route.as_deref(),
+                waited: request.wait.map(WaitTarget::label),
+                warnings: &warnings,
+                cluster_issues: &cluster_issues,
+            };
+            let mut stdout = io::stdout().lock();
+            output::render_console_json(&mut stdout, &out, format)
+                .context("failed to write detached launch result")?;
+            stdout.flush()?;
             return Ok(CommandOutcome::Completed);
         }
         if let Some(selection) = cluster_selection {
@@ -179,7 +260,7 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
                 launched.reference,
                 launched.domain,
                 launched.initial_cursor,
-                request.no_ui,
+                format,
                 request.input_height,
             )
             .await;
@@ -191,7 +272,7 @@ pub(crate) fn run(request: LaunchRequest, ssh: SshArgs) -> Result<CommandOutcome
             Some(launched.domain),
             Some(launched.initial_cursor),
             None,
-            request.no_ui,
+            format,
             request.input_height,
         )
         .await

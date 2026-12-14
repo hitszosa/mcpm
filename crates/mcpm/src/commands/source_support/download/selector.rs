@@ -1,10 +1,10 @@
-//! Interactive Console disambiguation and Raw diagnostics for multiple exact version matches.
+//! Interactive Console disambiguation and non-interactive diagnostics for multiple exact version matches.
 
 use std::fmt::Write as _;
 
 use anyhow::{Context, Result, anyhow};
 use console::Term;
-use kacco_lib::source::{ProjectFile, ReleaseType, SourceId};
+use kacco_lib::source::{ProjectFile, SourceId};
 
 use crate::{
     commands::terminal_input,
@@ -12,10 +12,12 @@ use crate::{
         size::binary,
         style::{OutputStyle, text},
     },
+    output::{StableLabel, shared::error},
 };
 
 /// One download target whose exact mod version matched multiple publications on a source.
 pub(super) struct AmbiguousMatch {
+    pub index: usize,
     pub input: String,
     pub source: SourceId,
     pub project_name: Option<String>,
@@ -55,7 +57,7 @@ pub(super) fn select(item: &AmbiguousMatch) -> Result<Option<usize>> {
         style.primary(item.project_heading())
     ))?;
     for (index, file) in item.candidates.iter().enumerate() {
-        let release = release_label(file.release_type);
+        let release = file.release_type.stable_label();
         let loaders = if file.loaders.is_empty() {
             "-".to_owned()
         } else {
@@ -113,7 +115,7 @@ pub(super) fn select(item: &AmbiguousMatch) -> Result<Option<usize>> {
     }
 }
 
-/// Formats an unambiguous multi-line error for Raw / non-interactive callers.
+/// Formats an unambiguous multi-line error for non-interactive Console callers.
 pub(super) fn ambiguous_error(item: &AmbiguousMatch) -> anyhow::Error {
     let mut message = format!(
         "multiple files match version {:?} for {} (input {:?}); specify an exact file ID:",
@@ -122,7 +124,7 @@ pub(super) fn ambiguous_error(item: &AmbiguousMatch) -> anyhow::Error {
         item.input
     );
     for (index, file) in item.candidates.iter().enumerate() {
-        let release = release_label(file.release_type);
+        let release = file.release_type.stable_label();
         let loaders = if file.loaders.is_empty() {
             "-".to_owned()
         } else {
@@ -148,11 +150,18 @@ pub(super) fn ambiguous_error(item: &AmbiguousMatch) -> anyhow::Error {
     anyhow!(message)
 }
 
-fn release_label(value: ReleaseType) -> &'static str {
-    match value {
-        ReleaseType::Release => "release",
-        ReleaseType::Beta => "beta",
-        ReleaseType::Alpha => "alpha",
-        ReleaseType::Unknown => "unknown",
+/// Builds a concise embedded [`error::json::Error`] for an ambiguous match inside JSON reports.
+pub(super) fn ambiguous_error_json(item: &AmbiguousMatch) -> error::json::Error {
+    error::json::Error {
+        remote: false,
+        message: format!(
+            "multiple files match version {:?} for {} (input {:?})",
+            item.version,
+            item.project_heading(),
+            item.input
+        ),
+        causes: Vec::new(),
+        branches: Vec::new(),
+        tips: vec!["Specify an exact file ID via <source>:<project>@file:<file_id>.".to_owned()],
     }
 }

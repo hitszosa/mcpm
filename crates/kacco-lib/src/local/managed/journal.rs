@@ -182,6 +182,18 @@ impl WorkspaceLock {
         })
     }
 
+    /// Acquires a shared read lock for `dry_run`, or an exclusive write lock plus clean-journal
+    /// check when persisting configuration edits.
+    pub fn acquire_for_edit(root: &Path, dry_run: bool) -> Result<Self> {
+        if dry_run {
+            Self::acquire_read(root)
+        } else {
+            let lock = Self::acquire_write(root)?;
+            Self::require_clean(root)?;
+            Ok(lock)
+        }
+    }
+
     /// Acquires an exclusive write lock on `<meta_dir>/server.lock`, creating `<meta_dir>/` as needed.
     ///
     /// Does not reject pending journals so recovery workflows can hold the write lock.
@@ -491,18 +503,66 @@ pub(crate) fn install(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
     }
 }
 
-pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Atomically replaces `path` with `bytes` using a sibling temporary file, preserving existing
+/// file permissions unless `force_owner_only` restricts Unix mode to `0o600`.
+///
+/// Rejects symlinks and non-regular existing targets, flushes file contents with `sync_all`,
+/// atomically renames into place, and syncs the parent directory.
+pub fn atomic_replace_preserving_permissions(
+    path: &Path,
+    bytes: &[u8],
+    force_owner_only: bool,
+) -> Result<()> {
     let parent = path
         .parent()
-        .context("configuration target has no parent")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let existing_permissions = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink(),
+                "refusing to replace symlink {path:?}"
+            );
+            ensure!(
+                meta.is_file(),
+                "refusing to replace non-regular file {path:?}"
+            );
+            (!force_owner_only).then(|| meta.permissions())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).with_context(|| format!("failed to inspect {path:?}")),
+    };
+
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("failed to create temporary file in {parent:?}"))?;
+
+    #[cfg(unix)]
+    if force_owner_only {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("failed to restrict permissions on {path:?}"))?;
+    }
+    if let Some(permissions) = existing_permissions {
+        fs::set_permissions(temporary.path(), permissions)
+            .with_context(|| format!("failed to preserve permissions on {path:?}"))?;
+    }
+
+    temporary
+        .write_all(bytes)
+        .with_context(|| format!("failed to write temporary file for {path:?}"))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .with_context(|| format!("failed to sync temporary file for {path:?}"))?;
     temporary
         .persist(path)
         .map_err(|error| error.error)
         .with_context(|| format!("failed to publish {path:?}"))?;
     sync_directory(parent)
+}
+
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_replace_preserving_permissions(path, bytes, false)
 }
 
 pub(crate) fn sync_directory(path: &Path) -> Result<()> {

@@ -2,7 +2,11 @@
 //! (Paper / Purpur / Folia / Leaves) through `server.new`; EULA interaction and presentation
 //! stay on the frontend.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -16,13 +20,15 @@ use super::loader_spec::NewLoaderSpec;
 use crate::{
     cli::mirror::MirrorArgs,
     commands::{CommandOutcome, execution::Runtime},
-    display::server::loader::LoaderProgress,
     help::{self, Help},
+    output::{
+        self, OUTPUT_OPTIONS_HEADING, OutputFormat,
+        server::{new as new_output, shared::loader::LoaderProgress},
+    },
     ssh::SshArgs,
 };
 
 mod eula;
-mod output;
 
 /// Builds creation behavior, supported loader categories, and restrictions in reading order.
 fn after_help() -> clap::builder::StyledStr {
@@ -68,7 +74,12 @@ fn after_help() -> clap::builder::StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw with `--raw` or redirected stdout."),
+        &rich!(
+            "
+            - [Console](primary) (default on terminals and redirected output): styled server snapshot on TTY or plain untruncated key-value output when redirected; RCON details and EULA reminder go to stderr.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`server`, `git`, `java_major`, `eula_accepted`, `rcon`, `notices`, `loader_error`, `remote`); `stderr` stays empty on success and on partial `loader_error`.
+            "
+        ),
     );
     help.finish()
 }
@@ -114,7 +125,7 @@ pub(super) struct NewArgs {
     #[arg(
         short = 'e',
         long,
-        conflicts_with = "raw",
+        conflicts_with = "json",
         help_heading = "Server options",
         help = help::inline(&rich!(
             "Fetch the current EULA and ask whether to accept it; only `y`/`yes` accepts (default: `no`)"
@@ -148,20 +159,31 @@ pub(super) struct NewArgs {
     #[arg(short = 'g', long, conflicts_with = "no_git", help_heading = "Git options")]
     git: bool,
     /// Show the complete generated startup command.
-    #[arg(long, help_heading = "Result options")]
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
     full_command: bool,
 }
 
 pub(super) fn run(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("new", new_output::MODE)?;
+    if args.eula && format == OutputFormat::Json {
+        return Err(output::UsageError::InvalidArgument(
+            "--eula cannot be used with JSON output mode".into(),
+        )
+        .into());
+    }
     let runtime = Runtime::new()?;
-    let result = runtime.block_on(run_async(args, ssh));
+    let result = runtime.block_on(run_async(args, format, ssh));
     // Allow local blocking loader cancellation cleanup to terminate any installer process tree
     // and remove `.mcpm/loader-install/<id>/` before exiting.
     runtime.shutdown_timeout(Duration::from_secs(5));
     result
 }
 
-async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+async fn run_async(
+    args: NewArgs,
+    format: OutputFormat,
+    ssh: SshArgs,
+) -> Result<CommandOutcome> {
     let target = match args.loader {
         Some(spec) => spec.into_target(args.loader_version)?,
         None => NewTarget::Vanilla { loader: None },
@@ -183,6 +205,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
     }
     let (executor, path, remote) = ssh.create_executor(Some(args.path)).await?;
     let path = path.context("server creation requires a path")?;
+    let mut notices = Vec::new();
     let (prepared, eula_preview) = prepare(
         &executor,
         NewInput::Prepare {
@@ -193,6 +216,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             rcon_requested: args.rcon_port.is_some() || args.rcon_password.is_some(),
             target: target.clone(),
         },
+        &mut notices,
     )
     .await?;
     let accepted = if args.eula {
@@ -246,7 +270,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                 drop(stream);
                 tokio::task::yield_now().await;
                 drop(executor);
-                bail!("server creation cancelled");
+                return Err(output::InterruptedError("server creation cancelled").into());
             }
             next = stream.next() => {
                 let Some(event) = next else {
@@ -266,6 +290,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
                     }
                     NewEvent::Notice(notice) => {
                         progress.notice(&notice);
+                        notices.push(notice);
                     }
                     NewEvent::Publishing { message } => {
                         publishing = true;
@@ -283,14 +308,40 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
 
     let mut installed = result.context("server creation stream ended without its result")?;
     let loader_error = installed.loader_error.take();
-    output::write(
-        &installed,
-        args.full_command,
-        accepted,
-        remote.as_ref(),
-        loader_error.as_ref(),
-        requested_installer,
-    )?;
+    let loader_error_json = loader_error.as_ref().map(|err| {
+        let mut json_err = crate::diagnostics::to_error_json(err.as_inner());
+        if let Some(loader) = requested_installer {
+            let retry = new_output::retry_add_loader_command(loader);
+            json_err.tips.push(format!(
+                "The Vanilla server is intact. Retry loader installation with `{retry}`."
+            ));
+        }
+        json_err
+    });
+    let out = new_output::Output {
+        installed: &installed,
+        full_command: args.full_command,
+        eula_accepted: accepted,
+        notices: &notices,
+        loader_error: loader_error_json.as_ref(),
+        remote: remote.as_ref(),
+    };
+    {
+        let mut stdout = io::stdout().lock();
+        output::render_console_json(&mut stdout, &out, format)
+            .context("failed to write created server information")?;
+        stdout
+            .flush()
+            .context("failed to flush created server information")?;
+    }
+    if format == OutputFormat::Console {
+        new_output::write_stderr_notices(
+            &installed,
+            accepted,
+            loader_error.as_ref(),
+            requested_installer,
+        )?;
+    }
     Ok(if loader_error.is_some() {
         CommandOutcome::Exited(1)
     } else {
@@ -302,6 +353,7 @@ async fn run_async(args: NewArgs, ssh: SshArgs) -> Result<CommandOutcome> {
 async fn prepare(
     executor: &kacco_exec::service::Executor,
     input: NewInput,
+    notices: &mut Vec<String>,
 ) -> Result<(Prepared, Option<EulaPreview>)> {
     let mut progress = LoaderProgress::new(
         "Checking Minecraft version...",
@@ -317,6 +369,7 @@ async fn prepare(
             NewEvent::InstallerActivity(_) => {}
             NewEvent::Notice(notice) => {
                 progress.notice(&notice);
+                notices.push(notice);
             }
             NewEvent::Prepared {
                 prepared: value,

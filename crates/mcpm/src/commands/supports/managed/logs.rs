@@ -1,23 +1,32 @@
 //! Shared managed log inspection, tailing, cursor resume, and live follow execution flow.
 
-use std::path::PathBuf;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, ValueEnum};
 use kacco::{
-    operations::shim::{Gap, LogBatch, LogsInput, MAX_LOG_BLOCK_BYTES, SubscribeLogs},
+    operations::shim::{Gap, LogBatch, LogsInput, MAX_LOG_BLOCK_BYTES, Source, SubscribeLogs},
     workspace::HostDomain,
 };
 use kacco_rich::rich;
 
 use super::shim_support::{
     self,
-    logs::{SourceFilter, emit_history, open_filtered},
+    logs::{emit_history, open_filtered},
 };
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
-    display::server::logs::LogsWriter,
     help,
+    output::{
+        self, OutputFormat, StableLabel, ToJson,
+        shared::managed::logs::{
+            self as logs_output, LogLineFramer, LogsConsoleWriter, SourceFilter,
+            json::{LogEntry, LogGapRange, LogsEvent},
+        },
+    },
     ssh::SshArgs,
 };
 
@@ -120,16 +129,109 @@ pub(crate) struct LogsRequest {
 
 /// Executes managed log inspection, tailing, or live follow against the target Host shim.
 pub(crate) fn run(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("logs", logs_output::MODE)?;
     let runtime = Runtime::new()?;
-    runtime.block_on(run_async(request, ssh))
+    runtime.block_on(run_async(request, format, ssh))
 }
 
-async fn run_async(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome> {
+enum LogsSink {
+    Console(LogsConsoleWriter),
+    JsonSnapshot {
+        framer: LogLineFramer,
+        gaps: Vec<LogGapRange>,
+        entries: Vec<LogEntry>,
+    },
+    JsonFollow {
+        framer: LogLineFramer,
+    },
+}
+
+impl LogsSink {
+    fn new(format: OutputFormat, follow: bool, run_id: String) -> Self {
+        match format {
+            OutputFormat::Console => Self::Console(LogsConsoleWriter::new(run_id)),
+            OutputFormat::Json if follow => Self::JsonFollow {
+                framer: LogLineFramer::default(),
+            },
+            OutputFormat::Json => Self::JsonSnapshot {
+                framer: LogLineFramer::default(),
+                gaps: Vec::new(),
+                entries: Vec::new(),
+            },
+            OutputFormat::Tsv | OutputFormat::Tui => {
+                unreachable!("logs does not support {format:?}")
+            }
+        }
+    }
+
+    fn push(&mut self, source: Source, seq: u64, bytes: &[u8]) -> Result<()> {
+        match self {
+            Self::Console(writer) => writer.push(source, bytes),
+            Self::JsonSnapshot {
+                framer, entries, ..
+            } => framer.push(source, seq, bytes, &mut |entry| {
+                entries.push(entry);
+                Ok(())
+            }),
+            Self::JsonFollow { framer } => framer.push(source, seq, bytes, &mut write_follow_log),
+        }
+    }
+
+    fn finish_source(&mut self, source: Source) -> Result<()> {
+        match self {
+            Self::Console(writer) => writer.finish_source(source),
+            Self::JsonSnapshot {
+                framer, entries, ..
+            } => framer.finish_source(source, &mut |entry| {
+                entries.push(entry);
+                Ok(())
+            }),
+            Self::JsonFollow { framer } => framer.finish_source(source, &mut write_follow_log),
+        }
+    }
+
+    fn gap(&mut self, gap: &Gap) -> Result<()> {
+        match self {
+            Self::Console(writer) => writer.gap(gap),
+            Self::JsonSnapshot {
+                framer,
+                gaps,
+                entries,
+            } => {
+                framer.finish_all(&mut |entry| {
+                    entries.push(entry);
+                    Ok(())
+                })?;
+                gaps.push(gap.to_json());
+                Ok(())
+            }
+            Self::JsonFollow { framer } => {
+                framer.finish_all(&mut write_follow_log)?;
+                let mut stdout = io::stdout().lock();
+                output::json::write_event(&mut stdout, &LogsEvent::Gap(gap.to_json()))?;
+                Ok(())
+            }
+        }
+    }
+}
+
+fn write_follow_log(entry: LogEntry) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    output::json::write_event(&mut stdout, &LogsEvent::Log(entry))?;
+    Ok(())
+}
+
+async fn run_async(
+    request: LogsRequest,
+    format: OutputFormat,
+    ssh: SshArgs,
+) -> Result<CommandOutcome> {
     let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
     let snapshot = shim_support::inspect(&executor, server, request.expected_domain).await?;
-    let expected_domain = Some(snapshot.domain());
+    let domain = snapshot.domain();
+    let expected_domain = Some(domain);
     let filter = request.source;
-    let mut writer = LogsWriter::new();
+    let mut sink = LogsSink::new(format, request.follow, snapshot.reference.run_id.clone());
     let mut cursor = snapshot.logs.latest;
     let mut interrupted = false;
 
@@ -159,7 +261,7 @@ async fn run_async(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome>
             let snapshot_limit = (!request.follow).then_some(snapshot.logs.latest);
             let outcome = drain_channel(
                 &mut channel,
-                &mut writer,
+                &mut sink,
                 filter,
                 snapshot_limit,
                 &mut cursor,
@@ -185,14 +287,14 @@ async fn run_async(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome>
             )
             .await?;
             if let Some(gap) = &opened.history_gap {
-                writer.gap(gap)?;
+                sink.gap(gap)?;
             }
             emit_history(
                 opened.history.drain(..).collect(),
-                |source, bytes, finish_after| {
-                    writer.push(source, bytes)?;
+                |line, finish_after| {
+                    sink.push(line.source, line.cursor_start, &line.bytes)?;
                     if finish_after {
-                        writer.finish_source(source)?;
+                        sink.finish_source(line.source)?;
                     }
                     Ok(())
                 },
@@ -202,11 +304,11 @@ async fn run_async(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome>
             if request.follow {
                 let mut done = false;
                 if let Some(batch) = opened.pending {
-                    done = emit_batch(&mut writer, batch, filter, None, &mut cursor)?;
+                    done = emit_batch(&mut sink, batch, filter, None, &mut cursor)?;
                 }
                 if !done && !opened.finished {
                     let outcome =
-                        drain_channel(&mut opened.channel, &mut writer, filter, None, &mut cursor)
+                        drain_channel(&mut opened.channel, &mut sink, filter, None, &mut cursor)
                             .await?;
                     interrupted = outcome == DrainOutcome::Interrupted;
                 }
@@ -214,9 +316,51 @@ async fn run_async(request: LogsRequest, ssh: SshArgs) -> Result<CommandOutcome>
         }
     }
 
-    writer.finish_all()?;
-    if request.print_cursor {
-        writer.cursor(cursor, &snapshot.reference.run_id)?;
+    match sink {
+        LogsSink::Console(mut writer) => {
+            writer.finish_all()?;
+            if request.print_cursor {
+                writer.cursor(cursor)?;
+            }
+        }
+        LogsSink::JsonSnapshot {
+            mut framer,
+            gaps,
+            mut entries,
+        } => {
+            framer.finish_all(&mut |entry| {
+                entries.push(entry);
+                Ok(())
+            })?;
+            let out = logs_output::Output {
+                run_id: &snapshot.reference.run_id,
+                domain,
+                server: &snapshot.reference.server,
+                source_filter: filter,
+                oldest_cursor: snapshot.logs.oldest,
+                latest_cursor: snapshot.logs.latest,
+                cursor,
+                gaps,
+                entries,
+            };
+            let mut stdout = io::stdout().lock();
+            output::json::write_value(&mut stdout, &out)?;
+            stdout.flush()?;
+        }
+        LogsSink::JsonFollow { mut framer } => {
+            framer.finish_all(&mut write_follow_log)?;
+            let mut stdout = io::stdout().lock();
+            output::json::write_event(
+                &mut stdout,
+                &LogsEvent::End {
+                    run_id: snapshot.reference.run_id.clone(),
+                    domain: domain.stable_label().to_owned(),
+                    cursor,
+                    finished: !interrupted,
+                    interrupted,
+                },
+            )?;
+        }
     }
     Ok(if interrupted {
         CommandOutcome::Exited(130)
@@ -233,7 +377,7 @@ enum DrainOutcome {
 
 async fn drain_channel(
     channel: &mut kacco_exec::operation::StreamingOutput<LogBatch>,
-    writer: &mut LogsWriter,
+    sink: &mut LogsSink,
     filter: SourceFilter,
     stop_at: Option<u64>,
     cursor: &mut u64,
@@ -252,7 +396,7 @@ async fn drain_channel(
             return Ok(DrainOutcome::Finished);
         };
         let batch = batch?;
-        if emit_batch(writer, batch, filter, stop_at, cursor)? {
+        if emit_batch(sink, batch, filter, stop_at, cursor)? {
             return Ok(DrainOutcome::Finished);
         }
     }
@@ -261,7 +405,7 @@ async fn drain_channel(
 /// Writes one log batch respecting `filter` and optional snapshot upper bound `stop_at`.
 /// Returns `true` when reading should stop.
 fn emit_batch(
-    writer: &mut LogsWriter,
+    sink: &mut LogsSink,
     batch: LogBatch,
     filter: SourceFilter,
     stop_at: Option<u64>,
@@ -277,7 +421,7 @@ fn emit_batch(
             },
             None => gap.clone(),
         };
-        writer.gap(&bounded)?;
+        sink.gap(&bounded)?;
     }
     for chunk in batch.batch {
         let limit = match stop_at {
@@ -287,7 +431,7 @@ fn emit_batch(
             None => chunk.bytes.len(),
         };
         if limit > 0 && filter.matches(chunk.source) {
-            writer.push(chunk.source, &chunk.bytes[..limit])?;
+            sink.push(chunk.source, chunk.seq, &chunk.bytes[..limit])?;
         }
     }
     *cursor = match stop_at {

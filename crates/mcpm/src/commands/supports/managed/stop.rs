@@ -1,8 +1,12 @@
 //! Shared streaming graceful stop frontend delegating execution to Host `shim.stop`.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    time::Duration,
+};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::ValueEnum;
 use kacco::{
     operations::shim::{Stop, StopEvent, StopInput, StopWaitMode},
@@ -12,7 +16,10 @@ use kacco::{
 use super::shim_support;
 use crate::{
     commands::{CommandOutcome, execution::Runtime},
-    display::server::control::{self as display, StopProgress},
+    output::{
+        self, OutputFormat, UsageError,
+        shared::managed::stop::{self as stop_contract, StopProgress},
+    },
     ssh::SshArgs,
 };
 
@@ -46,16 +53,20 @@ pub(crate) struct StopRequest {
     pub(crate) wait: Option<StopWaitMode>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) kill_on_timeout: bool,
+    pub(crate) format: OutputFormat,
 }
 
 /// Streams `shim.stop` from the owning Host, rendering live waiting targets on stderr and
 /// detaching cleanly (`130`) on `Ctrl+C` without force-killing active processes.
 pub(crate) fn run(request: StopRequest, ssh: SshArgs) -> Result<CommandOutcome> {
-    if request.wait == Some(StopWaitMode::None) {
-        ensure!(
-            request.timeout.is_none() && !request.kill_on_timeout,
+    if request.wait == Some(StopWaitMode::None)
+        && (request.timeout.is_some() || request.kill_on_timeout)
+    {
+        return Err(UsageError::InvalidArgument(
             "--timeout and --kill-on-timeout cannot be combined with `--wait none` or `--no-wait`"
-        );
+                .to_owned(),
+        )
+        .into());
     }
     let timeout_ms = request
         .timeout
@@ -75,6 +86,7 @@ async fn run_async(
     timeout_ms: Option<u64>,
     ssh: SshArgs,
 ) -> Result<CommandOutcome> {
+    let format = request.format;
     let cascade_requested = request.wait != Some(StopWaitMode::SelfOnly)
         && request.wait != Some(StopWaitMode::None);
     let (executor, server, _) = shim_support::connect(ssh, request.server).await?;
@@ -100,7 +112,7 @@ async fn run_async(
                 signal.context("failed to listen for Ctrl+C")?;
                 drop(progress);
                 drop(events);
-                display::write_stop_wait_detached()?;
+                stop_contract::write_stop_wait_detached()?;
                 return Ok(CommandOutcome::Exited(130));
             }
             item = events.next() => match item {
@@ -141,6 +153,10 @@ async fn run_async(
 
     drop(progress);
     let outcome = outcome.context("stop stream ended without a terminal outcome")?;
-    display::write_stop_outcome(&outcome)?;
+    let out = stop_contract::Output { outcome: &outcome };
+    let mut stdout = io::stdout().lock();
+    output::render_console_json(&mut stdout, &out, format)
+        .context("failed to write stop output")?;
+    stdout.flush().context("failed to flush stop output")?;
     Ok(CommandOutcome::Completed)
 }

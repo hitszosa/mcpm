@@ -5,9 +5,9 @@ use std::fmt::Display;
 
 use owo_colors::Style;
 
-use crate::{terminal, theme};
+use crate::{output, theme};
 
-/// Escape controls in metadata so it cannot change terminal or TSV structure.
+/// Escape controls in metadata so it cannot change terminal output structure.
 pub(crate) fn text(value: &str) -> String {
     value
         .chars()
@@ -21,18 +21,6 @@ pub(crate) fn text(value: &str) -> String {
         .collect()
 }
 
-/// Escapes literal backslashes as well as controls so a TSV field remains unambiguous.
-pub(crate) fn tsv(value: &str) -> String {
-    value
-        .chars()
-        .map(|ch| match ch {
-            '\\' => "\\\\".into(),
-            ch if ch.is_control() => ch.escape_default().to_string(),
-            ch => ch.to_string(),
-        })
-        .collect()
-}
-
 #[derive(Debug)]
 pub(crate) struct OutputStyle {
     color: bool,
@@ -41,13 +29,13 @@ pub(crate) struct OutputStyle {
 impl OutputStyle {
     pub(crate) fn new() -> Self {
         Self {
-            color: terminal::stdout_color_enabled(),
+            color: output::stdout_color_enabled(),
         }
     }
 
     pub(crate) fn stderr() -> Self {
         Self {
-            color: terminal::stderr_color_enabled(),
+            color: output::stderr_color_enabled(),
         }
     }
 

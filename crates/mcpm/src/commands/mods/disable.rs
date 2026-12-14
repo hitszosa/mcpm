@@ -54,6 +54,7 @@ fn help() -> StyledStr {
 }
 
 pub(super) fn run(args: DisableArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = crate::output::resolve("mods disable", crate::output::mods::disable::MODE)?;
     let selection = args.items.read()?;
     Runtime::new()?.block_on(async move {
         let mut scope = ScopeInput::Directory {
@@ -62,6 +63,6 @@ pub(super) fn run(args: DisableArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             cache: args.cache.selection(),
         };
         let executor = target::executor(&mut scope, ssh).await?;
-        lifecycle::set_enabled::run(scope, selection, false, args.options, &executor).await
+        lifecycle::set_enabled::run(scope, selection, false, args.options, format, &executor).await
     })
 }

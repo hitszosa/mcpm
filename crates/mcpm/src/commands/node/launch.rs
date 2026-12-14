@@ -32,9 +32,9 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps logs above, a framed dynamic status panel in the middle, and the inline input area at the bottom; `{modifier}+Up/Down` quick-switches between open cluster servers.
-            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
-            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
+            - [Inline TUI](primary) (terminal default without `-D`): keeps logs above, a framed dynamic status panel in the middle, and the inline input area at the bottom; `{modifier}+Up/Down` quick-switches between open cluster servers.
+            - [Console](primary) (`--console` or redirected stdout without `-D`; default on TTY and when redirected with `-D`): ordinary console output without the inline interface (cleaned and uncolored when stdout is not a terminal), or a concise launch summary when `-D`/`--detach` is set.
+            - [JSON](primary) (`--json`): foreground `launch` emits an NDJSON event stream (`launch_progress`, `launch_warning`, `cluster_issue`, `launch_starting`, `launched`, then live `attach` events); `-D`/`--detach` outputs a single JSON Object (`run_id`, `domain`, `server`, `route`, `initial_cursor`, `cursor`, `waited`, `channel`, `actual_channel`, `state`, `warnings`, `cluster_issues`); `stderr` stays empty on success.
             "
         ),
     );
@@ -134,7 +134,6 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             detach: options.execution.detach,
             wait: options.execution.wait.map(Into::into),
             wait_timeout: options.execution.wait_timeout,
-            no_ui: options.attachment.no_ui,
             input_height: options.attachment.resolved_input_height(),
         },
         ssh,

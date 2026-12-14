@@ -7,7 +7,10 @@ use crate::local::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 mod types;
 pub use types::*;
@@ -25,17 +28,31 @@ pub use import::{
     ConfigurationDraft, ImportedSetting, ImportedValue, OverwritePolicy, commit_import,
     commit_import_with_template, draft,
 };
+pub mod edit;
+pub mod schema;
 mod generate;
 mod template;
 pub use generate::{vanilla_server, vanilla_server_with_defaults};
 pub use template::TemplateOptions;
-mod overrides;
-pub use overrides::{ConfigurationOverrides, ConfigurationShortcut};
+pub use crate::local::managed::overrides::ConfigurationShortcut;
+/// Launch-only overrides validated against [`ServerConfig`].
+pub type ConfigurationOverrides =
+    crate::local::managed::overrides::ConfigurationOverrides<ServerConfig>;
 mod publication;
 pub use publication::{
     ConfAction, LaunchAction, PendingPublication, Publication, PublicationRecoveryError, Published,
     ServerLock, commit, recover_if_pending,
 };
+
+/// Canonical `<root>/conf.toml` path for a Minecraft server workspace.
+pub fn conf_path(root: &Path) -> PathBuf {
+    root.join("conf.toml")
+}
+
+/// Canonical `<root>/launch.toml` path for a Minecraft server workspace.
+pub fn launch_path(root: &Path) -> PathBuf {
+    root.join("launch.toml")
+}
 
 /// Local configuration file presence for informational views; no Java probe or legacy migration.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -46,12 +63,10 @@ pub struct ConfigurationFiles {
 
 pub fn configuration_files(root: &Path) -> Result<ConfigurationFiles> {
     Ok(ConfigurationFiles {
-        launch: root
-            .join("launch.toml")
+        launch: launch_path(root)
             .try_exists()
             .context("failed to inspect launch.toml")?,
-        conf: root
-            .join("conf.toml")
+        conf: conf_path(root)
             .try_exists()
             .context("failed to inspect conf.toml")?,
     })
@@ -94,14 +109,13 @@ pub fn read_snapshot_locked(
         }
         .into_diagnostic());
     }
-    let launch_bytes = fs::read(root.join("launch.toml")).context(
+    let launch_bytes = fs::read(launch_path(root)).context(
         "failed to read server-root launch.toml; use init --entry or import a start script first",
     )?;
     let launch_hash = blake3::hash(&launch_bytes).to_hex().to_string();
     let launch_text = std::str::from_utf8(&launch_bytes).context("launch.toml is not UTF-8")?;
     let launch = decode_launch(launch_text)?;
-    let conf_bytes =
-        fs::read(root.join("conf.toml")).context("failed to read server-root conf.toml")?;
+    let conf_bytes = fs::read(conf_path(root)).context("failed to read server-root conf.toml")?;
     let conf_hash = blake3::hash(&conf_bytes).to_hex().to_string();
     let conf_text = std::str::from_utf8(&conf_bytes).context("conf.toml is not UTF-8")?;
     let conf = decode_conf_with_overrides(conf_text, overrides)?;
@@ -124,9 +138,22 @@ pub fn read_revision(root: &Path) -> Result<ConfigurationRevision> {
     read_revision_locked(root, &lock)
 }
 
-/// Reads only the launch configuration for locating `server.properties`.
-pub fn read_properties_context(root: &Path) -> Result<Option<LaunchConfig>> {
-    Ok(read_launch_document(root)?.map(|(_, configuration)| configuration))
+/// Reads only `process.workingDirectory` from `launch.toml` when present, validating schema
+/// version and `process.workingDirectory` through the sole [`LaunchConfig`] codec without
+/// exposing an unvalidated [`LaunchConfig`] or failing on unrelated JVM/entry validation rules.
+pub fn read_working_directory(root: &Path) -> Result<Option<String>> {
+    let Some(text) = crate::local::managed::toml_editor::file::read_optional_toml(
+        &launch_path(root),
+        "launch.toml",
+    )? else {
+        return Ok(None);
+    };
+    let config = decode_launch_unvalidated(&text)?;
+    config
+        .process
+        .validate("server")
+        .context("invalid launch.toml")?;
+    Ok(config.process.working_directory)
 }
 
 /// Deterministically reads a cold-state Minecraft server's configured game port under a shared
@@ -180,7 +207,7 @@ pub fn read_revision_locked(root: &Path, lock: &ServerLock) -> Result<Configurat
     let manifest = crate::config::layout::current().meta_path(root, "server.json");
     let metadata = fs::read(&manifest)
         .with_context(|| format!("failed to read server registration {manifest:?}"))?;
-    let launch = fs::read(root.join("launch.toml")).context(
+    let launch = fs::read(launch_path(root)).context(
         "failed to read server-root launch.toml; use init --entry or import a start script first",
     )?;
     Ok(ConfigurationRevision {
@@ -206,7 +233,7 @@ pub(crate) fn read_launch(root: &Path) -> Result<Option<LaunchSnapshot>> {
 }
 
 fn read_launch_document(root: &Path) -> Result<Option<(Vec<u8>, LaunchConfig)>> {
-    let path = root.join("launch.toml");
+    let path = launch_path(root);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -228,28 +255,58 @@ pub(crate) fn read(
     root: &Path,
     overrides: &ConfigurationOverrides,
 ) -> Result<(LaunchConfig, ServerConfig)> {
-    let launch = decode_launch(&fs::read_to_string(root.join("launch.toml")).context(
+    let launch = decode_launch(&fs::read_to_string(launch_path(root)).context(
         "failed to read server-root launch.toml; use init --entry or import a start script first",
     )?)?;
     let conf = decode_conf_with_overrides(
-        &fs::read_to_string(root.join("conf.toml"))
-            .context("failed to read server-root conf.toml")?,
+        &fs::read_to_string(conf_path(root)).context("failed to read server-root conf.toml")?,
         overrides,
     )?;
     validate_pair(&launch, &conf)?;
     Ok((launch, conf))
 }
 
+fn ensure_launch_version(version: u32) -> Result<()> {
+    ensure!(version == 1, "unsupported launch.toml version {version}");
+    Ok(())
+}
+
+fn decode_launch_raw(text: &str) -> Result<LaunchConfig> {
+    toml::from_str(text).context("invalid launch.toml")
+}
+
+fn decode_launch_unvalidated(text: &str) -> Result<LaunchConfig> {
+    let value = decode_launch_raw(text)?;
+    ensure_launch_version(value.version).context("invalid launch.toml")?;
+    Ok(value)
+}
+
 /// Decodes and validates fixed launch structure; no filesystem or Java execution.
 pub fn decode_launch(text: &str) -> Result<LaunchConfig> {
-    let value: LaunchConfig = toml::from_str(text).context("invalid launch.toml")?;
+    let value = decode_launch_raw(text)?;
     value.validate().context("invalid launch.toml")?;
     Ok(value)
 }
 
 /// Decodes and validates user settings; comments never become settings.
 pub fn decode_conf(text: &str) -> Result<ServerConfig> {
-    decode_conf_with_overrides(text, &ConfigurationOverrides::default())
+    decode_conf_with_defaults(text, &crate::local::managed::process::RestartDefaultsConfig::default())
+}
+
+fn decode_conf_raw(text: &str) -> Result<ServerConfig> {
+    toml::from_str(text).context("invalid conf.toml")
+}
+
+/// Decodes and validates user settings using Host-configured auto-restart defaults.
+pub fn decode_conf_with_defaults(
+    text: &str,
+    restart_defaults: &crate::local::managed::process::RestartDefaultsConfig,
+) -> Result<ServerConfig> {
+    let value = decode_conf_raw(text)?;
+    value
+        .validate_with_defaults(restart_defaults)
+        .context("invalid conf.toml")?;
+    Ok(value)
 }
 
 /// Applies launch-only changes before validating the effective configuration.
@@ -257,7 +314,7 @@ pub fn decode_conf_with_overrides(
     text: &str,
     overrides: &ConfigurationOverrides,
 ) -> Result<ServerConfig> {
-    let mut value = toml::from_str::<ServerConfig>(text).context("invalid conf.toml")?;
+    let mut value = decode_conf_raw(text)?;
     overrides.apply(&mut value)?;
     value.validate().context("invalid conf.toml")?;
     Ok(value)
@@ -265,11 +322,7 @@ pub fn decode_conf_with_overrides(
 
 impl LaunchConfig {
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.version == 1,
-            "unsupported launch.toml version {}",
-            self.version
-        );
+        ensure_launch_version(self.version)?;
         self.entry.validate()?;
         self.process.validate("server")?;
         command::validate_jvm(&self.jvm.extra_arguments)?;
@@ -297,12 +350,22 @@ impl LaunchConfig {
 
 impl ServerConfig {
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_defaults(
+            &crate::local::managed::process::RestartDefaultsConfig::default(),
+        )
+    }
+
+    /// Validates user settings against Host-configured auto-restart defaults.
+    pub fn validate_with_defaults(
+        &self,
+        restart_defaults: &crate::local::managed::process::RestartDefaultsConfig,
+    ) -> Result<()> {
         tuning::validate(self)?;
         if let Some(auth) = &self.authlib_injector {
             auth.validate()?;
             auth.validate_properties(&self.jvm.extra_arguments)?;
         }
-        self.restart_on.validate()?;
+        self.restart_on.validate_with_defaults(restart_defaults)?;
         Ok(())
     }
     pub(crate) fn jvm_arguments(&self) -> Result<Vec<String>> {
@@ -325,7 +388,7 @@ impl ServerConfig {
 }
 
 /// Checks cross-file constraints; callers must validate `launch` and `conf` individually first.
-pub(crate) fn validate_pair(launch: &LaunchConfig, conf: &ServerConfig) -> Result<()> {
+pub fn validate_pair(launch: &LaunchConfig, conf: &ServerConfig) -> Result<()> {
     if let Some(auth) = &conf.authlib_injector {
         auth.validate_properties(&launch.jvm.extra_arguments)?;
     }

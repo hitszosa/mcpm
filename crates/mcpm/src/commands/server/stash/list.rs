@@ -2,15 +2,26 @@
 
 use std::io::Write;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use clap::builder::StyledStr;
 use kacco::operations::server::stash::{List, ListInput};
 use kacco_rich::rich;
 
 use super::{Context, columns, query};
-use crate::{display::stash, help::Help};
+use crate::{
+    commands::CommandOutcome,
+    help::Help,
+    output::{
+        self, OUTPUT_OPTIONS_HEADING, OutputFormat, TsvHeaderArgs,
+        server::stash::list as stash_list,
+    },
+};
 
-pub(super) async fn run(list: ListArgs, context: &Context, mut out: &mut impl Write) -> Result<()> {
+pub(super) async fn run(
+    list: ListArgs,
+    context: &Context,
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let columns = list.columns.selected(list.details)?;
     let result = context
         .executor
@@ -18,18 +29,17 @@ pub(super) async fn run(list: ListArgs, context: &Context, mut out: &mut impl Wr
             path: context.path.clone(),
         })
         .await?;
-    let mut failures = 0;
-    let head = query::observed_head(result.head, &mut failures);
+    let mut errors = Vec::new();
+    let head = query::observed_head(result.head, &mut errors);
     let mut entries = Vec::new();
-    for result in result.entries {
-        match result {
-            Ok(entry) => entries.push(stash::Entry {
+    for entry in result.entries {
+        match entry {
+            Ok(entry) => entries.push(stash_list::Row {
                 head: head.map(|head| head == Some(entry.stash.id)),
                 stash: entry.stash,
-                backup: entry.backup_path,
-                manifest: None,
+                backup_path: entry.backup_path,
             }),
-            Err(error) => query::report(error, &mut failures),
+            Err(error) => errors.push(error.into_inner()),
         }
     }
     entries.sort_by(|a, b| {
@@ -38,18 +48,21 @@ pub(super) async fn run(list: ListArgs, context: &Context, mut out: &mut impl Wr
             .cmp(&a.stash.created_at)
             .then_with(|| a.stash.id.cmp(&b.stash.id))
     });
-    if crate::commands::confirm::reading(entries.len(), "stashes")? {
-        stash::entries(
-            &mut out,
-            &entries,
-            &columns,
-            context.headers,
-            false,
-            list.details || list.columns.explicit(),
-        )?;
+    let should_render = context.format != OutputFormat::Console
+        || crate::commands::confirm::reading(entries.len(), "stashes")?;
+    if should_render {
+        let model = stash_list::Output {
+            entries: &entries,
+            columns: &columns,
+            labeled: list.details || list.columns.explicit(),
+        };
+        output::render_table(out, &model, context.format, &columns, list.header.headers)?;
     }
-    ensure!(failures == 0, "{failures} stash records could not be read");
-    Ok(())
+    out.flush()?;
+    if let Some(error) = output::json::fold_errors(errors) {
+        return Err(error);
+    }
+    Ok(CommandOutcome::Completed)
 }
 
 fn after_help() -> StyledStr {
@@ -67,7 +80,13 @@ fn after_help() -> StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+        &rich!(
+            "
+            - [Console](primary) (terminal default): compact list (`name`, `time`, `HEAD`) or labeled fields with `--details`/explicit columns.
+            - [TSV](primary) (`--tsv` or redirected stdout default): tab-separated rows in column order; `-H`/`--headers` prints column names and `-C`/`--columns`/`--column` select columns.
+            - [JSON](primary) (`--json`): JSON array of snapshot objects (`id`, `name`, `created_at`, `backup_id`, `head`, `backup_path`).
+            "
+        ),
     );
     help.finish()
 }
@@ -76,8 +95,10 @@ fn after_help() -> StyledStr {
 #[command(after_help = after_help())]
 pub(super) struct ListArgs {
     #[command(flatten)]
+    header: TsvHeaderArgs,
+    #[command(flatten)]
     columns: columns::ListColumns,
     /// Show all lightweight fields unless columns are explicitly selected.
-    #[arg(long)]
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
     details: bool,
 }

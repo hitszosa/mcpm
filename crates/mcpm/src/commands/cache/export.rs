@@ -1,15 +1,21 @@
 //! Ordered export of one cached object's bytes to absent destination files.
 
-use crate::{
-    commands::cache_support::FileStrategy,
-    help::{self, Help},
-};
+use std::{io::Write, path::PathBuf};
+
 use anyhow::Result;
 use clap::Args;
 use kacco::operations::cache::{Export, ExportInput};
 use kacco_lib::local::cache::hash::Blake3Hash;
 use kacco_rich::rich;
-use std::{io::Write, path::PathBuf};
+
+use crate::{
+    commands::{CommandOutcome, cache_support::FileStrategy},
+    help::{self, Help},
+    output::{
+        self, OutputFormat, ToConsole,
+        cache::export::{Output, Receipt},
+    },
+};
 
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
@@ -30,6 +36,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - `{tools} cache export HASH ./mods/sodium.jar`
             - `{tools} cache export --mode prefer-hard-link HASH ./a.jar ./b.jar`
+            - `{tools} cache export --json HASH ./mods/sodium.jar`
             "
         ),
     );
@@ -37,7 +44,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default) and [Raw](primary) (TSV; `--raw` or redirected stdout; `--headers` adds a Raw header).
+            - [Console](primary) (terminal and redirected default): prints each exported object and destination immediately as it completes.
+            - [JSON](primary) (`--json`): JSON array of export receipt objects on stdout.
             "
         ),
     );
@@ -67,7 +75,7 @@ pub(super) async fn run(
     args: ExportArgs,
     context: &super::Context,
     out: &mut impl Write,
-) -> Result<()> {
+) -> Result<CommandOutcome> {
     let mut stream = context
         .executor()
         .await?
@@ -78,18 +86,28 @@ pub(super) async fn run(
             mode: args.mode.map(Into::into),
         })
         .await?;
-    let mut first = true;
+    let mut receipts = Vec::new();
+    let mode = output::console_mode();
     while let Some(receipt) = stream.next().await {
         let receipt = receipt?;
-        crate::display::cache::operations::exported(
-            out,
-            receipt.id,
-            &receipt.destination,
-            receipt.method.into(),
-            context.headers && first,
-        )?;
-        out.flush()?;
-        first = false;
+        match context.format {
+            OutputFormat::Json => receipts.push(receipt),
+            OutputFormat::Console => {
+                Receipt { receipt: &receipt }.to_console(out, mode)?;
+                out.flush()?;
+            }
+            OutputFormat::Tsv | OutputFormat::Tui => {
+                unreachable!("cache export supports only Console and JSON")
+            }
+        }
     }
-    Ok(())
+    if context.format == OutputFormat::Json {
+        output::json::write_value(
+            out,
+            &Output {
+                receipts: &receipts,
+            },
+        )?;
+    }
+    Ok(CommandOutcome::Completed)
 }

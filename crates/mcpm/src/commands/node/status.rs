@@ -16,6 +16,7 @@ use crate::{
         },
     },
     help::{self, Help},
+    output::{self, TsvArgs, node::status as status_output},
     ssh::SshArgs,
 };
 
@@ -38,8 +39,9 @@ fn after_help() -> StyledStr {
         &rich!(
             "
             - [Inline TUI](primary) (terminal default with `-d`/`--dynamic`): auto-sized inline Ratatui viewport preserving scrollback above; never enters the alternate screen.
-            - [Console](primary) (default without `-d`, or `-d --no-ui`): human-readable Velocity node state, process, proxy bind port verification, Java TCP listeners, and (when `[cluster]` is configured) live cluster topology tree on terminal stdout.
-            - [Raw](primary) (`--raw` or redirected stdout): 13 tab-separated columns for single-instance status, or a unified 17-column TSV graph (row 1 = root Velocity) when `[cluster]` is configured; with `-d`, emits blank-line-separated snapshots. Pass `-H`/`--headers` to include column names.
+            - [Console](primary) (default without `-d`, or `-d --console`): styled Velocity node state, proxy port verification, Java TCP listeners, and cluster topology tree on TTY, or plain untruncated `key: value` output when redirected.
+            - [TSV](primary) (`--tsv` or redirected stdout): unified 27-column schema (default 13 columns for single Velocity Node, or 17 columns for cluster topology with row 1 = root Velocity); with `-d`, emits blank-line-separated snapshots. Supports `-H`/`--headers` and `--columns`/`--column`.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`mode: \"single\" | \"cluster\"`); with `-d`, emits one compact NDJSON snapshot per refresh frame and flushes immediately; single-frame refresh errors emit a single-line JSON error envelope on `stderr`.
             "
         ),
     );
@@ -67,15 +69,16 @@ pub(super) struct StatusArgs {
     /// Skip [cluster] topology traversal and show only this Velocity node's status.
     #[arg(long)]
     no_graph: bool,
-    /// Disable the inline TUI in `--dynamic` mode and use Console/Raw output.
-    #[arg(long)]
-    no_ui: bool,
-    /// Include column names in Raw output; ignored in TUI/Console.
-    #[arg(short = 'H', long)]
-    headers: bool,
+    #[command(flatten)]
+    tsv: TsvArgs<status_output::Column>,
 }
 
 pub(super) fn run(args: StatusArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = if args.dynamic {
+        output::resolve_with_stdin_tui("node status --dynamic", status_output::DYNAMIC_MODE)?
+    } else {
+        output::resolve("node status", status_output::MODE)?
+    };
     managed_status::run(
         StatusRequest {
             server: args.target.server,
@@ -83,9 +86,9 @@ pub(super) fn run(args: StatusArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             no_graph: args.no_graph,
             dynamic: args.dynamic,
             interval: args.interval,
-            no_ui: args.no_ui,
-            headers: args.headers,
+            tsv: args.tsv,
             input_height: crate::config::get().server.attach.input_height,
+            format,
         },
         ssh,
     )

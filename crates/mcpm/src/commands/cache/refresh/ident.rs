@@ -1,17 +1,22 @@
 //! Host source refresh event consumption; credentials and all provider requests go to Host.
 
-use super::Presentation;
-use crate::{cli::mirror::MirrorArgs, commands::source_support::SourcesArgs, help::Help};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::Args;
 use kacco::operations::{
     cache::{
         Selection,
         refresh::{Ident, IdentEvent, IdentInput},
     },
-    mods::identification::QueryStatus,
+    mods::{identification::QueryStatus, source::Configuration},
 };
 use kacco_rich::rich;
+
+use super::Presentation;
+use crate::{
+    cli::mirror::MirrorArgs,
+    commands::{CommandOutcome, source_support::SourcesArgs},
+    help::Help,
+};
 
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
@@ -43,6 +48,7 @@ fn after_help() -> clap::builder::StyledStr {
             - `{tools} cache refresh HASH ident`
             - `{tools} cache refresh --all ident --sources modrinth,curseforge --force`
             - `{tools} cache refresh HASH ident --source 'curseforge@KEY'`
+            - `{tools} cache refresh HASH ident --json`
             "
         ),
     );
@@ -50,8 +56,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): details show current outcomes and the final saved snapshot (short mode above 3 entries).
-            - [Raw](primary) (`--raw` or redirected stdout): silent on success, exit code 0.
+            - [Console](primary) (terminal and redirected default): details show current outcomes and the final saved snapshot (short mode above 3 entries), plus a final summary line.
+            - [JSON](primary) (`--json`): structured refresh report object on stdout (0 bytes on stderr even on item failures).
             "
         ),
     );
@@ -74,8 +80,9 @@ pub(super) async fn run(
     parallelism: Option<usize>,
     context: &super::super::Context,
     output: &mut Presentation<'_>,
-) -> Result<()> {
+) -> Result<CommandOutcome> {
     let sources = args.sources.selected()?;
+    let source_labels: Vec<&'static str> = sources.iter().map(Configuration::label).collect();
     let mirror_overrides = args.mirror.mirror_overrides()?;
     let mut stream = context
         .executor()
@@ -92,23 +99,28 @@ pub(super) async fn run(
     let mut done = None;
     let mut failed = false;
     let mut publication_failed = 0;
+    let is_json = output.is_json();
     while let Some(event) = stream.next().await {
         match event? {
             IdentEvent::Selected(total) => output.selected(total),
             IdentEvent::Entry { id, result } => match result {
                 Ok(receipt) => {
-                    for error in receipt.errors() {
-                        crate::diagnostics::error(error.as_inner());
+                    if !is_json {
+                        for error in receipt.errors() {
+                            crate::diagnostics::error(error.as_inner());
+                        }
                     }
                     failed |= receipt.overall_status() != QueryStatus::Success;
                     publication_failed += usize::from(
                         !receipt.publication_errors.is_empty() || receipt.observation.is_err(),
                     );
-                    output.ident(id, &receipt)?;
+                    output.ident_entry(id, receipt)?;
                 }
                 Err(error) => {
-                    crate::diagnostics::error(error.as_inner());
-                    output.failed(id)?;
+                    if !is_json {
+                        crate::diagnostics::error(error.as_inner());
+                    }
+                    output.ident_failed(id, error)?;
                     failed = true;
                 }
             },
@@ -116,13 +128,10 @@ pub(super) async fn run(
         }
     }
     let summary = done.context("missing source refresh completion")?;
-    ensure!(
-        !failed && !summary.has_failures(),
-        "source refresh completed with {} failed and {} partially failed identification(s), {} preparation failure(s), {} publication/observation failure(s)",
-        summary.failed,
-        summary.partial_failed,
-        summary.preparation_failed,
-        publication_failed
-    );
-    Ok(())
+    output.finish_ident(&source_labels, force, &summary, publication_failed)?;
+    Ok(if !failed && !summary.has_failures() {
+        CommandOutcome::Completed
+    } else {
+        CommandOutcome::Exited(1)
+    })
 }

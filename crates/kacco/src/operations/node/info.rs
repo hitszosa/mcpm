@@ -62,6 +62,8 @@ pub struct NodeClusterSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_range: Option<PortSet>,
     pub auto_start: bool,
+    #[serde(default)]
+    pub override_auth: bool,
     pub on_stop: OnStopPolicy,
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +84,7 @@ impl NodeClusterSummary {
                         path: server.path.clone(),
                         port: server.port,
                         auto_start: cluster.effective_auto_start(server),
+                        override_auth: cluster.effective_override_auth(server),
                         on_stop: cluster.effective_on_stop(server),
                         host: cluster.effective_host(server).to_owned(),
                         port_range: cluster.effective_port_range(server).cloned(),
@@ -95,6 +98,7 @@ impl NodeClusterSummary {
         Self {
             port_range: cluster.port_range.clone(),
             auto_start: cluster.default_auto_start(),
+            override_auth: cluster.default_override_auth(),
             on_stop: cluster.default_on_stop(),
             host: cluster.default_host().to_owned(),
             try_order: cluster.try_order.clone(),
@@ -119,6 +123,8 @@ pub enum NodeClusterServerTarget {
         path: String,
         port: ClusterPortPolicy,
         auto_start: bool,
+        #[serde(default)]
+        override_auth: bool,
         on_stop: OnStopPolicy,
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

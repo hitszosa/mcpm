@@ -1,13 +1,16 @@
 //! Shared execution flow for `mods enable` and `mods disable`.
 
-use std::{io, num::NonZeroUsize};
+use std::{
+    io::{self, Write},
+    num::NonZeroUsize,
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Args;
 use kacco::operations::mods::{
     lifecycle::{
         LifecycleTarget,
-        set_enabled::{Input, Output, SetEnabled},
+        set_enabled::{Input, Output as BackendOutput, SetEnabled},
     },
     loading::{
         ScopeInput,
@@ -19,8 +22,14 @@ use kacco_rich::rich;
 
 use crate::{
     commands::{CommandOutcome, confirm, supports::mods::selection},
-    display::{mod_lifecycle, rich::line, style::OutputStyle},
-    terminal,
+    display::{rich::line, style::OutputStyle},
+    output::{
+        self, OutputFormat, render_console_json,
+        shared::mods::enable::{
+            Outcome, Output, blocked_error, write_ignored_impacts_warning, write_impacts_stderr,
+            write_nested_only_error,
+        },
+    },
 };
 
 /// Shared flags for `mods enable` and `mods disable`.
@@ -32,9 +41,6 @@ pub(in crate::commands) struct SetEnabledOptions {
     /// Preview planned state changes and dependency impacts without renaming files.
     #[arg(short = 'n', long)]
     pub(in crate::commands) dry_run: bool,
-    /// Include column names in Raw TSV output; ignored in Console.
-    #[arg(short = 'H', long)]
-    pub(in crate::commands) headers: bool,
     /// Maximum number of mod files identified concurrently during dependency impact analysis.
     #[arg(short = 'p', long, value_name = "COUNT")]
     pub(in crate::commands) parallelism: Option<NonZeroUsize>,
@@ -46,6 +52,7 @@ pub(in crate::commands) async fn run(
     selected: Selection,
     enabled: bool,
     options: SetEnabledOptions,
+    format: OutputFormat,
     executor: &Executor,
 ) -> Result<CommandOutcome> {
     selection::ensure_non_empty(&selected)?;
@@ -65,55 +72,111 @@ pub(in crate::commands) async fn run(
         .await?;
 
     match first {
-        Output::Applied {
+        BackendOutput::Applied {
+            directory,
             items,
             ignored_impacts,
-            ..
         } => {
-            mod_lifecycle::write_ignored_impacts_warning(
-                &ignored_impacts,
-                &mut io::stderr().lock(),
-            )?;
-            mod_lifecycle::write_set_enabled_output(
-                &items,
+            if format != OutputFormat::Json {
+                write_ignored_impacts_warning(
+                    &ignored_impacts,
+                    output::stderr_console_mode(),
+                    &mut io::stderr().lock(),
+                )
+                .context("failed to write ignored dependency impacts")?;
+            }
+            let view = Output {
                 enabled,
-                false,
-                options.headers,
-                &mut io::stdout().lock(),
-            )?;
+                outcome: Outcome::Applied,
+                directory: Some(&directory),
+                items: &items,
+                impacts: &[],
+                ignored_impacts: &ignored_impacts,
+                nested_only_matches: &[],
+            };
+            render_console_json(&mut io::stdout().lock(), &view, format)
+                .context("failed to write mod enable/disable output")?;
             Ok(CommandOutcome::Completed)
         }
-        Output::DryRun { items, impacts, .. } => {
-            if !impacts.is_empty() {
-                mod_lifecycle::write_impacts_stderr(
+        BackendOutput::DryRun {
+            directory,
+            items,
+            impacts,
+        } => {
+            if format != OutputFormat::Json && !impacts.is_empty() {
+                write_impacts_stderr(
                     &impacts,
                     "Dependency impacts detected (dry run):",
+                    output::stderr_console_mode(),
                     &mut io::stderr().lock(),
-                )?;
+                )
+                .context("failed to write dependency impacts")?;
             }
-            mod_lifecycle::write_set_enabled_output(
-                &items,
+            let view = Output {
                 enabled,
-                true,
-                options.headers,
-                &mut io::stdout().lock(),
-            )?;
+                outcome: Outcome::DryRun,
+                directory: Some(&directory),
+                items: &items,
+                impacts: &impacts,
+                ignored_impacts: &[],
+                nested_only_matches: &[],
+            };
+            render_console_json(&mut io::stdout().lock(), &view, format)
+                .context("failed to write mod enable/disable output")?;
             Ok(CommandOutcome::Completed)
         }
-        Output::NestedOnlyMatches { matches } => {
-            mod_lifecycle::write_nested_only_error(&matches, &mut io::stderr().lock())?;
+        BackendOutput::NestedOnlyMatches { matches } => {
+            if format == OutputFormat::Json {
+                let view = Output {
+                    enabled,
+                    outcome: Outcome::NestedOnlyMatches,
+                    directory: None,
+                    items: &[],
+                    impacts: &[],
+                    ignored_impacts: &[],
+                    nested_only_matches: &matches,
+                };
+                output::json::write_value(&mut io::stdout().lock(), &view)
+                    .context("failed to write mod enable/disable JSON output")?;
+            } else {
+                write_nested_only_error(
+                    &matches,
+                    output::stderr_console_mode(),
+                    &mut io::stderr().lock(),
+                )
+                .context("failed to write nested-only match diagnostic")?;
+            }
             Ok(CommandOutcome::Exited(1))
         }
-        Output::NeedsConfirmation {
-            frozen, impacts, ..
+        BackendOutput::NeedsConfirmation {
+            directory,
+            frozen,
+            items,
+            impacts,
         } => {
-            mod_lifecycle::write_impacts_stderr(
+            if format == OutputFormat::Json {
+                let view = Output {
+                    enabled,
+                    outcome: Outcome::Blocked,
+                    directory: Some(&directory),
+                    items: &items,
+                    impacts: &impacts,
+                    ignored_impacts: &[],
+                    nested_only_matches: &[],
+                };
+                output::json::write_value(&mut io::stdout().lock(), &view)
+                    .context("failed to write mod enable/disable JSON output")?;
+                return Ok(CommandOutcome::Exited(1));
+            }
+            write_impacts_stderr(
                 &impacts,
                 &format!("Dependency impacts detected before {action}:"),
+                output::stderr_console_mode(),
                 &mut io::stderr().lock(),
-            )?;
-            if !(terminal::stdout_is_tty() && terminal::stderr_is_tty()) {
-                return Err(mod_lifecycle::blocked_error(action, false, &impacts));
+            )
+            .context("failed to write dependency impacts")?;
+            if !output::prompts_enabled() {
+                return Err(blocked_error(action, false, &impacts));
             }
             let confirmed = confirm::prompt_yes_no_tty(
                 &rich!("Continue and {action} anyway?"),
@@ -122,7 +185,6 @@ pub(in crate::commands) async fn run(
             if !confirmed {
                 let style = OutputStyle::stderr();
                 let mut stderr = io::stderr().lock();
-                use std::io::Write as _;
                 writeln!(
                     stderr,
                     "{}",
@@ -146,21 +208,34 @@ pub(in crate::commands) async fn run(
                 .await?;
 
             match second {
-                Output::Applied { items, .. } => {
-                    mod_lifecycle::write_set_enabled_output(
-                        &items,
+                BackendOutput::Applied {
+                    directory,
+                    items,
+                    ignored_impacts,
+                } => {
+                    let view = Output {
                         enabled,
-                        false,
-                        options.headers,
-                        &mut io::stdout().lock(),
-                    )?;
+                        outcome: Outcome::Applied,
+                        directory: Some(&directory),
+                        items: &items,
+                        impacts: &[],
+                        ignored_impacts: &ignored_impacts,
+                        nested_only_matches: &[],
+                    };
+                    render_console_json(&mut io::stdout().lock(), &view, format)
+                        .context("failed to write mod enable/disable output")?;
                     Ok(CommandOutcome::Completed)
                 }
-                Output::NestedOnlyMatches { matches } => {
-                    mod_lifecycle::write_nested_only_error(&matches, &mut io::stderr().lock())?;
+                BackendOutput::NestedOnlyMatches { matches } => {
+                    write_nested_only_error(
+                        &matches,
+                        output::stderr_console_mode(),
+                        &mut io::stderr().lock(),
+                    )
+                    .context("failed to write nested-only match diagnostic")?;
                     Ok(CommandOutcome::Exited(1))
                 }
-                Output::DryRun { .. } | Output::NeedsConfirmation { .. } => {
+                BackendOutput::DryRun { .. } | BackendOutput::NeedsConfirmation { .. } => {
                     anyhow::bail!("unexpected response after confirmed mod {action}")
                 }
             }

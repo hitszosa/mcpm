@@ -1,81 +1,162 @@
-# `mcpm-tools mods deps`
+# Dependency declarations (`mcpm-tools mods deps`)
 
-List direct dependency declarations (version constraints, sides, and archive source paths) declared by each recognized mod in one or more files. This command reports declared metadata only and does not resolve installed candidates or conflicts.
+List direct dependency declarations, version constraints, sides, and source archive paths for each recognized mod in one or more mod files. This command shows static declarations only; for dependency health checks or dependency trees, see [`mods check`](check.md) and [`mods dep-graph`](dep-graph.md). For registered servers, see [`mcpm mods deps`](../server/mods/deps.md).
 
 [简体中文](../../docs-zh/mods/deps.md)
 
-## Command form
+---
+
+## `mcpm-tools mods deps`
+
+Parse loader metadata for selected mod files and output all direct dependency declarations grouped by file, loader, and mod.
 
 ```text
 mcpm-tools mods deps [OPTIONS] [INPUT]...
 ```
 
-## Arguments and options
+### Options
 
 | Option | Description |
 | --- | --- |
-| `[INPUT]...` | Mod queries matched by filename, exact modid, then exact display name; redirected stdin appends one query per line. |
-| `--file <FILE>` | Match by file path only; repeatable. |
-| `--modid <MODID>` | Match by exact modid only; repeatable. |
-| `--name <NAME>` | Match by exact display name only; repeatable. |
-| `-a`, `--all` | Inspect every `.jar` and `.jar.disabled` file in the target directory; conflicts with queries. |
-| `--input <TYPE>` | Interpret stdin lines as `unspecified` (default), `file`, `modid`, or `name`. |
-| `-d`, `--directory <PATH>` | Base directory for relative filenames, modid/name lookup, and `--all`; defaults to `.`. |
-| `-l`, `--loader <LOADER>` / `-L`, `--loaders <LOADERS>` | Restrict identification to specific loaders (`forge`, `neoforge`, `fabric`). |
-| `-p`, `--parallelism <COUNT>` | Maximum concurrent file reads for `--all` and modid/name indexing (default: `10`). |
-| `--no-cache` | Bypass the default read-only cache and parse archives directly. |
-| `--cache-dir <PATH>` | Use an initialized cache directory; conflicts with `--no-cache`. |
-| `--path-style <STYLE>` | Format source archive paths: `full` (default), `inner`, or `outer`. |
-| `-H`, `--headers` | Print the column header row in Raw TSV mode; ignored by Console. |
+| `[INPUT]...` | Target mod queries matched in order by filename, exact mod ID, and exact display name; redirected stdin appends one item per line |
+| `--file <FILE>` | Match by file path only; repeatable |
+| `--modid <MODID>` | Match by exact mod ID only; repeatable |
+| `--name <NAME>` | Match by exact display name only; repeatable |
+| `-a`, `--all` | Inspect all `.jar` and `.jar.disabled` files in the target directory; mutually exclusive with explicit queries |
+| `--input <TYPE>` | Controls how each stdin line is interpreted: `unspecified` (default), `file`, `modid`, or `name` |
+| `-d`, `--directory <PATH>` | Target directory for relative filenames, `modid`/`name` lookup, and `-a`; defaults to `.` |
+| `-l`, `--loader <LOADER>` / `-L`, `--loaders <LOADERS>` | Restrict loaders used for identification (`forge`, `neoforge`, `fabric`) |
+| `-p`, `--parallelism <COUNT>` | Concurrent file reads for `-a` and mod ID/name indexing; defaults to `10` |
+| `--no-cache` | Skip read-only cache lookups and parse archives directly |
+| `--cache-dir <PATH>` | Use an initialized custom cache directory; mutually exclusive with `--no-cache` |
+| `--path-style <STYLE>` | Source archive path display style: `full` (default), `inner`, or `outer` |
+| `-H`, `--headers` | Print the column header line first in **TSV** mode |
+| `--columns <COLUMNS>` | Comma-separated **TSV** columns merged with `--column` |
+| `--column <COLUMN>` | Select a single **TSV** column; repeatable |
 
-## Examples
+See [README](../README.md) for global options.
+
+### Examples
 
 ```sh
-# Inspect declared dependencies of a single mod
+# View direct dependency declarations for a single mod
 mcpm-tools mods deps ./mods/create.jar
 
-# Emit 9-column Raw TSV with headers for every mod in a directory
-mcpm-tools mods deps -d ./mods -a --raw -H
+# Output TSV with headers for all mods in a directory
+mcpm-tools mods deps -d ./mods -a --tsv -H
 
-# Bypass the cache and show only the innermost nested filename as source
-mcpm-tools mods deps ./mods/example.jar --no-cache --path-style inner
+# Extract selected columns and bypass cache
+mcpm-tools mods deps ./mods/example.jar --no-cache --tsv --columns modid,dep_kind,dep_modid,version_req
 
-# Query dependencies on a remote host over SSH
-mcpm-tools --ssh 'ssh user@host' mods deps -d /srv/mods --modid create -H --raw
+# Output JSON array and filter required dependencies
+mcpm-tools mods deps -d ./mods -a --json | jq '.[] | select(.dep_kind == "required")'
+
+# Query on a remote host over SSH
+mcpm-tools --ssh 'ssh user@host' mods deps -d /srv/mods --modid create --tsv -H
 ```
 
-## Output modes
+### Output modes
 
-### Console mode (default in a terminal)
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `console` | Default on terminals, `--console` | Dependency entries grouped by file, loader, and mod |
+| `tsv` | Default when redirected (subject to `non_tty_format`), `--tsv` | One row per dependency declaration; 9 default columns (11 selectable) |
+| `json` | `--json` / `--format json` | JSON array with one object per dependency declaration |
 
-Groups declarations by outer file, loader, and mod, showing name, modid, version, archive source, and each dependency entry. Mods with no dependencies print `Dependencies: none declared`. When a loader fails to parse a file, Console marks `Identification: incomplete` with the failed loader IDs.
+### Output format
 
-### Raw mode (`--raw` or redirected stdout)
+#### Console
 
-Emits one 9-column TSV row per dependency declaration (tabs, newlines, and backslashes are escaped). Mods declaring no dependencies emit no placeholder rows. Passing `-H` / `--headers` prints the following header row first:
+Groups dependencies by outer file, loader, and mod; mods with no declared dependencies display `Dependencies: none declared`:
+
+```text
+File: mods/sodium.jar
+
+Loader: Fabric
+  Mod: Sodium (sodium) 0.6.0
+  Source: mods/sodium.jar
+  Dependencies:
+    required: fabric-api: >=0.100.0 [side=client; ordering=after target]
+    breaks: legacy: *
+```
+
+#### TSV
+
+Supports 11 columns in total, printing the first 9 by default. Use `--columns` / `--column` to include `ordering` and `reason` or select any subset:
 
 ```text
 path	source	loader	modid	version	dep_kind	dep_modid	version_req	side
+mods/sodium.jar	mods/sodium.jar	fabric	sodium	0.6.0	required	fabric-api	>=0.100.0	client
+mods/sodium.jar	mods/sodium.jar	fabric	sodium	0.6.0	breaks	legacy	*	
 ```
 
-| Column | Description |
-| --- | --- |
-| `path` | Outer archive path. |
-| `source` | Declaring archive path formatted by `--path-style` (`full` joins nested layers with `!`; `inner` uses the innermost filename; `outer` uses the outer filename). |
-| `loader` | Lowercase loader ID (`forge`, `neoforge`, `fabric`). |
-| `modid` | Declaring mod's ID. |
-| `version` | Declaring mod's version string. |
-| `dep_kind` | Lowercase dependency kind: `required`, `optional`, `recommended`, `suggested`, `breaks`, or `conflicts`. |
-| `dep_modid` | Target dependency mod ID. |
-| `version_req` | Formatted version constraint (for example `*`, `>=1.20.1`, `(^1.0.0 && <2.0.0)`). |
-| `side` | Lowercase side restriction: `client`, `server`, `both`, or empty when unspecified. |
+| Column | Default | Description |
+| --- | --- | --- |
+| `path` | Yes | Outer archive path |
+| `source` | Yes | Archive path containing the declaration, formatted per `--path-style` |
+| `loader` | Yes | Lowercase loader ID (`forge`, `neoforge`, `fabric`) |
+| `modid` | Yes | Declaring mod ID |
+| `version` | Yes | Declaring mod version |
+| `dep_kind` | Yes | Dependency kind: `required` / `optional` / `recommended` / `suggested` / `breaks` / `conflicts` |
+| `dep_modid` | Yes | Target dependency mod ID |
+| `version_req` | Yes | Formatted version constraint (for example `*`, `>=1.20.1`, `(^1.0.0 && <2.0.0)`) |
+| `side` | Yes | Environment restriction: `client` / `server` / `both`; empty string if undeclared |
+| `ordering` | No | Load ordering: `none` / `before_target` / `after_target`; empty string if undeclared |
+| `reason` | No | Reason text declared in metadata; empty string if undeclared |
 
-## Caching and error handling
+#### JSON
 
-- Reuses cached loader metadata from `~/.mcpm/cache/mods` in read-only mode by default; pass `--no-cache` to parse archives directly.
-- Passing no targets and omitting `-a` / `--all` prints usage guidance to stderr and exits non-zero.
-- Individual file or loader failures write diagnostics to stderr while later files continue; any failure causes a non-zero exit status.
+Schema (`VersionConstraint` is defined in [`mods info`](info.md#json)):
 
-## Shared behavior
+```ts
+type DepsOutput = DepItem[];
 
-See [Mod commands](README.md#shared-behavior) for target selection, loader filters, archive path styles, read-only caching, and SSH execution.
+type DepItem = {
+  path: string;
+  filename: string;
+  source: string[];
+  loader: string;
+  modid: string;
+  name: string;
+  version: string;
+  dep_kind: "required" | "optional" | "recommended" | "suggested" | "breaks" | "conflicts";
+  dep_modid: string;
+  version_requirement: VersionConstraint;
+  side: "client" | "server" | "both" | null;
+  ordering: "none" | "before_target" | "after_target" | null;
+  reason: string | null;
+};
+```
+
+Example:
+
+```json
+[
+  {
+    "path": "mods/sodium.jar",
+    "filename": "sodium.jar",
+    "source": [],
+    "loader": "fabric",
+    "modid": "sodium",
+    "name": "Sodium",
+    "version": "0.6.0",
+    "dep_kind": "required",
+    "dep_modid": "fabric-api",
+    "version_requirement": {
+      "type": "compare",
+      "value": {
+        "operator": "greater_or_equal",
+        "version": "0.100.0"
+      }
+    },
+    "side": "client",
+    "ordering": null,
+    "reason": null
+  }
+]
+```
+
+### Notes
+
+- **Mods without dependencies**: In TSV and JSON, mods that declare no dependencies produce no rows or array elements. When 0 rows match, `-H` still prints the header line.
+- **Partial failures**: If a file or loader fails to parse, remaining files are still emitted and the command exits with code `1`. In JSON mode, `path` and `source` preserve their raw forms and are unaffected by `--path-style`.

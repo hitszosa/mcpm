@@ -153,8 +153,10 @@ pub enum RconInfo {
 
 impl RconInfo {
     fn read(root: &Path) -> Self {
-        let result = config::read_properties_context(root)
-            .and_then(|launch| properties::properties_path_from_launch(root, launch.as_ref()))
+        let result = config::read_working_directory(root)
+            .and_then(|working_dir| {
+                properties::properties_path_from_working_dir(root, working_dir.as_deref())
+            })
             .and_then(|path| properties::Properties::read(&path));
         let properties = match result {
             Ok(Some(properties)) => properties,

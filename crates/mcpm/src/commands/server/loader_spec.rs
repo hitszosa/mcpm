@@ -3,12 +3,14 @@
 
 use std::str::FromStr;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::Result;
 use kacco::operations::server::{
     loader::LoaderRequest,
     new::{CoreRequest, NewTarget},
 };
 use kacco_lib::download::{core::CoreKind, loader::InstallerKind};
+
+use crate::output::UsageError;
 
 /// Parsed `<forge|fabric|neoforge>[:<version>]` CLI argument for `server add-loader`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,13 +142,19 @@ fn merge_version(
     explicit: Option<String>,
 ) -> Result<Option<String>> {
     match (inline, explicit) {
-        (Some(_), Some(_)) => bail!(
+        (Some(_), Some(_)) => Err(UsageError::InvalidArgument(format!(
             "loader version specified both inline ({name}:<version>) and via --loader-version; specify it only once"
-        ),
+        ))
+        .into()),
         (Some(version), None) => Ok(Some(version)),
         (None, Some(version)) => {
             let trimmed = version.trim();
-            ensure!(!trimmed.is_empty(), "--loader-version cannot be empty");
+            if trimmed.is_empty() {
+                return Err(UsageError::InvalidArgument(
+                    "--loader-version cannot be empty".to_owned(),
+                )
+                .into());
+            }
             Ok(Some(trimmed.to_owned()))
         }
         (None, None) => Ok(None),

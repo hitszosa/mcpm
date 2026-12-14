@@ -1,13 +1,19 @@
 //! Explicit rebuilding of the generic derived content lookup index.
 
-use anyhow::Result;
-use kacco::operations::cache::RebuildIndex;
-use kacco_rich::rich;
 use std::io::Write;
 
-use crate::help::Help;
+use anyhow::Result;
+use clap::Args;
+use kacco::operations::cache::RebuildIndex;
+use kacco_rich::rich;
 
-pub(super) fn after_help() -> clap::builder::StyledStr {
+use crate::{
+    commands::CommandOutcome,
+    help::Help,
+    output::{cache::rebuild_index::Output, render_console_json},
+};
+
+fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
     let mut help = Help::new();
     help.section(
@@ -21,24 +27,39 @@ pub(super) fn after_help() -> clap::builder::StyledStr {
     );
     help.section(
         "Examples",
-        &rich!("- `{tools} cache rebuild-index`"),
+        &rich!(
+            "
+            - `{tools} cache rebuild-index`
+            - `{tools} cache rebuild-index --json`
+            "
+        ),
     );
     help.section(
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default) and [Raw](primary) (TSV; `--raw` or redirected stdout; `--headers` adds a Raw header).
+            - [Console](primary) (terminal and redirected default): prints the rebuilt object count.
+            - [JSON](primary) (`--json`): structured rebuild summary object on stdout.
             "
         ),
     );
     help.finish()
 }
 
-pub(super) async fn run(context: &super::Context, out: &mut impl Write) -> Result<()> {
+#[derive(Debug, Args)]
+#[command(after_help = after_help())]
+pub(super) struct RebuildIndexArgs {}
+
+pub(super) async fn run(
+    _args: RebuildIndexArgs,
+    context: &super::Context,
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let indexed = context
         .executor()
         .await?
         .call::<RebuildIndex>(context.cache.clone())
         .await?;
-    crate::display::cache::operations::rebuilt_index(out, indexed, context.headers)
+    render_console_json(out, &Output { indexed }, context.format)?;
+    Ok(CommandOutcome::Completed)
 }

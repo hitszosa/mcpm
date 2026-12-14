@@ -16,7 +16,7 @@ impl Progress {
                 ProgressStyle::with_template(&crate::theme::progress_template(template))
                     .expect("source request progress template must be valid"),
             );
-        if crate::terminal::stderr_is_tty() {
+        if crate::output::progress_enabled() {
             bar.set_draw_target(ProgressDrawTarget::stderr_with_hz(10));
             bar.enable_steady_tick(Duration::from_millis(100));
             bar.tick();

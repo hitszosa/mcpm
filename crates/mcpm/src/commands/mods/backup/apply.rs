@@ -1,17 +1,29 @@
 //! CLI policy for applying verified backup content with lazy cache fallback for missing files.
 
-use std::{io, num::NonZeroUsize, path::PathBuf};
+use std::{
+    io::{self, Write},
+    num::NonZeroUsize,
+    path::PathBuf,
+};
 
 use anyhow::{Context, Result};
 use clap::{Args, builder::StyledStr};
 use kacco::operations::mods::backup::{Apply, ApplyInput, PublicationEvent};
+use kacco_lib::local::mcmod::backup::Event;
 use kacco_rich::rich;
 
-use super::DisplayArgs;
+use super::DetailsArg;
 use crate::{
-    commands::cache_support::FileStrategy,
-    display::backup::Presentation,
+    commands::{CommandOutcome, cache_support::FileStrategy},
     help::Help,
+    output::{
+        self, OutputFormat,
+        mods::backup::{
+            apply as apply_out,
+            shared::{FileProgress, write_stage_done},
+        },
+        render_console_json,
+    },
 };
 
 fn after_help() -> StyledStr {
@@ -41,8 +53,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): per-stage progress and apply summary; `--details` adds per-file fields.
-            - [Raw](primary) (`--raw` or redirected stdout): single-row 9-column TSV (`operation`, `destination`, `files`, `size`, `actual_size`, `shared_size`, `checksum`, `copied`, `hard_linked`); `-H`/`--headers` prints column names.
+            - [Console](primary) (default on TTY and non-TTY): per-stage progress (TTY) and apply summary; `--details` adds per-file fields.
+            - [JSON](primary) (`--json`): JSON object containing `operation`, `destination`, `checksum`, summary counts/sizes, `from_backup`, `from_cache`, and `files`.
             "
         ),
     );
@@ -69,10 +81,11 @@ pub(super) struct ApplyArgs {
     #[arg(short = 'p', long, value_name = "COUNT")]
     parallelism: Option<NonZeroUsize>,
     #[command(flatten)]
-    display: DisplayArgs,
+    display: DetailsArg,
 }
 
-pub(super) async fn run(args: ApplyArgs, context: &super::Context) -> Result<()> {
+pub(super) async fn run(args: ApplyArgs, context: &super::Context) -> Result<CommandOutcome> {
+    let format = output::resolve("mods backup apply", apply_out::MODE)?;
     let mut stream = context
         .executor()
         .await?
@@ -85,17 +98,30 @@ pub(super) async fn run(args: ApplyArgs, context: &super::Context) -> Result<()>
             parallelism: args.parallelism,
         })
         .await?;
-    let mut display = Presentation::new(
-        io::stdout().lock(),
-        args.display.details,
-        args.display.headers,
-    );
+    let mut out = io::stdout().lock();
+    let mut progress = FileProgress::default();
     let mut result = None;
     while let Some(event) = stream.next().await {
         match event? {
-            PublicationEvent::Progress(event) => display.event(event.into())?,
+            PublicationEvent::Progress(event) => {
+                let event: Event = event.into();
+                progress.event(event);
+                if let Event::StageDone(stage) = event
+                    && format == OutputFormat::Console
+                {
+                    write_stage_done(&mut out, stage, output::console_mode())?;
+                }
+            }
             PublicationEvent::Finished { outcome, .. } => result = Some(outcome),
         }
     }
-    display.finish(&result.context("backup application ended without a result")?)
+    progress.clear();
+    let outcome = result.context("backup application ended without a result")?;
+    let report = apply_out::Output {
+        outcome: &outcome,
+        details: args.display.details,
+    };
+    render_console_json(&mut out, &report, format)?;
+    out.flush()?;
+    Ok(CommandOutcome::Completed)
 }

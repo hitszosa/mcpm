@@ -2,19 +2,24 @@
 
 use std::io::Write;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use clap::builder::StyledStr;
 use kacco::operations::server::stash::{Delete, DeleteInput};
 use kacco_rich::rich;
 
-use super::{Context, input, query};
-use crate::{display::stash, help::Help};
+use super::{Context, input};
+use crate::{
+    commands::CommandOutcome,
+    help::Help,
+    logging,
+    output::{self, server::stash::delete as stash_delete},
+};
 
 pub(super) async fn run(
     args: DeleteArgs,
     context: &Context,
-    mut out: &mut impl Write,
-) -> Result<()> {
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let selectors = args.selection.read()?;
     let results = context
         .executor
@@ -23,33 +28,30 @@ pub(super) async fn run(
             selectors,
         })
         .await?;
-    let mut failures = 0;
-    for (index, deletion) in results.into_iter().enumerate() {
-        let label = input::label(&deletion.selector);
-        match deletion.result {
-            Ok(stash) => stash::operation(
-                &mut out,
-                "delete",
-                Some(&stash),
-                &label,
-                "deleted",
-                context.headers && index == 0,
-            )?,
+    let mut has_failures = false;
+    let mut items = Vec::with_capacity(results.len());
+    for deletion in results {
+        let outcome = match deletion.result {
+            Ok(stash) => Ok(stash),
             Err(error) => {
-                query::report(error, &mut failures);
-                stash::operation(
-                    &mut out,
-                    "delete",
-                    None,
-                    &label,
-                    "failed",
-                    context.headers && index == 0,
-                )?;
+                let inner = error.into_inner();
+                logging::record_error(&inner);
+                has_failures = true;
+                Err(inner)
             }
-        }
+        };
+        items.push(stash_delete::Item {
+            selector: deletion.selector,
+            outcome,
+        });
     }
-    ensure!(failures == 0, "{failures} stash deletions failed");
-    Ok(())
+    let model = stash_delete::Output { items: &items };
+    output::render_console_json(out, &model, context.format)?;
+    Ok(if has_failures {
+        CommandOutcome::Exited(1)
+    } else {
+        CommandOutcome::Completed
+    })
 }
 
 fn after_help() -> StyledStr {
@@ -73,7 +75,12 @@ fn after_help() -> StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+        &rich!(
+            "
+            - [Console](primary) (TTY and non-TTY default): per-snapshot deletion status, inline failure diagnostics, and summary on stdout.
+            - [JSON](primary) (`--json`): JSON array of per-target objects (`target`, `target_type`, `status`, snapshot fields, and embedded `error`).
+            "
+        ),
     );
     help.finish()
 }
@@ -81,6 +88,6 @@ fn after_help() -> StyledStr {
 #[derive(Debug, clap::Args)]
 #[command(after_help = after_help())]
 pub(super) struct DeleteArgs {
-    #[command(flatten)]
+    #[command(flatten, next_help_heading = "Selection options")]
     selection: input::Multiple,
 }

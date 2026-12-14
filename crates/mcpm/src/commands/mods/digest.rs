@@ -8,8 +8,9 @@ use kacco::operations::mods::digest::DigestTarget;
 use kacco_rich::rich;
 
 use crate::{
-    commands::{execution::Runtime, stdin, supports::mods::digest},
+    commands::{CommandOutcome, execution::Runtime, stdin, supports::mods::digest},
     help::Help,
+    output,
     ssh::SshArgs,
 };
 
@@ -30,7 +31,7 @@ fn after_help() -> StyledStr {
             "
             - Computes file size and `SHA-1` locally or on the host selected by `--ssh`, without uploading, parsing mod metadata, opening a cache, or querying remote sources.
             - `--murmur2` also computes the CurseForge-compatible fingerprint; `-p`/`--parallelism` limits concurrent unique files (default: `10`).
-            - Prints results in input order and continues after individual failures; any failure exits non-zero with diagnostics on stderr.
+            - Prints results in input order and continues after individual failures; any failure exits non-zero.
             "
         ),
     )
@@ -39,7 +40,8 @@ fn after_help() -> StyledStr {
         &rich!(
             "
             - [Console](primary) (terminal default): prints file size and requested digests per file.
-            - [Raw](primary) (`--raw` or redirected stdout): 4-column TSV (`file`, `size`, `sha1`, `murmur2`); unrequested or unavailable fields are blank. `-H`/`--headers` prints column names.
+            - [TSV](primary) (`--tsv` or redirected stdout): 4-column TSV (`file`, `size`, `sha1`, `murmur2`); unrequested or unavailable fields are blank. `-H`/`--headers` prints column names and `--columns`/`--column` selects columns.
+            - [JSON](primary) (`--json`): JSON array of digest objects (`file`, `size`, `sha1`, `murmur2`, `error`) in input order.
             "
         ),
     );
@@ -56,7 +58,8 @@ pub(super) struct DigestArgs {
     options: digest::Options,
 }
 
-pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<()> {
+pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("mods digest", output::mods::digest::MODE)?;
     let paths = stdin::append(args.files)?;
     ensure!(
         !paths.is_empty(),
@@ -65,6 +68,6 @@ pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<()> {
     let runtime = Runtime::new()?;
     runtime.block_on(async {
         let (executor, _, _) = ssh.create_executor(None).await?;
-        digest::run(&executor, DigestTarget::Paths { paths }, args.options).await
+        digest::run(&executor, DigestTarget::Paths { paths }, args.options, format).await
     })
 }

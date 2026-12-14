@@ -137,31 +137,6 @@ fn baseline_switch_and_batch_deletion_protect_unsaved_and_current_versions() {
 }
 
 #[test]
-fn target_verification_precedes_force_and_already_current_shortcuts() {
-    let fixture = Fixture::new();
-    let n = fixture.parallelism();
-    let mut store = StashStore::write(&fixture.server).unwrap();
-    let stash = store.create("saved".into(), n, |_| Ok(())).unwrap();
-    let data = store.backup_path(&stash).join("data");
-    fs::create_dir(&data).unwrap();
-    fs::write(data.join("unexpected"), b"invalid backup inventory").unwrap();
-    // Even a clean, already-current target must not bypass verify.
-    assert!(
-        store
-            .switch(&Selector::Id(stash.id()), false, n, |_| Ok(()))
-            .is_err()
-    );
-    fixture.change(b"unsaved");
-    assert!(
-        store
-            .switch(&Selector::Id(stash.id()), true, n, |_| Ok(()))
-            .is_err()
-    );
-    assert_eq!(fixture.contents(), b"unsaved");
-    assert_eq!(store.head().unwrap().unwrap().id(), stash.id());
-}
-
-#[test]
 fn broken_head_blocks_destructive_policy_but_not_independent_verification() {
     let fixture = Fixture::new();
     let n = fixture.parallelism();

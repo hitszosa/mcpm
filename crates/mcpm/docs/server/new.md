@@ -1,102 +1,221 @@
-# `mcpm new`
+# Create a server (`mcpm new`)
 
-Create a Minecraft server in a new or empty directory: either a Vanilla server (optionally with a mod loader) or a standalone server core (`paper`, `purpur`, `folia`, or `leaves`). To create a Velocity proxy node instead, use [`mcpm node new`](../node/setup.md#mcpm-node-new).
+[简体中文](../../docs-zh/server/new.md)
+
+## `mcpm new`
+
+Create a Minecraft server in a new or empty directory, supporting vanilla servers (with optional immediate installation of `forge`, `fabric`, or `neoforge`) and standalone plugin server cores (`paper`, `purpur`, `folia`, `leaves`). Use [`mcpm node new`](../node/new.md#mcpm-node-new) to create a Velocity proxy node.
 
 ```text
 mcpm new [OPTIONS] [DIR_PATH]
 ```
 
-## Arguments and options
+### Options
 
-| Argument or option | Description |
+| Option | Description |
 | --- | --- |
-| `[DIR_PATH]` | Target directory; defaults to `.`. Must be absent or empty, with an existing parent directory. Files and symbolic links are rejected. |
-| `-v`, `--version <VERSION>` | Minecraft version ID, `latest`, or `latest-snapshot`. Defaults to `latest`. For Vanilla and mod loaders, `latest` resolves to Mojang's latest release and `latest-snapshot` is supported. For server cores, `latest` resolves to the newest release Minecraft version published by that core; `latest-snapshot` is rejected. |
-| `-l`, `--loader <LOADER[:VERSION]>` | Optional mod loader (`forge`, `fabric`, `neoforge`) or standalone server core (`paper`, `purpur`, `folia`, `leaves`), with an optional `:<version>` suffix (loader version or core build number). |
-| `-L`, `--loader-version <VERSION>` | Exact loader version or core build number. Requires `--loader` and conflicts with inline `:<version>`. |
-| `--mirrors <MIRROR1,MIRROR2,...>` | Mirrors/sources tried in order: `bmclapi`, `mcim`, `official` (or custom mirrors from `backend/mirrors.toml`). Replaces the Host's configured order (`bmclapi,mcim,official` by default). |
-| `--mirror-timeout <CONNECT[:READ]>` | Positive integer seconds. `CONNECT` alone sets `READ` to `3 * CONNECT`. Defaults to `10:30`. `READ` applies per response read, not to the whole download. |
-| `-e`, `--eula` | Fetch the current Minecraft EULA and prompt for confirmation. Defaults to decline. |
-| `--rcon-port <PORT>` | RCON port in generated `server.properties`; defaults to `25575`. |
-| `--rcon-password <PASSWORD>` | RCON password. Defaults to a random UUID/GUID generated on the server Host and printed after creation. |
-| `-R`, `--no-rcon` | Skip generating `server.properties`. Conflicts with `--rcon-port` and `--rcon-password`. |
-| `-G`, `--no-git` | Skip Git discovery and repository creation on the server Host. |
-| `-g`, `--git` | Ensure the server directory itself has a Git repository. Conflicts with `--no-git`. |
-| `--full-command` | Show the complete generated startup command after installation. |
+| `[DIR_PATH]` | Target directory; defaults to `.` (must not exist yet or must be empty, with an existing parent directory) |
+| `-v`, `--version <VERSION>` | Minecraft version ID, `latest` (default), or `latest-snapshot` (for vanilla and mod loaders) |
+| `-l`, `--loader <LOADER[:VERSION]>` | Mod loader (`forge`, `fabric`, `neoforge`) or plugin core (`paper`, `purpur`, `folia`, `leaves`), with optional `:<version>` |
+| `-L`, `--loader-version <VERSION>` | Exact loader version or core build number; requires `--loader` and is mutually exclusive with inline `:<version>` |
+| `--mirrors <MIRROR,...>` | Comma-separated download source order (for example, `bmclapi,mcim,official`) |
+| `--mirror-timeout <CONNECT[:READ]>` | Connection and single-response read timeouts in positive integer seconds; defaults to `10:30` |
+| `-e`, `--eula` | Fetch the current Minecraft EULA and prompt for confirmation (terminal Console only; mutually exclusive with `--json`) |
+| `--rcon-port <PORT>` | Generated RCON port; defaults to `25575` |
+| `--rcon-password <PASSWORD>` | RCON password; generates a random UUID and displays it in the result when omitted |
+| `-R`, `--no-rcon` | Skip RCON `server.properties` generation; mutually exclusive with `--rcon-port` and `--rcon-password` |
+| `-g`, `--git` | Ensure the server directory itself contains a Git repository; mutually exclusive with `--no-git` |
+| `-G`, `--no-git` | Skip Git detection and repository creation; mutually exclusive with `--git` |
+| `--full-command` | Display the full startup command after creation |
 
-## Examples
+See [Overview](../README.md) for global options.
+
+### Examples
 
 ```sh
-mcpm new ./server --version 1.20.1
-mcpm new ./server --version 1.21.1 --loader fabric
+# Create a vanilla server with a specific version
+mcpm new ./server --version 1.21.4
+
+# Create a Fabric server
+mcpm new ./server --version 1.21.4 --loader fabric
+
+# Create a Forge server with a specific version and confirm the EULA interactively
 mcpm new ./server --version 1.20.1 --loader forge:47.3.0 --eula
+
+# Create the latest release Paper server
 mcpm new ./server --loader paper --eula
+
+# Create a Purpur server with a specific build number
 mcpm new ./server --version 1.21.4 --loader purpur:2416
-mcpm new ./server --version 1.20.1 --mirrors official --mirror-timeout 5:20
-mcpm --ssh 'ssh user@host' new /srv/minecraft --version 1.21.1 --loader neoforge
+
+# Specify download source and timeouts
+mcpm new ./server --version 1.21.4 --mirrors official --mirror-timeout 5:20
+
+# Create a NeoForge server directly on a remote host and output JSON
+mcpm --ssh 'ssh user@host' new /srv/minecraft --version 1.21.1 --loader neoforge --json
 ```
 
-## Generated files
+### Output modes
+
+| Mode | Selection | Description |
+| --- | --- | --- |
+| `console` | Terminal default, redirect default, `--console` | Displays download progress, server summary, and notices in a terminal; outputs key-value pairs when redirected |
+| `json` | `--json` / `--format json` | Outputs a single JSON object (including full RCON credentials and optional `loader_error`) |
+
+### Output format
+
+#### Console
+
+In a terminal, `stdout` prints the Git outcome, server summary, and status:
+
+```text
+Created Git repository at /srv/mc/server
+
+server at /srv/mc/server
+1.21.4 Fabric 0.16.10
+RCON: 25575
+RCON password: a****
+
+metadata version 5 · launch.toml configured · conf.toml configured
+Start command: java -jar fabric-server-launch.jar nogui
+
+Server created successfully.
+```
+
+At the same time, `stderr` prints the full RCON credentials and a reminder when the EULA has not been accepted:
+
+```text
+Successfully configured RCON.
+RCON port: 25575
+RCON password: a1b2c3d4-e5f6-4789-abcd-ef0123456789
+Minecraft EULA has not been accepted. Review `https://www.minecraft.net/en-us/eula` and edit the server's `eula.txt` before launching.
+```
+
+When redirected (non-terminal), `stdout` outputs key-value format (`Status: created_vanilla_loader_failed` if vanilla creation succeeded but mod loader installation failed):
+
+```text
+Git: created (/srv/mc/server)
+Domain: server
+Name: server
+Path: /srv/mc/server
+Minecraft version: 1.21.4
+Metadata version: 5
+Loader: fabric 0.16.10 (Fabric)
+Configuration: launch.toml=configured, conf.toml=configured
+RCON: enabled (port=25575, password=a****)
+Start command: java -jar fabric-server-launch.jar nogui
+Status: created
+```
+
+#### JSON
+
+Schema definition (see [`mcpm info`](basics.md#json) for full definitions of `ServerSnapshot` and `Remote`):
+
+```ts
+type NewOutput = {
+  server: ServerSnapshot; // populates server.start by default
+  git: {
+    status: "created" | "existing";
+    path: string;
+  } | null; // null when --no-git is passed
+  java_major: number | null;
+  eula_accepted: boolean;
+  rcon: {
+    status: "created" | "disabled" | "unsupported_version";
+    port: number | null;
+    password: string | null; // plaintext password when status is "created"
+  };
+  notices: string[];
+  loader_error: ErrorDetail | null; // populated when vanilla succeeds and mod loader fails
+  remote: Remote | null; // null for local execution
+};
+
+type ErrorDetail = {
+  remote: boolean;
+  message: string;
+  causes: string[];
+  branches: ErrorBranch[];
+  tips: string[];
+};
+
+type ErrorBranch = {
+  message: string;
+  causes: string[];
+  branches: ErrorBranch[];
+};
+```
+
+Example:
+
+```json
+{
+  "server": {
+    "name": "server",
+    "path": "/srv/mc/server",
+    "minecraft_version": "1.21.4",
+    "metadata_version": 5,
+    "loader": {
+      "state": "known",
+      "kind": "fabric",
+      "name": "Fabric",
+      "version": "0.16.10"
+    },
+    "configuration": {
+      "launch": true,
+      "conf": true
+    },
+    "rcon": {
+      "status": "enabled",
+      "port": 25575,
+      "masked_password": "a****"
+    },
+    "start": {
+      "directory": "/srv/mc/server",
+      "executable": "java",
+      "arguments": ["-jar", "fabric-server-launch.jar", "nogui"],
+      "windows": false
+    }
+  },
+  "git": {
+    "status": "created",
+    "path": "/srv/mc/server"
+  },
+  "java_major": 21,
+  "eula_accepted": false,
+  "rcon": {
+    "status": "created",
+    "port": 25575,
+    "password": "a1b2c3d4-e5f6-4789-abcd-ef0123456789"
+  },
+  "notices": [],
+  "loader_error": null,
+  "remote": null
+}
+```
+
+### Notes
+
+- **Generated directory layout**:
 
 ```text
 server/
-├── server.jar          # Vanilla server or standalone core JAR
-├── cache/              # Prefetched Paperclip vanilla cache (when declared by a server core)
+├── server.jar          # Vanilla server or standalone plugin server core JAR
+├── cache/              # Pre-populated Paperclip vanilla patch cache (when declared by the core)
 ├── eula.txt            # EULA status
-├── server.properties   # RCON settings (1.9-pre4+, unless --no-rcon)
-├── launch.toml         # Startup entry
+├── server.properties   # RCON configuration (1.9-pre4+, unless --no-rcon is passed)
+├── launch.toml         # Launch entry configuration
 ├── conf.toml           # User configuration (nogui enabled by default)
 └── .mcpm/
-    ├── server.json     # Server identity (version 5)
-    └── mcpm.json       # Workspace registration (version 2, type: "server")
+    ├── .gitignore      # Metadata ignore rules
+    ├── server.json     # Server identity registration (version 5)
+    └── mcpm.json       # Workspace manifest (type: "server")
 ```
 
-- **Mod loaders (`forge`, `fabric`, `neoforge`)**: Installed onto the newly created Vanilla server, adding runtime files (such as `libraries/` and launcher JARs) and updating `.mcpm/server.json` and `launch.toml`.
-- **Server cores (`paper`, `purpur`, `folia`, `leaves`)**: Downloaded directly as `server.jar` and registered in `.mcpm/server.json` without creating a `mods/` directory.
-
-If download or initialization fails, completed files remain in the target directory.
-
-## Mod loaders
-
-- With `--loader <forge|fabric|neoforge>`, mcpm validates the loader version and download source before prompting for `--eula`, without writing to disk.
-- Loader installation runs after vanilla setup finishes and follows the same staging, mirror, and cancellation behavior as [`mcpm add-loader`](add-loader.md).
-- If vanilla setup succeeds and loader installation fails, the vanilla server stays registered and usable. mcpm prints the error and a `mcpm add-loader` retry command to stderr, then exits non-zero.
-
-## Server cores
-
-Supported standalone cores: `paper`, `purpur`, `folia`, and `leaves`.
-
-- **Version and build resolution**: Resolved and validated before prompting for `--eula`, without writing to disk.
-  - `--version latest` (default) selects the newest release Minecraft version published by that core (preferring the core's declared current release when provided). `latest-snapshot` is rejected.
-  - Omitting the build number (or passing `:latest`) selects the highest build for that Minecraft version according to the core's release channel preference. Passing a build number (via `:<build>` or `--loader-version <build>`) requires a positive integer build ID.
-- **Verification**: Core JARs are verified against upstream digests before publication (SHA-256 for Paper, Folia, and Leaves; official MD5 for Purpur).
-- **Paperclip vanilla cache prefetch**: After downloading `server.jar`, mcpm inspects its static Paperclip metadata. When a vanilla server JAR cache dependency is declared, mcpm prefetches it through the configured `--mirrors` order with SHA-256 verification into Paperclip's expected relative cache path, avoiding a direct Mojang download on first launch.
-- **No `mods/` directory**: Plugin cores do not create a `mods/` directory.
-
-## RCON
-
-For both Vanilla servers (including mod loaders) and server cores, Minecraft versions released on or after `1.9-pre4` receive default RCON settings in `server.properties`:
-
-```properties
-enable-rcon=true
-rcon.port=25575
-rcon.password=<generated UUID>
-```
-
-- On earlier versions (such as Paper `1.8.8`), explicit `--rcon-port` or `--rcon-password` fails during version validation; `--no-rcon` is still accepted.
-- On Unix, generated `server.properties` is readable and writable only by its owner.
-- Creation output displays the full RCON password. Protect terminal recordings and redirected output.
-
-## EULA
-
-- mcpm validates the Minecraft version (and `--loader`, if set) before fetching <https://www.minecraft.net/en-us/eula> on the execution Host.
-- EULA retrieval connects directly to `www.minecraft.net` using `--mirror-timeout`, regardless of `--mirrors`.
-- Enter `y` or `yes` (case-insensitive) to write `eula=true`; any other input cancels creation.
-- Without `--eula`, mcpm writes `eula=false`.
-- `--eula` requires an interactive terminal and conflicts with `--raw`.
-
-## Execution and Git
-
-Creation runs locally by default. With `--ssh`, directory checks, version resolution, EULA retrieval, downloads, Paperclip cache prefetch, loader installation, Git setup, and registration run on the remote Host using the invocation's `--mirrors` and `--mirror-timeout`; interactive EULA confirmation remains local.
-
-By default, mcpm reuses an existing Git repository in the target or a parent directory, or initializes one in the server directory. See [`init`](basics.md#git) for Git details and [README](../README.md) for global options and output modes.
+- **Mod loaders (`forge`, `fabric`, `neoforge`)**: Version validation completes before `--eula` confirmation. The command creates and registers the vanilla server first, then installs the loader in place using the [`mcpm add-loader`](add-loader.md) flow. If vanilla creation succeeds and loader installation fails, the vanilla server remains usable, the command exits with code `1`, and it provides a retry command (JSON mode populates `loader_error`).
+- **Standalone plugin server cores (`paper`, `purpur`, `folia`, `leaves`)**:
+  - `--version latest` resolves to the latest release Minecraft version published by that core; the build number is specified as a positive integer via `:<build>` or `--loader-version <build>`, or selected automatically as the latest build for the core's release channel when omitted.
+  - Core JARs are verified against upstream digests before writing to disk (SHA-256 for Paper, Folia, and Leaves; MD5 for Purpur).
+  - When a core JAR declares a Paperclip vanilla server dependency, mcpm pre-populates and verifies the cache following `--mirrors` order so the first launch avoids direct upstream downloads. Plugin cores omit the `mods/` directory.
+- **RCON configuration**: Versions `1.9-pre4` and newer enable RCON in `server.properties` by default (restricting permissions to owner read/write on Unix). Earlier versions omit RCON configuration and return an error if `--rcon-port` or `--rcon-password` is explicitly specified.
+- **EULA confirmation**: After version validation passes, mcpm fetches the EULA directly from `https://www.minecraft.net/en-us/eula` (applying `--mirror-timeout`). Entering `y` or `yes` writes `eula=true`; any other input cancels creation. Omitting `--eula` writes `eula=false`.
+- **Remote creation and Git**: With `--ssh`, directory validation, version resolution, downloads, digest verification, Git setup, and file writes run on the remote host while interactive EULA confirmation stays in the local terminal. Existing Git repositories in the target or parent directories are reused by default; otherwise a new repository is initialized in the server directory with files left unstaged. If creation fails mid-way, already-written files remain in the directory.

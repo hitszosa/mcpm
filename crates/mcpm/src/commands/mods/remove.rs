@@ -53,6 +53,7 @@ fn help() -> StyledStr {
 }
 
 pub(super) fn run(args: RemoveArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = crate::output::resolve("mods remove", crate::output::mods::remove::MODE)?;
     let selection = args.items.read()?;
     Runtime::new()?.block_on(async move {
         let mut scope = ScopeInput::Directory {
@@ -61,6 +62,6 @@ pub(super) fn run(args: RemoveArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             cache: args.cache.selection(),
         };
         let executor = target::executor(&mut scope, ssh).await?;
-        lifecycle::remove::run(scope, selection, args.options, &executor).await
+        lifecycle::remove::run(scope, selection, args.options, format, &executor).await
     })
 }

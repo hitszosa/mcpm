@@ -132,7 +132,7 @@ pub(super) fn draw(
         lines.push((
             format!(
                 "Metadata cache: {}",
-                crate::commands::supports::mods::reuse::summary_line(cache)
+                crate::output::shared::mods::scan::cache_summary_line(cache)
             ),
             Role::Muted,
         ));

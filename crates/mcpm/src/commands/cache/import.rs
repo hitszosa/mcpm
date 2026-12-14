@@ -1,14 +1,20 @@
 //! Ordered content import; no Mod metadata is read, calculated or published.
 
-use crate::{
-    commands::cache_support::FileStrategy,
-    help::{self, Help},
-};
+use std::{io::Write, path::PathBuf};
+
 use anyhow::Result;
 use clap::Args;
 use kacco::operations::cache::{Import, ImportInput};
 use kacco_rich::rich;
-use std::{io::Write, path::PathBuf};
+
+use crate::{
+    commands::{CommandOutcome, cache_support::FileStrategy},
+    help::{self, Help},
+    output::{
+        self, OutputFormat, ToConsole,
+        cache::import::{Output, Receipt},
+    },
+};
 
 fn after_help() -> clap::builder::StyledStr {
     let tools = &crate::program::roots().tools;
@@ -29,6 +35,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - `{tools} cache import ./mods/sodium.jar`
             - `{tools} cache import --mode prefer-hard-link ./mods/*.jar`
+            - `{tools} cache import --json ./mods/sodium.jar`
             "
         ),
     );
@@ -36,7 +43,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default) and [Raw](primary) (TSV; `--raw` or redirected stdout; `--headers` adds a Raw header).
+            - [Console](primary) (terminal and redirected default): prints each imported object and status immediately as it completes.
+            - [JSON](primary) (`--json`): JSON array of import receipt objects on stdout.
             "
         ),
     );
@@ -63,7 +71,7 @@ pub(super) async fn run(
     args: ImportArgs,
     context: &super::Context,
     out: &mut impl Write,
-) -> Result<()> {
+) -> Result<CommandOutcome> {
     let mut stream = context
         .executor()
         .await?
@@ -73,21 +81,28 @@ pub(super) async fn run(
             mode: args.mode.map(Into::into),
         })
         .await?;
-    let mut first = true;
+    let mut receipts = Vec::new();
+    let mode = output::console_mode();
     while let Some(receipt) = stream.next().await {
         let receipt = receipt?;
-        crate::display::cache::operations::imported(
-            out,
-            &receipt.file,
-            kacco_lib::local::cache::ImportOutcome {
-                key: receipt.id,
-                published: receipt.published,
-                method: receipt.method.map(Into::into),
-            },
-            context.headers && first,
-        )?;
-        out.flush()?;
-        first = false;
+        match context.format {
+            OutputFormat::Json => receipts.push(receipt),
+            OutputFormat::Console => {
+                Receipt { receipt: &receipt }.to_console(out, mode)?;
+                out.flush()?;
+            }
+            OutputFormat::Tsv | OutputFormat::Tui => {
+                unreachable!("cache import supports only Console and JSON")
+            }
+        }
     }
-    Ok(())
+    if context.format == OutputFormat::Json {
+        output::json::write_value(
+            out,
+            &Output {
+                receipts: &receipts,
+            },
+        )?;
+    }
+    Ok(CommandOutcome::Completed)
 }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
+use kacco_rich::rich;
 
 use crate::{
     commands::supports::mods::{
@@ -12,9 +13,9 @@ use crate::{
         selection::SelectionArgs,
     },
     help::{self, Help},
+    output,
     ssh::SshArgs,
 };
-use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -45,7 +46,7 @@ fn after_help() -> clap::builder::StyledStr {
     help::Layout::new()
         .arg_headings(&[
             "Global options",
-            "Mode options",
+            crate::output::OUTPUT_OPTIONS_HEADING,
             "Loading options",
             "Input options",
             "Filter",
@@ -75,6 +76,7 @@ pub(super) struct ListArgs {
 }
 
 pub(super) fn run(args: ListArgs, ssh: SshArgs) -> Result<()> {
+    let format = output::resolve("mods list", output::server::mods::list::MODE)?;
     let selection = args.selection.with_stdin()?.into_selection();
     list::run(
         kacco::operations::mods::list::Input {
@@ -91,5 +93,6 @@ pub(super) fn run(args: ListArgs, ssh: SshArgs) -> Result<()> {
         },
         args.display,
         ssh,
+        format,
     )
 }

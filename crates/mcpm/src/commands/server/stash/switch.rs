@@ -9,15 +9,19 @@ use kacco_rich::rich;
 
 use super::{Context, input, options::WorkArgs};
 use crate::{
-    display::stash::{self, FileProgress},
+    commands::CommandOutcome,
     help::Help,
+    output::{
+        self,
+        server::stash::{shared::FileProgress, switch as stash_switch},
+    },
 };
 
 pub(super) async fn run(
     switch: SwitchArgs,
     context: &Context,
-    mut out: &mut impl Write,
-) -> Result<()> {
+    out: &mut impl Write,
+) -> Result<CommandOutcome> {
     let mut stream = context
         .executor
         .call::<Switch>(SwitchInput {
@@ -37,15 +41,12 @@ pub(super) async fn run(
     }
     progress.clear();
     let (snapshot, changed) = outcome.context("stash switch stream ended without its result")?;
-    stash::operation(
-        &mut out,
-        "switch",
-        Some(&snapshot),
-        &snapshot.id.to_string(),
-        if changed { "switched" } else { "unchanged" },
-        context.headers,
-    )?;
-    Ok(())
+    let model = stash_switch::Output {
+        stash: &snapshot,
+        changed,
+    };
+    output::render_console_json(out, &model, context.format)?;
+    Ok(CommandOutcome::Completed)
 }
 
 fn after_help() -> StyledStr {
@@ -73,7 +74,12 @@ fn after_help() -> StyledStr {
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw TSV with `--raw` or redirected stdout (`--headers` adds column names)."),
+        &rich!(
+            "
+            - [Console](primary) (TTY and non-TTY default): operation, snapshot name, `switched`/`unchanged` status, and full identifiers in plain mode.
+            - [JSON](primary) (`--json`): JSON object with `id`, `name`, `created_at`, `backup_id`, and `changed`.
+            "
+        ),
     );
     help.finish()
 }

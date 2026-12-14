@@ -7,7 +7,10 @@ use clap::{Args, Subcommand};
 use kacco_rich::rich;
 
 use super::{batch::Parallelism, input::Inputs};
-use crate::help::{self, Help};
+use crate::{
+    commands::CommandOutcome,
+    help::{self, Help},
+};
 
 mod ident;
 mod meta;
@@ -31,8 +34,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Output & Errors",
         &rich!(
             "
-            - Console switches to one-line summaries when more than 3 entries are selected (override with `--short` or `--details`, configurable in `frontend/cli.toml`); `--headers` has no effect.
-            - A failed entry stops new work while in-flight operations finish and completed writes remain; errors are written to stderr with a non-zero exit code.
+            - Console switches to one-line summaries when more than 3 entries are selected (override with `--short` or `--details`, configurable in `frontend/cli.toml`), and always prints a final summary line.
+            - A failed entry stops new work while in-flight operations finish and completed writes remain; Console reports error chains on stderr while JSON embeds full diagnostics in stdout with 0 bytes on stderr.
             "
         ),
     );
@@ -42,6 +45,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - `{tools} cache refresh --all meta`
             - `{tools} cache refresh HASH ident --source modrinth`
+            - `{tools} cache refresh --all meta --json`
             "
         ),
     );
@@ -49,7 +53,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default) and [Raw](primary) (`--raw` or redirected stdout; silent on success, exit code 0).
+            - [Console](primary) (terminal and redirected default): prints detailed or short entry results plus a final summary line.
+            - [JSON](primary) (`--json`): structured refresh report object on stdout.
             - Cache paths and source requests belong to the selected host.
             "
         ),
@@ -94,11 +99,20 @@ pub(super) struct RefreshArgs {
     command: RefreshCommand,
 }
 
+impl RefreshArgs {
+    pub(super) fn command_name(&self) -> &'static str {
+        match &self.command {
+            RefreshCommand::Meta(_) => "cache refresh meta",
+            RefreshCommand::Ident(_) => "cache refresh ident",
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum RefreshCommand {
-    /// Refresh mod loader metadata (Console, Raw); defaults to forge, fabric, neoforge.
+    /// Refresh mod loader metadata (Console, JSON); defaults to forge, fabric, neoforge.
     Meta(meta::MetaArgs),
-    /// Refresh remote source identification (Console, Raw); defaults to modrinth, curseforge.
+    /// Refresh remote source identification (Console, JSON); defaults to modrinth, curseforge.
     Ident(ident::IdentArgs),
 }
 
@@ -106,13 +120,13 @@ pub(super) async fn run(
     args: RefreshArgs,
     context: &super::Context,
     out: &mut impl Write,
-) -> Result<()> {
+) -> Result<CommandOutcome> {
     let inputs = args.inputs.read()?;
     let parallelism = args
         .parallelism
         .selected(inputs.is_all())
         .map(std::num::NonZeroUsize::get);
-    let mut output = Presentation::new(out, args.short, args.details);
+    let mut output = Presentation::new(out, context.format, args.short, args.details);
     match args.command {
         RefreshCommand::Meta(command) => {
             meta::run(

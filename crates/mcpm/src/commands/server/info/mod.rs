@@ -22,6 +22,7 @@ use kacco_rich::rich;
 use crate::{
     commands::execution::Runtime,
     help::{self, Help, SERVER_ONLY_TAG},
+    output::{self, OUTPUT_OPTIONS_HEADING, OutputFormat},
     ssh::SshArgs,
 };
 
@@ -47,14 +48,19 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - Legacy Server registration (`v1`–`v4`) cannot be used by other commands; run `info --upgrade` in Console mode first.
             - Without `--upgrade`, Console reports an upgrade error, still shows the legacy metadata, and exits non-zero.
-            - Raw rejects legacy metadata without output, including with `--upgrade`.
-            - Upgrading a detected Vanilla candidate or dropping an unsupported legacy loader requires local Console confirmation (default: `Cancel`).
+            - JSON rejects legacy metadata without stdout output; combining `--upgrade` with JSON mode exits with code `2`.
+            - Upgrading a detected Vanilla candidate or dropping an unsupported legacy loader requires local interactive Console confirmation (default: `Cancel`).
             "
         ),
     );
     help.section(
         "Modes",
-        &rich!("Console (terminal stdout); Raw with `--raw` or redirected stdout (tab-separated workspace snapshot)."),
+        &rich!(
+            "
+            - [Console](primary) (default on terminals and redirected output): styled Server or Velocity Node metadata on TTY, or plain untruncated key-value output when redirected.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`domain: \"server\" | \"node\"`, matching `node info --json` on Velocity workspaces); `stderr` stays empty on success.
+            "
+        ),
     );
     help.finish()
 }
@@ -69,12 +75,13 @@ pub(super) struct InfoArgs {
         short = 'u',
         long,
         help = help::inline(&rich!(
-            "Upgrade legacy Server registration (`v1`–`v4`); confirms Vanilla or unsupported loader changes in Console [{SERVER_ONLY_TAG}](warning)"
+            "Upgrade legacy Server registration (`v1`–`v4`); confirms Vanilla or unsupported loader changes in interactive Console [{SERVER_ONLY_TAG}](warning)"
         ))
     )]
     upgrade: bool,
     #[arg(
         long,
+        help_heading = OUTPUT_OPTIONS_HEADING,
         help = help::inline(&rich!(
             "Show the complete startup command generated from workspace configuration"
         ))
@@ -84,13 +91,21 @@ pub(super) struct InfoArgs {
 
 #[tracing::instrument(level = "debug", skip_all, err(level = "debug"))]
 pub(super) fn run(args: InfoArgs, ssh: SshArgs) -> Result<crate::commands::CommandOutcome> {
+    let format = output::resolve("info", output::server::info::MODE)?;
+    if args.upgrade && format == OutputFormat::Json {
+        return Err(output::UsageError::InvalidArgument(
+            "--upgrade cannot be used with JSON output mode".into(),
+        )
+        .into());
+    }
+    let is_console = format == OutputFormat::Console;
     let runtime = Runtime::new()?;
     let result = runtime.block_on(async {
         let resolved = ssh.connect_workspace(args.path).await?;
         let executor = resolved.executor;
         let path = resolved.path;
         let remote = resolved.remote;
-        let output = if args.upgrade && crate::terminal::stdout_is_tty() {
+        let workspace = if args.upgrade && is_console {
             let preview = executor
                 .call::<PrepareUpgrade>(PrepareUpgradeInput { path: path.clone() })
                 .await?;
@@ -145,53 +160,41 @@ pub(super) fn run(args: InfoArgs, ssh: SshArgs) -> Result<crate::commands::Comma
                     path,
                     expected_domain: None,
                     full_command: args.full_command,
-                    allow_legacy: crate::terminal::stdout_is_tty(),
+                    allow_legacy: is_console,
                     upgrade_requested: args.upgrade,
                 })
                 .await?
         };
-        Ok(Some((output, remote)))
+        Ok(Some((workspace, remote)))
     })?;
-    let Some((output, remote)) = result else {
+    let Some((mut workspace, remote)) = result else {
         return Ok(crate::commands::CommandOutcome::Completed);
     };
-    match output {
-        WorkspaceInfoOutput::Server(mut info) => {
-            let upgrade_error = info.upgrade_required.take();
-            let upgrade_required = upgrade_error.is_some();
-            if let Some(report) = upgrade_error {
+    let upgrade_required = match &mut workspace {
+        WorkspaceInfoOutput::Server(info) => {
+            if let Some(report) = info.upgrade_required.take() {
                 crate::diagnostics::error(&report.into_error());
-            }
-            let mut stdout = io::stdout().lock();
-            crate::display::server::write_snapshot(
-                &mut stdout,
-                &info,
-                args.full_command,
-                remote.as_ref(),
-            )
-            .context("failed to write server information")?;
-            stdout
-                .flush()
-                .context("failed to flush server information")?;
-            Ok(if upgrade_required {
-                crate::commands::CommandOutcome::Exited(1)
+                true
             } else {
-                crate::commands::CommandOutcome::Completed
-            })
+                false
+            }
         }
-        WorkspaceInfoOutput::Node(info) => {
-            let mut stdout = io::stdout().lock();
-            crate::display::node::write_snapshot(
-                &mut stdout,
-                &info,
-                args.full_command,
-                remote.as_ref(),
-            )
-            .context("failed to write node information")?;
-            stdout
-                .flush()
-                .context("failed to flush node information")?;
-            Ok(crate::commands::CommandOutcome::Completed)
-        }
-    }
+        WorkspaceInfoOutput::Node(_) => false,
+    };
+    let out = output::server::info::Output {
+        workspace: &workspace,
+        full_command: args.full_command,
+        remote: remote.as_ref(),
+    };
+    let mut stdout = io::stdout().lock();
+    output::render_console_json(&mut stdout, &out, format)
+        .context("failed to write workspace information")?;
+    stdout
+        .flush()
+        .context("failed to flush workspace information")?;
+    Ok(if upgrade_required {
+        crate::commands::CommandOutcome::Exited(1)
+    } else {
+        crate::commands::CommandOutcome::Completed
+    })
 }

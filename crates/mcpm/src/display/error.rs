@@ -1,46 +1,50 @@
-//! Shared local and remote error-chain rendering, independent of logging and transport.
+//! Shared Console and TUI error-chain rendering, independent of logging, JSON, and transport.
 
 use std::io::{self, Write};
 
-use crate::diagnostics::ErrorReport;
+use kacco_rich::Rich;
+
+use crate::diagnostics::{self, ErrorReport};
 
 use super::{
     console::ConsoleWriter,
     style::{OutputStyle, text},
 };
 
-/// Keeps the shared cause chain and adds typed, command-independent detail renderers.
+/// Captures and renders `error` with an explicit remote override (used by attach sessions).
 pub(crate) fn diagnostic(
     output: &mut ConsoleWriter<'_>,
     error: &anyhow::Error,
     remote: bool,
 ) -> io::Result<()> {
-    let has_branches =
-        kacco_exec::error::contains::<kacco_exec::error::CombinedError>(error.as_ref());
-    let report = ErrorReport::capture_with(error.as_ref(), |cause| {
-        if cause.is::<crate::diagnostics::RemoteError>() {
-            return None;
-        }
-        Some(if has_branches {
-            cause.to_string()
-        } else {
-            super::backup::verification_message(cause).unwrap_or_else(|| cause.to_string())
-        })
-    });
-    write(output, &report, remote)?;
-    super::backup::verification(output, error)
+    let captured = diagnostics::capture_diagnostic(error);
+    let style = OutputStyle::stderr();
+    write_report(output, &captured.report, remote, &style)?;
+    write_tips(output, &captured.tips, &style)
 }
 
-/// The diagnostic owner supplies captured causes and decides when stderr is available.
-pub(crate) fn write(
+/// Writes an [`ErrorReport`] cause tree using the caller's stream style.
+pub(crate) fn write_report(
     output: &mut ConsoleWriter<'_>,
-    error: &ErrorReport,
+    report: &ErrorReport,
     remote: bool,
+    style: &OutputStyle,
 ) -> io::Result<()> {
     let label = if remote { "remote error:" } else { "error:" };
-    let style = OutputStyle::stderr();
-    branch(output, error, label, &style)?;
-    guidance(output, error, &style)
+    branch(output, report, label, style)
+}
+
+/// Writes collected recovery tips separated by trailing blank lines.
+pub(crate) fn write_tips(
+    output: &mut ConsoleWriter<'_>,
+    tips: &[Rich],
+    style: &OutputStyle,
+) -> io::Result<()> {
+    for tip in tips {
+        super::rich::tip(output, tip, style)?;
+        writeln!(output)?;
+    }
+    Ok(())
 }
 
 fn branch(
@@ -103,109 +107,14 @@ fn line(
     Ok(())
 }
 
-fn guidance(
-    output: &mut ConsoleWriter<'_>,
-    error: &ErrorReport,
-    style: &OutputStyle,
-) -> io::Result<()> {
-    for tip in error.tips.iter().filter_map(|tip| tip.local.as_ref()) {
-        super::rich::tip(output, tip, style)?;
-        writeln!(output)?;
-    }
-    for tip in frontend_tips(error) {
-        super::rich::tip(output, &tip, style)?;
-        writeln!(output)?;
-    }
-    for branch in &error.branches {
-        guidance(output, branch, style)?;
-    }
-    Ok(())
-}
-
-/// Derives mcpm CLI recovery tips from backend error messages so backend crates stay CLI-agnostic.
-fn frontend_tips(error: &ErrorReport) -> Vec<kacco_rich::Rich> {
-    let mut tips = Vec::new();
-    let messages = std::iter::once(error.message.as_str())
-        .chain(error.causes.iter().map(String::as_str));
-    let mut has_upgrade = false;
-    let mut has_artifact = false;
-    let mut has_jar_entry = false;
-    let mut has_domain_mismatch = false;
-    let mut has_cross_type = false;
-    let (server_root, node_root) = match crate::program::try_roots() {
-        Some(roots) => (roots.server.to_string(), roots.node.to_string()),
-        None => ("mcpm".to_owned(), "mcpm node".to_owned()),
-    };
-    for message in messages {
-        if !has_upgrade
-            && message.contains("requires an upgrade")
-            && message.contains("server metadata version")
-        {
-            has_upgrade = true;
-            tips.push(kacco_rich::rich!(
-                "Deprecated server metadata version; run `{server_root} info --upgrade` in Console mode to upgrade the metadata version."
-            ));
-        }
-        if !has_artifact && message.contains("bundled mcloader-injector-agent.jar") {
-            has_artifact = true;
-            tips.push(kacco_rich::rich!(
-                "Reinstall mcpm or run `mcpm-tools debug validate` to verify bundled installation files."
-            ));
-        }
-        if !has_jar_entry && message.contains("add-loader requires a -jar entry in launch.toml") {
-            has_jar_entry = true;
-            tips.push(kacco_rich::rich!(
-                "Run `{server_root} init --entry` first to configure a `-jar` launch entry."
-            ));
-        }
-        if !has_domain_mismatch
-            && error.tips.is_empty()
-            && message.contains("is a Velocity Node workspace; this operation requires a Minecraft Server workspace")
-        {
-            has_domain_mismatch = true;
-            tips.push(kacco_rich::rich!(
-                "This directory is a Velocity Node workspace; use `{node_root}` commands (or top-level `{server_root}` lifecycle commands)."
-            ));
-        }
-        if !has_domain_mismatch
-            && error.tips.is_empty()
-            && message.contains("is a Minecraft Server workspace; this operation requires a Velocity Node workspace")
-        {
-            has_domain_mismatch = true;
-            tips.push(kacco_rich::rich!(
-                "This directory is a Minecraft Server workspace; use top-level `{server_root}` commands instead of `{node_root}`."
-            ));
-        }
-        if !has_cross_type
-            && message.contains("cannot convert existing Velocity Node workspace")
-            && message.contains("into a Minecraft Server workspace")
-        {
-            has_cross_type = true;
-            tips.push(kacco_rich::rich!(
-                "Use `{node_root} init` to re-initialize this Velocity Node workspace, or initialize a Minecraft Server in a separate directory."
-            ));
-        }
-        if !has_cross_type
-            && message.contains("cannot convert existing Minecraft Server workspace")
-            && message.contains("into a Velocity Node workspace")
-        {
-            has_cross_type = true;
-            tips.push(kacco_rich::rich!(
-                "Use `{server_root} init` to re-initialize this Minecraft Server workspace, or initialize a Velocity Node in a separate directory."
-            ));
-        }
-    }
-    tips
-}
-
 /// Plain diagnostic lines for TUI layouts; shares the Console branching and indentation rules.
 pub(crate) fn lines(error: &ErrorReport, remote: bool) -> Vec<String> {
     let mut bytes = Vec::new();
-    let label = if remote { "remote error:" } else { "error:" };
     let style = OutputStyle::plain();
-    branch(&mut ConsoleWriter::new(&mut bytes), error, label, &style)
+    let tips = diagnostics::collect_tips(error);
+    write_report(&mut ConsoleWriter::new(&mut bytes), error, remote, &style)
         .expect("writing diagnostics into memory cannot fail");
-    guidance(&mut ConsoleWriter::new(&mut bytes), error, &style)
+    write_tips(&mut ConsoleWriter::new(&mut bytes), &tips, &style)
         .expect("writing diagnostics into memory cannot fail");
     String::from_utf8(bytes)
         .expect("diagnostics are UTF-8")

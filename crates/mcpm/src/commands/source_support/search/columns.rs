@@ -1,67 +1,42 @@
 //! Column selection for remote project search lists.
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum, Debug)]
-pub(super) enum Column {
-    Index,
-    Source,
-    Name,
-    Slug,
-    Id,
-    Summary,
-    Url,
-}
-
-impl Column {
-    const ALL: [Self; 7] = [
-        Self::Index,
-        Self::Source,
-        Self::Name,
-        Self::Slug,
-        Self::Id,
-        Self::Summary,
-        Self::Url,
-    ];
-
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Index => "index",
-            Self::Source => "source",
-            Self::Name => "name",
-            Self::Slug => "slug",
-            Self::Id => "id",
-            Self::Summary => "summary",
-            Self::Url => "url",
-        }
-    }
-
-    fn letter(self) -> char {
-        match self {
-            Self::Index => 'I',
-            Self::Source => 'O',
-            Self::Name => 'N',
-            Self::Slug => 'S',
-            Self::Id => 'P',
-            Self::Summary => 'D',
-            Self::Url => 'U',
-        }
-    }
-}
+pub(super) use crate::output::shared::source::search::SearchColumn as Column;
+use crate::output::OUTPUT_OPTIONS_HEADING;
 
 #[derive(Args, Debug)]
 pub(super) struct ColumnArgs {
-    /// List columns: I=index, O=source, N=name, S=slug, P=project ID, D=summary, U=url. Disables TUI.
-    #[arg(short = 'C', value_name = "IONSPDU", value_parser = parse_letters)]
+    /// List columns: I=index, O=source, N=name, S=slug, P=project ID, D=summary, U=url. Disables default TUI.
+    #[arg(
+        short = 'C',
+        value_name = "IONSPDU",
+        value_parser = parse_letters,
+        help_heading = OUTPUT_OPTIONS_HEADING
+    )]
     compact: Vec<String>,
-    /// Comma-separated list columns; combined with -C. Disables TUI.
-    #[arg(long, value_enum, value_delimiter = ',', value_name = "COLUMNS")]
+    /// Comma-separated list columns; combined with -C and --column. Disables default TUI.
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        value_name = "COLUMNS",
+        help_heading = OUTPUT_OPTIONS_HEADING
+    )]
     columns: Vec<Column>,
+    /// Select one list column; repeat to select more. Disables default TUI.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "COLUMN",
+        help_heading = OUTPUT_OPTIONS_HEADING
+    )]
+    column: Vec<Column>,
 }
 
 impl ColumnArgs {
     pub(super) fn is_explicit(&self) -> bool {
-        !self.compact.is_empty() || !self.columns.is_empty()
+        !self.compact.is_empty() || !self.columns.is_empty() || !self.column.is_empty()
     }
 
     pub(super) fn selected(&self, include_source_by_default: bool) -> Vec<Column> {
@@ -72,6 +47,7 @@ impl ColumnArgs {
                     include_source_by_default || *column != Column::Source
                 } else {
                     self.columns.contains(column)
+                        || self.column.contains(column)
                         || self.compact.iter().any(|s| s.contains(column.letter()))
                 }
             })

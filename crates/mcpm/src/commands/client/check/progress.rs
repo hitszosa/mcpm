@@ -8,9 +8,10 @@ use std::{
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use kacco_lib::local::mc::client::{CheckEvent, CheckProgress, CheckStep};
 
-use super::super::output::text;
-use crate::display::style::OutputStyle;
-use crate::terminal;
+use crate::{
+    display::style::{OutputStyle, text},
+    output,
+};
 
 #[derive(Debug)]
 pub(super) struct BatchProgress {
@@ -22,7 +23,7 @@ pub(super) struct BatchProgress {
 
 impl BatchProgress {
     pub(super) fn new(total: usize) -> Self {
-        let enabled = terminal::stderr_is_tty();
+        let enabled = output::progress_enabled();
         let display = MultiProgress::with_draw_target(if enabled {
             ProgressDrawTarget::stderr_with_hz(10)
         } else {

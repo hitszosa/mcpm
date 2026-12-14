@@ -8,7 +8,7 @@ use owo_colors::Style;
 
 use kacco_rich::Role;
 
-use crate::terminal;
+use crate::output;
 
 mod color;
 pub(crate) mod config;
@@ -150,7 +150,7 @@ pub(crate) fn console(role: Role) -> Style {
 }
 
 pub(crate) fn tui(role: Role) -> ContentStyle {
-    get().tui(role, terminal::stderr_color_enabled())
+    get().tui(role, output::stderr_color_enabled())
 }
 
 pub(crate) fn clap_role(role: Role) -> ClapStyle {
@@ -159,7 +159,7 @@ pub(crate) fn clap_role(role: Role) -> ClapStyle {
 
 /// Apply the configured primary color only to progress widgets on stderr.
 pub(crate) fn progress_template(template: &str) -> String {
-    let color = if terminal::stderr_color_enabled() {
+    let color = if output::stderr_color_enabled() {
         get().config.palette(false).primary.progress()
     } else {
         ""

@@ -3,17 +3,19 @@
 use anyhow::Result;
 use clap::Args;
 use kacco::operations::mods::{digest::DigestTarget, loading::selection::SelectionInput};
+use kacco_rich::rich;
 
 use super::input::FileArgs;
 use crate::{
     commands::{
+        CommandOutcome,
         execution::Runtime,
         supports::mods::{digest, selection},
     },
     help::Help,
+    output,
     ssh::SshArgs,
 };
-use kacco_rich::rich;
 
 fn after_help() -> clap::builder::StyledStr {
     let mut help = Help::new();
@@ -39,7 +41,8 @@ fn after_help() -> clap::builder::StyledStr {
         &rich!(
             "
             - [Console](primary) (terminal default): prints file size and requested digests per mod.
-            - [Raw](primary) (`--raw` or redirected stdout): 4-column TSV (`file`, `size`, `sha1`, `murmur2`); unrequested or unavailable fields are blank. `-H`/`--headers` prints column names.
+            - [TSV](primary) (`--tsv` or redirected stdout): 4-column TSV (`file`, `size`, `sha1`, `murmur2`); unrequested or unavailable fields are blank. `-H`/`--headers` prints column names and `--columns`/`--column` selects columns.
+            - [JSON](primary) (`--json`): JSON array of digest objects (`file`, `size`, `sha1`, `murmur2`, `error`) in selection order.
             "
         ),
     );
@@ -55,7 +58,8 @@ pub(super) struct DigestArgs {
     options: digest::Options,
 }
 
-pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<()> {
+pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("mods digest", output::server::mods::digest::MODE)?;
     let (server, selected) = args.files.read()?;
     selection::ensure_non_empty(&selected)?;
     let selection = SelectionInput::from_selection(selected)?;
@@ -68,6 +72,7 @@ pub(super) fn run(args: DigestArgs, ssh: SshArgs) -> Result<()> {
                 selection,
             },
             args.options,
+            format,
         )
         .await
     })

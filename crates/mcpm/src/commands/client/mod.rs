@@ -1,18 +1,21 @@
 //! Client subcommand definitions and dispatch.
 
-mod check;
-mod input;
-mod launch;
-mod list;
-mod output;
-mod platform;
-mod selector;
+// Imports
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use kacco_rich::rich;
 
-use crate::help::Help;
+use crate::{commands::CommandOutcome, help::Help};
+
+// Private Modules
+
+mod check;
+mod input;
+mod launch;
+mod list;
+mod platform;
+mod selector;
 
 fn after_help() -> clap::builder::StyledStr {
     let client = &crate::program::roots().client;
@@ -48,15 +51,16 @@ pub(crate) struct ClientArgs {
 
 #[derive(Subcommand, Debug)]
 enum ClientCommand {
-    /// Check local client libraries and assets; omit IDs to select interactively (Console, Raw).
+    /// Check local client libraries and assets; omit IDs to select interactively (Console, JSON).
     Check(check::CheckArgs),
-    /// Launch local clients; omit IDs to select interactively (Console, Raw).
+    /// Launch local clients; omit IDs to select interactively (Console, JSON).
     Launch(Box<launch::LaunchArgs>),
-    /// List normal and broken client profiles with loader versions (Console, Raw).
+    /// List normal and broken client profiles with loader versions (Console, TSV, JSON).
     List(list::ListArgs),
 }
 
-pub(crate) fn run(args: ClientArgs) -> Result<()> {
+/// Executes the selected client subcommand and returns its full [`CommandOutcome`].
+pub(crate) fn run(args: ClientArgs) -> Result<CommandOutcome> {
     match args.command {
         ClientCommand::Check(args) => check::run(args),
         ClientCommand::Launch(args) => launch::run(*args),

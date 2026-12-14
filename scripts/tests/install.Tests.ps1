@@ -8,6 +8,7 @@ $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('mcpm-installer-test-' + [guid
 $originalLocal = $env:LOCALAPPDATA
 $originalUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $originalProcessPath = $env:Path
+$originalFormat = [Environment]::GetEnvironmentVariable('MCPM_FORMAT', 'Process')
 $testState = [pscustomobject]@{
     FailCommit = $false
     Answer = 'yes'
@@ -83,10 +84,17 @@ try {
     Invoke-Installer
     Assert-True ((Test-Path -LiteralPath $legacy) -and $testState.Downloads -eq 0) 'Declining replacement changed the old installation or reached the download.'
     $testState.Answer = 'yes'
+    [Environment]::SetEnvironmentVariable('MCPM_FORMAT', 'tui', 'Process')
     $output = (& $installer -Version $testState.ReleaseVersion) -join "`n"
-    $validated = $output.IndexOf('Validated ')
+    Assert-True ([Environment]::GetEnvironmentVariable('MCPM_FORMAT', 'Process') -ceq 'tui') 'Installer did not restore MCPM_FORMAT.'
+    if ($null -eq $originalFormat) {
+        [Environment]::SetEnvironmentVariable('MCPM_FORMAT', [NullString]::Value, 'Process')
+    } else {
+        [Environment]::SetEnvironmentVariable('MCPM_FORMAT', $originalFormat, 'Process')
+    }
+    $validated = $output.IndexOf('summary: valid=true ')
     $installed = $output.IndexOf('Installed ')
-    Assert-True ($validated -ge 0 -and $installed -gt $validated -and $output.IndexOf('Welcome to mcpm ') -gt $installed) 'Install did not validate before displaying the welcome guide.'
+    Assert-True ($validated -ge 0 -and $output.Contains(" exact=true checked=$expectedFiles failed=0 extra=0") -and $installed -gt $validated -and $output.IndexOf('Welcome to mcpm ') -gt $installed) 'Install did not validate before displaying the welcome guide.'
     $files = @(Get-ChildItem -LiteralPath $binDir)
     Assert-True ($files.Count -eq $expectedFiles) 'The complete suite was not installed.'
     Assert-True (-not (Test-Path -LiteralPath $legacy)) 'Approved replacement retained the legacy executable.'
@@ -144,5 +152,10 @@ try {
     $env:LOCALAPPDATA = $originalLocal
     [Environment]::SetEnvironmentVariable('Path', $originalUserPath, 'User')
     $env:Path = $originalProcessPath
+    if ($null -eq $originalFormat) {
+        [Environment]::SetEnvironmentVariable('MCPM_FORMAT', [NullString]::Value, 'Process')
+    } else {
+        [Environment]::SetEnvironmentVariable('MCPM_FORMAT', $originalFormat, 'Process')
+    }
     if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }
 }

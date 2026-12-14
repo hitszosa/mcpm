@@ -10,8 +10,8 @@ use anyhow::{Context, Result, ensure};
 use kacco::{
     operations::shim::{
         self, Channel, CommandEvent, CommandPayload, CommandStatus, CommandVisibility,
-        CommandsInput, CursorRange, Gap, LogBatch, ShimRef, Snapshot, Source, StatusInput,
-        SubscribeCommands, SubscribeStatus,
+        CommandsInput, CursorRange, Gap, LogBatch, RuntimeChannel, ShimRef, Snapshot, State,
+        StatusInput, SubscribeCommands, SubscribeStatus,
     },
     workspace::HostDomain,
 };
@@ -21,18 +21,18 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-use super::focus::{FocusTarget, LogOpenMode};
-use crate::{
-    commands::supports::managed::shim_support::{self, logs as history},
-    display::attach::help_page_count,
+use super::{
+    focus::{FocusTarget, LogOpenMode},
+    ui::help_page_count,
 };
+use crate::commands::supports::managed::shim_support::{self, logs as history};
 
 const MAX_HELP_PAGES: usize = 99;
 
 /// Live events emitted exclusively by the currently active [`ActiveWatch`].
 pub(super) enum WatchEvent {
     History {
-        lines: Vec<(Source, Vec<u8>)>,
+        lines: Vec<history::HistoryLine>,
         history_cursor: u64,
         history_gap: Option<Gap>,
         omitted_lines: usize,
@@ -64,6 +64,8 @@ pub(super) struct ActiveWatch {
     pub(super) focus: FocusTarget,
     pub(super) reference: ShimRef,
     pub(super) domain: HostDomain,
+    pub(super) state: State,
+    pub(super) channel: RuntimeChannel,
     pub(super) events: mpsc::Receiver<WatchEvent>,
     _tasks: Tasks,
     pub(super) pending_commands: VecDeque<CommandPayload>,
@@ -188,6 +190,8 @@ impl ActiveWatch {
             focus,
             reference,
             domain,
+            state: initial_snapshot.state.clone(),
+            channel: initial_snapshot.channel,
             events,
             _tasks: tasks,
             pending_commands: VecDeque::new(),

@@ -57,8 +57,8 @@ fn after_help() -> StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary): prints cleaned RCON output on stdout (Server); empty-output and stdin-delivery notices go to stderr.
-            - [Raw](primary) (`--raw` or redirected stdout): prints raw RCON output on stdout (Server); stdin-delivery and diagnostic notices go to stderr.
+            - [Console](primary) (default on TTY and when redirected): prints cleaned RCON output on stdout (uncolored when redirected); empty-output, stdin-delivery, and diagnostic notices go to stderr.
+            - [JSON](primary) (`--json`): outputs a single JSON Object for one command or one flushed NDJSON line per command for `-i`/`--stdin` (`run_id`, `domain`, `command_id`, `command`, `status`, `channel`, `outcome`, `output`, `diagnostic`); `stderr` stays empty on success.
             "
         ),
     );

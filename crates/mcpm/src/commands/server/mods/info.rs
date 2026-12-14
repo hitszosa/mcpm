@@ -2,12 +2,13 @@
 
 use anyhow::Result;
 use clap::Args;
+use kacco_rich::rich;
 
 use crate::{
     commands::supports::mods::{inspect, reuse::QueryArgs},
     help::Help,
+    output,
 };
-use kacco_rich::rich;
 
 use super::input::FileArgs;
 
@@ -29,8 +30,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): formatted mod metadata, nested entries, and dependencies.
-            - [Raw](primary) (`--raw` or redirected stdout): NDJSON, one compact JSON object per selected file.
+            - [Console](primary) (default for both terminal and piped output): formatted mod metadata, nested entries, failed loaders, and dependencies (plain indented text without ANSI colors when piped).
+            - [JSON](primary) (`--json`): JSON array of full per-file inspection objects including nested declarations, dependencies, and failed loaders.
             "
         ),
     );
@@ -49,6 +50,7 @@ pub(super) struct InfoArgs {
 }
 
 pub(super) fn run(args: InfoArgs, ssh: crate::ssh::SshArgs) -> Result<()> {
+    output::resolve("mods info", output::server::mods::info::MODE)?;
     super::inspection::run(
         args.files,
         args.cache,

@@ -1,8 +1,10 @@
 > Not yet migrated to the new documentation structure. This is retained legacy documentation; migrated commands are documented outside legacy/.
 
 # Remote execution and legacy sessions
-PUT <3:
-## kaccod execution for server info/init
+
+## `kaccod` execution (current remote transport)
+
+- All remote-capable commands (`server`, `node`, `mods`, `cache`, `crash-report`, and `debug lock`) now run over `Operation + Executor + kaccod`. Local-only commands (`client`, `customize`, and local `debug` subcommands) reject `--ssh`.
 
 - Explicit `--ssh` selects the host and makes the supplied path remote. Only when `--ssh` is absent does workspace registration select Local or Remote execution. Connection failures never fall back to Local.
 - `SshArgs::create_executor(Some(path))` resolves the path and opens one Executor for the flow. `None` skips workspace discovery, using explicit SSH or Local, for pathless commands.
@@ -36,9 +38,9 @@ idle_timeout = 600
 
 The timer runs only while there are no clients and no active calls. Zero disables idle exit. Existing links keep their startup value; stop them to apply a changed setting. `kaccod link --idle-timeout SECS SSH` sets the timeout directly; kaccod does not read mcpm settings.
 
-## Legacy transport for unmigrated commands
+## Legacy transport (retained historical reference)
 
-The sections below describe mods/cache and server mods, not migrated server info/init. Both transports coexist during migration; unmigrated commands still need remote `mcpm-tools`.
+The sections below document the retired `mcpm-tools remote` protocol (protocol version 5) retained for historical reference. Current remote-capable commands (including `mods`, `cache`, `crash-report`, `debug lock`, `server`, and `node`) run over `kaccod` as described above.
 
 
 One `mcpm-tools remote` process serves the entire caller-owned session over non-PTY
@@ -96,9 +98,9 @@ This built-in subscription consumes no command slot and allows one unique non-ni
 GUID per connection. Records retain severity, target, fields and spans, including
 command invocation GUIDs. Remote logs are hidden on stderr unless the global
 `--remote-logs` option is present. Remote operation errors always appear as
-`remote error:`, independently of `--remote-logs` and `--log-level`. These options
+`remote error:` (or `{"error":{"remote":true,...}}` in `json` mode), independently of `--remote-logs` and `--log-level`. These options
 do not affect file logs or failure exit statuses. The local console also filters logs by the selected level and
-uses italic severity labels for remote events, without a prefix. Raw output,
+uses italic severity labels for remote events, without a prefix. `json` mode,
 redirection and NO_COLOR disable styling. Forwarding retains at least debug for
 local file logs even with console logging off; trace is forwarded only when
 selected. File logs on both machines continue to record through debug.
@@ -262,7 +264,7 @@ MurmurHash2 uses seed 1 and excludes TAB, LF, CR and SPACE; its field is null wh
 
 The local client queries Modrinth/CurseForge from summaries and verifies size and SHA-1, preserving primary/additional match semantics. Network egress, proxies and official API keys remain local; the remote host never queries providers. CLI output retains input order. Remote file failures always use `remote error:`; local network failures use `error:`. Neither depends on `--remote-logs` or `--log-level`.
 
-SSH mod-list TUI requests summaries over its existing Session and shares the same local lookup pipeline. Identify parallelism bounds local file/provider requests together and remote file-summary reads separately. Exiting cancels local network tasks and unfinished remote acquisition without waiting for HTTP timeouts. Console and Raw lists do not automatically identify sources.
+SSH mod-list TUI requests summaries over its existing Session and shares the same local lookup pipeline. Identify parallelism bounds local file/provider requests together and remote file-summary reads separately. Exiting cancels local network tasks and unfinished remote acquisition without waiting for HTTP timeouts. Console, TSV, and JSON lists do not automatically identify sources.
 
 Logs distinguish execution=local/remote and phase=summary/provider, including reads, requests, validation, failures and durations. Remote logs use the existing subscription and italic terminal severity. This command schema replaces the previous remote provider lookup schema; both client and server must be updated.
 
@@ -271,7 +273,7 @@ Logs distinguish execution=local/remote and phase=summary/provider, including re
 Protocol version 5 requires both endpoints to be upgraded together. Clients validate the handshake version and required command IDs. Server cache targets come from the remote Server runtime; requests cannot override the directory.
 
 - [`server.mods.info/deps`](../server/mods.md): server-owned scope with the shared inspection event stream.
-- [`server.mods.list`](../server/mods.md#mcpm-mods-list): server-owned selections, streamed progress and records, local TUI/Console/Raw.
+- [`server.mods.list`](../server/mods.md#mcpm-mods-list): server-owned selections, streamed progress and records, local TUI/Console/TSV/JSON.
 - [`server.mods.cache`](../server/mods.md#mcpm-mods-cache): server-scoped explicit archive imports and metadata refresh, executed on the file host.
 - [`server.mods.source.search/files/identify`](../server/mods-source.md#remote-execution-ssh-and-remote-workspace): remote compatibility or file summaries, local provider requests and credentials.
 
@@ -303,8 +305,8 @@ contain double quotes, line breaks, NUL, `%` or `!`. POSIX executables use shell
 quoting. Business arguments are sent as JSON, independently of shell syntax.
 
 ```sh
-mcpm-tools --ssh 'ssh -i key user@host' mods list mods/ --no-ui
-mcpm-tools --ssh 'ssh user@windows' --ssh-daemon 'C:\mcpm-tools.exe' --raw mods list 'C:\mods'
+mcpm-tools --ssh 'ssh -i key user@host' mods list mods/ --console
+mcpm-tools --ssh 'ssh user@windows' --ssh-daemon 'C:\mcpm-tools.exe' --tsv mods list 'C:\mods'
 ```
 
 [Command reference](README.md) · [简体中文](../../docs-zh/legacy/remote.md)
@@ -324,7 +326,7 @@ Inspection and list `done` events include optional `cache` totals:
 - Counts describe unique normalized file inspections on the owning host, including failures and non-recognition, before presentation filtering. Duplicate inputs and nested declarations do not increase totals.
 - Full means all requested loader results were reused; partial means at least one was reused and at least one was identified normally. Cached non-recognition counts as reuse. Disabled caching yields zero full/partial counts.
 - These fields are independent of emitted file/item counts, which can contain repeated queries or selected declarations. Clients reject cached counts exceeding total; absent statistics from older endpoints are omitted from presentation.
-- Local Raw text remains unchanged. Console and list TUI consume the structured totals to render a summary.
+- Local TSV rows remain unchanged. Console and list TUI consume the structured totals to render a summary.
 
 Legacy `added` and `updated` fields from older endpoints are ignored. Inspection no longer writes cache data.
 

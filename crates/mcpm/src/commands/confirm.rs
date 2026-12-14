@@ -9,12 +9,12 @@ use crate::{
         rich::{Choice, line, prompt},
         style::OutputStyle,
     },
-    terminal,
+    output,
 };
 
 pub(in crate::commands) fn reading(count: usize, noun: &str) -> Result<bool> {
     let threshold = crate::config::get().cli.output.confirm_threshold;
-    if count <= threshold || !terminal::stdout_is_tty() {
+    if count <= threshold || !output::prompts_enabled() {
         return Ok(true);
     }
     // Read from the console rather than consuming a command's redirected stdin.
@@ -65,8 +65,8 @@ pub(in crate::commands) fn cache_removal(
         return Ok(true);
     }
     anyhow::ensure!(
-        terminal::stdout_is_tty() && terminal::stderr_is_tty(),
-        "cache remove --all requires confirmation; use --yes in Raw or non-interactive mode"
+        output::prompts_enabled(),
+        "cache remove --all requires confirmation; use --yes in non-interactive or machine output mode"
     );
     let term = console::Term::stderr();
     let style = OutputStyle::stderr();
@@ -113,6 +113,10 @@ pub(in crate::commands) fn prompt_yes_no_tty(
     question: &kacco_rich::Rich,
     context_label: &str,
 ) -> Result<bool> {
+    anyhow::ensure!(
+        output::prompts_enabled(),
+        "{context_label} requires an interactive terminal in Console mode"
+    );
     let term = console::Term::stderr();
     let style = OutputStyle::stderr();
     let choices = [
@@ -149,6 +153,10 @@ pub(in crate::commands) fn prompt_default_yes_tty(
     question: &kacco_rich::Rich,
     context_label: &str,
 ) -> Result<bool> {
+    anyhow::ensure!(
+        output::prompts_enabled(),
+        "{context_label} requires an interactive terminal in Console mode"
+    );
     let term = console::Term::stderr();
     let style = OutputStyle::stderr();
     let choices = [

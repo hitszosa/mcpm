@@ -45,9 +45,11 @@ fn help() -> StyledStr {
 }
 
 pub(super) fn run(args: DisableArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format =
+        crate::output::resolve("mods disable", crate::output::server::mods::disable::MODE)?;
     let (server, selection) = args.files.read()?;
     Runtime::new()?.block_on(async move {
         let (executor, scope) = resolve_server_scope(server, args.cache.no_cache, ssh).await?;
-        lifecycle::set_enabled::run(scope, selection, false, args.options, &executor).await
+        lifecycle::set_enabled::run(scope, selection, false, args.options, format, &executor).await
     })
 }

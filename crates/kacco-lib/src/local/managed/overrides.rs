@@ -9,7 +9,10 @@ use serde::{
 };
 use toml::Value;
 
-use super::jvm::Collector;
+use super::schema::{
+    join_schema_segments, parse_literal_path_segments, resolve_unique_shortcut,
+    scan_quoted_toml_segment_end,
+};
 
 /// Launch-only or initialization overrides validated against a [`ConfigFields`] schema `C`.
 /// Scalars are unique; list operations preserve their input order.
@@ -67,15 +70,28 @@ impl<C: ConfigFields> ConfigurationOverrides<C> {
         self.operations.is_empty()
     }
 
+    /// Resolves `key` to its canonical TOML field path in `C` when it names a concrete field.
+    pub fn canonical_field_path(key: &str) -> Option<String> {
+        resolve_field::<C>(key).ok().map(|(path, _)| path)
+    }
+
+    /// Returns `true` if `key` resolves to a concrete field declared on `C`.
+    pub fn has_field(key: &str) -> bool {
+        Self::canonical_field_path(key).is_some()
+    }
+
     /// Returns true if a scalar override for canonical field `key` was explicitly provided.
     pub fn contains_scalar(&self, key: &str) -> bool {
-        self.scalars.contains(key)
+        if let Ok(segments) = parse_literal_path_segments(key) {
+            let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+            self.scalars.contains(&join_schema_segments(&refs))
+        } else {
+            self.scalars.contains(key)
+        }
     }
 
     fn parse_assignment(&mut self, assignment: &str, aliases: bool) -> Result<()> {
-        let boundary = assignment
-            .find(['=', '+', ':'])
-            .context("override requires key=value, key:=value or key+value")?;
+        let boundary = find_assignment_boundary(assignment)?;
         let (key, rest) = assignment.split_at(boundary);
         let (mode, raw) = if let Some(raw) = rest.strip_prefix(":=") {
             (Mode::ReplaceList, raw)
@@ -88,9 +104,11 @@ impl<C: ConfigFields> ConfigurationOverrides<C> {
                     .context("expected := after override key")?,
             )
         };
-        if aliases && C::field(key).is_none() {
-            let key = shortcut_path::<C>(key)?;
-            return self.parse_field(&key, raw, mode, false);
+        if aliases
+            && Self::canonical_field_path(key).is_none()
+            && let Some(path) = Self::resolve_shortcut(key)?
+        {
+            return self.parse_field(&path, raw, mode, false);
         }
         self.parse_field(key, raw, mode, false)
     }
@@ -102,7 +120,8 @@ impl<C: ConfigFields> ConfigurationOverrides<C> {
 
     /// Adds a typed convenience option through the same field and duplicate checks.
     pub fn set(&mut self, key: &str, value: impl Serialize) -> Result<()> {
-        self.push(key, Value::try_from(value)?, Mode::Assign, field::<C>(key)?)
+        let (canonical_key, field) = resolve_field::<C>(key)?;
+        self.push(&canonical_key, Value::try_from(value)?, Mode::Assign, field)
     }
 
     /// Returns candidate CLI shortcuts declared on `C`; frontends filter against their command tree.
@@ -110,14 +129,31 @@ impl<C: ConfigFields> ConfigurationOverrides<C> {
         shortcuts_for::<C>()
     }
 
+    /// Resolves a single-word CLI shortcut (long name or single-character short name) to its
+    /// unique canonical field path in `C`, returning `Ok(None)` when unmatched and an error when
+    /// ambiguous.
+    pub fn resolve_shortcut(name: &str) -> Result<Option<String>> {
+        let mut candidates = Vec::new();
+        C::visit_shortcuts(&mut Vec::new(), &mut |path, field| {
+            candidates.push((join_schema_segments(path), field.command, field.command_short));
+        });
+        resolve_unique_shortcut(
+            name,
+            candidates
+                .iter()
+                .map(|(path, command, short)| (path.as_str(), *command, *short)),
+        )
+    }
+
     fn parse_field(&mut self, key: &str, raw: &str, mode: Mode, shortcut: bool) -> Result<()> {
-        let field = field::<C>(key)?;
+        let (canonical_key, field) = resolve_field::<C>(key)?;
         let value = if field.list && raw.is_empty() && matches!(mode, Mode::ReplaceList) {
             Value::Array(Vec::new())
         } else {
-            (field.parse)(raw, shortcut).with_context(|| format!("invalid override {key}"))?
+            (field.parse)(raw, shortcut)
+                .with_context(|| format!("invalid override {canonical_key}"))?
         };
-        self.push(key, value, mode, field)
+        self.push(&canonical_key, value, mode, field)
     }
 
     fn push(&mut self, key: &str, value: Value, mode: Mode, field: Field) -> Result<()> {
@@ -154,8 +190,11 @@ impl<C: ConfigFields> ConfigurationOverrides<C> {
     /// Applies all recorded operations to `config` in their exact input order.
     pub fn apply(&self, config: &mut C) -> Result<()> {
         for Operation { key, value, mode } in &self.operations {
+            let segments = parse_literal_path_segments(key)
+                .with_context(|| format!("invalid override {key}"))?;
+            let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
             config
-                .apply_field(key, value, *mode)
+                .apply_field(&refs, value, *mode)
                 .with_context(|| format!("invalid override {key}"))?;
         }
         Ok(())
@@ -174,10 +213,11 @@ impl<'de, C: ConfigFields> Deserialize<'de> for ConfigurationOverrides<C> {
         let operations = Vec::<Operation>::deserialize(deserializer)?;
         let mut overrides = Self::default();
         for Operation { key, value, mode } in operations {
-            let field = field::<C>(&key).map_err(serde::de::Error::custom)?;
+            let (canonical_key, field) = resolve_field::<C>(&key)
+                .map_err(|err| serde::de::Error::custom(format!("{err:#}")))?;
             overrides
-                .push(&key, value, mode, field)
-                .map_err(serde::de::Error::custom)?;
+                .push(&canonical_key, value, mode, field)
+                .map_err(|err| serde::de::Error::custom(format!("{err:#}")))?;
         }
         Ok(overrides)
     }
@@ -188,7 +228,7 @@ pub fn shortcuts_for<C: ConfigFields>() -> Vec<ConfigurationShortcut> {
     let mut fields = Vec::new();
     C::visit_shortcuts(&mut Vec::new(), &mut |path, field| {
         fields.push(ConfigurationShortcut {
-            path: path.join("."),
+            path: join_schema_segments(path),
             command: field.command,
             command_short: field.command_short,
             help: field.help,
@@ -223,34 +263,35 @@ pub enum Mode {
     AppendList,
 }
 
-fn field<C: ConfigFields>(key: &str) -> Result<Field> {
-    C::field(key).with_context(|| format!("unknown configuration field: {key}"))
+fn resolve_field<C: ConfigFields>(key: &str) -> Result<(String, Field)> {
+    let segments = parse_literal_path_segments(key)
+        .with_context(|| format!("invalid configuration field path: {key}"))?;
+    let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+    let field = C::field(&refs).with_context(|| format!("unknown configuration field: {key}"))?;
+    Ok((join_schema_segments(&refs), field))
 }
 
-fn shortcut_path<C: ConfigFields>(name: &str) -> Result<String> {
-    let short = name.chars().next().filter(|ch| ch.len_utf8() == name.len());
-    let mut matches = Vec::new();
-    C::visit_shortcuts(&mut Vec::new(), &mut |path, field| {
-        if field.command == Some(name)
-            || short.is_some_and(|name| field.command_short == Some(name))
-        {
-            matches.push(path.join("."));
+fn find_assignment_boundary(assignment: &str) -> Result<usize> {
+    let bytes = assignment.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' | b'\'' => {
+                index = scan_quoted_toml_segment_end(bytes, index).with_context(|| {
+                    format!("unterminated quoted key segment in override {assignment:?}")
+                })?;
+            }
+            b'=' | b'+' | b':' => return Ok(index),
+            _ => index += 1,
         }
-    });
-    match matches.len() {
-        0 => bail!("unknown configuration field: {name}"),
-        1 => Ok(matches.pop().unwrap()),
-        _ => bail!(
-            "ambiguous configuration shortcut {name:?}; use one of: {}",
-            matches.join(", ")
-        ),
     }
+    bail!("override requires key=value, key:=value or key+value")
 }
 
 /// Field lookup, enumeration, and assignment emitted by `#[derive(ConfigFields)]`.
 pub trait ConfigFields {
-    fn field(path: &str) -> Option<Field>;
-    fn apply_field(&mut self, path: &str, value: &Value, mode: Mode) -> Result<()>;
+    fn field(segments: &[&str]) -> Option<Field>;
+    fn apply_field(&mut self, segments: &[&str], value: &Value, mode: Mode) -> Result<()>;
     fn visit_shortcuts(
         prefix: &mut Vec<&'static str>,
         visitor: &mut dyn FnMut(&[&'static str], Field),
@@ -433,15 +474,5 @@ impl Scalar for f64 {
             .as_float()
             .or_else(|| value.as_integer().map(|integer| integer as f64))
             .context("expected a number")
-    }
-}
-
-impl Scalar for Collector {
-    fn parse(raw: &str, shortcut: bool) -> Result<Value> {
-        parse_named_scalar(raw, shortcut)
-    }
-
-    fn decode(value: &Value) -> Result<Self> {
-        decode_named_scalar(value)
     }
 }

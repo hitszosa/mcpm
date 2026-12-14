@@ -39,6 +39,9 @@ const FINALIZE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 pub(crate) struct ClusterRunState {
     pub version: u32,
     pub run_id: String,
+    /// Effective parent `authlib-injector.apiUrl` active for this run (including CLI `-A`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_api_url: Option<String>,
     #[serde(default)]
     pub children: Vec<ManagedChildStop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,10 +49,15 @@ pub(crate) struct ClusterRunState {
 }
 
 impl ClusterRunState {
-    pub(crate) fn new(run_id: String, children: Vec<ManagedChildStop>) -> Self {
+    pub(crate) fn new(
+        run_id: String,
+        children: Vec<ManagedChildStop>,
+        auth_api_url: Option<String>,
+    ) -> Self {
         Self {
             version: CLUSTER_STATE_VERSION,
             run_id,
+            auth_api_url,
             children,
             shutdown: None,
         }
@@ -424,6 +432,7 @@ mod tests {
                     action: ChildStopAction::Always,
                 },
             ],
+            Some("https://auth.example/api/yggdrasil/".into()),
         );
         write(root.path(), &state).unwrap();
         assert_eq!(read_optional(&run_dir).unwrap(), Some(state.clone()));
@@ -866,6 +875,7 @@ exit 0
                         routes: vec!["keep".into()],
                         action: ChildStopAction::Always,
                     }],
+                    None,
                 ),
             )
             .unwrap();
@@ -922,6 +932,7 @@ exit 0
                             action: ChildStopAction::Always,
                         },
                     ],
+                    None,
                 ),
             )
             .unwrap();
@@ -996,6 +1007,7 @@ exit 0
                             action: ChildStopAction::Always,
                         },
                     ],
+                    None,
                 ),
             )
             .unwrap();
@@ -1044,6 +1056,7 @@ exit 0
                             action: ChildStopAction::Always,
                         },
                     ],
+                    None,
                 ),
             )
             .unwrap();

@@ -13,13 +13,13 @@ use crate::{
         rich::{Choice, line, prompt},
         style::{OutputStyle, text},
     },
-    terminal,
+    output,
 };
 
 pub(super) fn choose(candidate: &VanillaCandidate) -> Result<Option<UpgradeDecision>> {
     ensure!(
-        terminal::stdout_is_tty() && terminal::stderr_is_tty(),
-        "Vanilla evidence requires Console confirmation; run info --upgrade in a terminal without --raw; registration was not changed"
+        output::prompts_enabled(),
+        "Vanilla evidence requires interactive Console confirmation; run info --upgrade in an interactive terminal; registration was not changed"
     );
     let term = Term::stderr();
     let style = OutputStyle::stderr();
@@ -89,8 +89,8 @@ pub(super) fn choose(candidate: &VanillaCandidate) -> Result<Option<UpgradeDecis
 
 pub(super) fn confirm_drop_unsupported_loader(loader_type: &str) -> Result<bool> {
     ensure!(
-        terminal::stdout_is_tty() && terminal::stderr_is_tty(),
-        "unsupported legacy loader {loader_type:?} requires Console confirmation; run info --upgrade in a terminal without --raw; registration was not changed"
+        output::prompts_enabled(),
+        "unsupported legacy loader {loader_type:?} requires interactive Console confirmation; run info --upgrade in an interactive terminal; registration was not changed"
     );
     let term = Term::stderr();
     let style = OutputStyle::stderr();

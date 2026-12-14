@@ -1,88 +1,72 @@
 # `node.toml` configuration reference
 
-`node.toml` is the single mcpm-managed configuration file for a local Velocity node workspace. It defines the Java runtime, launch entry, process working directory and environment, Netty/JVM flags, optional `[authlib-injector]` authentication, per-launch Velocity CLI overrides, conditional auto-restart rules, and optional `[cluster]` orchestration.
+`node.toml` is the mcpm-managed configuration file for a local Velocity node workspace. It declares the Java runtime, launch entry point, process working directory and environment, JVM flags, optional external authentication (`[authlib-injector]`), per-launch proxy options, conditional auto-restart rules (`[[restart_on]]`), and optional cluster orchestration (`[cluster]`).
 
 [简体中文](../../docs-zh/node/config.md)
 
 ## Complete template
 
-`mcpm node new` writes a commented `node.toml` with only `version = 1` and `[entry]` active. Commented or omitted optional settings never produce implicit JVM or proxy arguments.
+`mcpm node new` generates a commented `node.toml` with `version = 1` and `[entry]` enabled by default. Validate the file with [`mcpm node config validate`](config-cli.md#mcpm-node-config-conf-validate), or inspect all fields with [`mcpm node config schema`](config-cli.md#mcpm-node-config-conf-schema).
 
 ```toml
-# Optional. Node configuration format version; omitted means 1.
 version = 1
 
-[java]                                # Optional table.
-# executable = "java"                 # Omit to use Host default / PATH; relative paths resolve from node root.
-                                      # Velocity 4.x requires Java 21+.
+[java]
+# executable = "java"                 # Velocity 4.x requires Java 21+
 
-[entry]                               # Required table.
-type = "jar"                          # "jar", "class", or "module".
-path = "velocity.jar"                 # Resolved from workingDirectory (default ".").
+[entry]
+type = "jar"                          # "jar" | "class" | "module"
+path = "velocity.jar"
 
-[process]                             # Optional process environment & working directory.
-# workingDirectory = "."              # Must be relative to the node workspace root.
+[process]
+# workingDirectory = "."
 # environment = { TZ = "Asia/Shanghai" }
 
-[jvm]                                 # Optional flat JVM settings tailored for Netty proxy workloads.
-# initialHeap = "512M"                # Emits -Xms
-# maximumHeap = "1G"                  # Emits -Xmx
-# maxDirectMemory = "512M"            # Emits -XX:MaxDirectMemorySize (Netty off-heap packet buffer limit)
-# collector = "g1"                    # Optional: serial, parallel, g1, zgc, shenandoah, or epsilon
-# alwaysPreTouch = true               # Emits +/-AlwaysPreTouch
-extraArguments = [                    # Appended in order after structured JVM flags.
-    # PaperMC recommended Velocity G1GC flags (uncomment with collector = "g1"):
-    # "-XX:G1HeapRegionSize=4M",
-    # "-XX:+UnlockExperimentalVMOptions",
-    # "-XX:+ParallelRefProcEnabled",
-    # "-XX:MaxInlineLevel=15",
-]
+[jvm]
+# initialHeap = "512M"
+# maximumHeap = "1G"
+# maxDirectMemory = "512M"
+# collector = "g1"                    # "serial" | "parallel" | "g1" | "zgc" | "shenandoah" | "epsilon"
+# alwaysPreTouch = true
+extraArguments = []
 
-# [authlib-injector]                    # Optional table. Enabling it requires apiUrl.
-# apiUrl = "https://example.com/api/yggdrasil/" # Authentication API URL.
-# jar = ""                              # Omit or leave empty for kacco-managed <meta-dir>/authlib-injector/authlib-injector.jar.
-                                      # A nonempty path uses your JAR without hash verification or automatic replacement.
-                                      # Relative JAR paths resolve from the node root, regardless of Java working directory.
-# noLogFile = true                      # Console logging only; false or omission emits no property.
-# mojangNamespace = "default"           # default, enabled, disabled; default delegates to the agent.
-# mojangProxy = "socks://127.0.0.1:1080" # Proxy for the Mojang namespace feature only.
-# legacySkinPolyfill = "default"        # default, enabled, disabled.
-# debug = []                            # Options: verbose, authlib, dumpClass, printUntransformed; joined with commas.
-# ignoredPackages = []                  # Additional Java package prefixes; joined with commas.
-# disableHttpd = true                   # Disables built-in HTTP; affects Mojang namespace and legacy skin API support.
-# httpdPort = 0                         # Integer, 0..65535; 0 selects a random port.
-# noShowServerName = true               # Hides authentication server name on the Minecraft main screen.
-# mojangAntiFeatures = "default"        # default, enabled, disabled.
-# profileKey = "default"                # default, enabled, disabled; requires authentication server support.
-# usernameCheck = "default"             # default, enabled, disabled; enabled can reject non-English usernames.
+# [authlib-injector]
+# apiUrl = "https://example.com/api/yggdrasil/"
+# jar = ""
+# noLogFile = true
+# mojangNamespace = "default"         # "default" | "enabled" | "disabled"
+# mojangProxy = "socks://127.0.0.1:1080"
+# legacySkinPolyfill = "default"
+# debug = []                          # "verbose" | "authlib" | "dumpClass" | "printUntransformed"
+# ignoredPackages = []
+# disableHttpd = true
+# httpdPort = 0
+# noShowServerName = true
+# mojangAntiFeatures = "default"
+# profileKey = "default"
+# usernameCheck = "default"
 
-[proxy]                               # Optional per-launch CLI overrides (never modifies velocity.toml).
-# port = 25577                        # Integer 1..=65535; emits --port <PORT> to override `bind` port for this run.
-extraArguments = []                   # Additional Velocity CLI arguments appended after generated options.
-
-# Conditional auto-restart rules ([[restart_on]]).
-# Omit all [[restart_on]] blocks to disable auto-restart.
-# Valid Velocity exit_type matchers: "crash" (default), "exit", "killed_by_user", "killed_by_kacco", "any".
+[proxy]
+# port = 25577
+extraArguments = []
 
 # [[restart_on]]
 # name = "crash-backoff"
-# type = "backoff"
-# exit_type = "crash"
+# type = "backoff"                    # "simple" | "backoff" | "custom"
+# exit_type = "crash"                 # "crash" | "exit" | "killed_by_user" | "killed_by_kacco" | "any"
 # initial_delay = "3s"
 # max_delay = "2m"
 # multiplier = 2.0
 # reset_after = "5m"
 # max_consecutive = 5
 
-# Optional Velocity cluster management ([cluster] and [cluster.servers]).
-# Omit [cluster] to run this node as a standalone Velocity proxy.
-#
 # [cluster]
-# portRange = "30000-31000"             # Port pool for managed servers with port = "auto"
-# autoStart = true                      # Default true: launch stopped managed servers automatically
-# onStop = "owned"                      # Default "owned": "keep" | "owned" | "always"
-# host = "127.0.0.1"                    # Default host written to velocity.toml [servers]
-# try = ["lobby"]                       # Optional connection fallback order
+# portRange = "30000-31000"
+# autoStart = true
+# overrideAuth = false
+# onStop = "owned"                    # "keep" | "owned" | "always"
+# host = "127.0.0.1"
+# try = ["lobby"]
 #
 # [cluster.servers]
 # lobby  = { path = "../lobby", port = "inherit" }
@@ -90,173 +74,329 @@ extraArguments = []                   # Additional Velocity CLI arguments append
 # legacy = { address = "192.168.1.20:25565" }
 ```
 
-Unknown fields are rejected at validation time.
+---
 
-## Schema reference
-
-### Top-level & `[java]`
+## Top-level and `[java]`
 
 | Key | Type | Required | Description |
 | --- | --- | --- | --- |
-| `version` | integer | No | Configuration schema version. Must be `1` (defaults to `1` when omitted). |
-| `java.executable` | string | No | Java binary name (resolved via `PATH` after applying `process.environment`), absolute path, or relative path from the node root. Omit to use the Host default. Velocity 4.x requires Java 21+. |
+| `version` | integer | No | Configuration format version; currently `1` (default `1`) |
+| `java.executable` | string | No | Java executable name, absolute path, or path relative to the node root; defaults to the host default |
 
-### `[entry]`
+---
 
-Required table selecting how Java launches Velocity:
+## `[entry]`
 
-| `type` | Required keys | Optional keys | Description |
-| --- | --- | --- | --- |
-| `"jar"` | `path` | — | Launches `-jar <path>`, resolved relative to `process.workingDirectory`. |
-| `"class"` | `mainClass` | — | Launches `<mainClass>` directly (supply `-cp` / `--class-path` in `jvm.extraArguments`). |
-| `"module"` | `module` | `mainClass` | Launches `-m <module>` or `-m <module>/<mainClass>`. |
+Required table specifying how Java launches Velocity. Three forms are supported:
 
-Live Java `@argfile` references in `[entry]` are rejected unless `--disable-@files` is included in `jvm.extraArguments`.
+```toml
+# 1. JAR entry
+[entry]
+type = "jar"
+path = "velocity.jar"
 
-### `[process]`
+# 2. Main-class entry (pass -cp via jvm.extraArguments)
+[entry]
+type = "class"
+mainClass = "com.velocitypowered.proxy.Velocity"
+
+# 3. Module entry
+[entry]
+type = "module"
+module = "com.velocitypowered.proxy"
+mainClass = "com.velocitypowered.proxy.Velocity" # optional
+```
 
 | Key | Type | Required | Description |
 | --- | --- | --- | --- |
-| `process.workingDirectory` | string | No | Java working directory, relative to the node workspace root. Defaults to `.`. Native `velocity.toml` is resolved here. |
-| `process.environment` | table (`string -> string`) | No | Explicit environment variable overrides merged into the Java process environment. Keys must be non-empty and contain no `=`. |
+| `entry.type` | string | Yes | Entry type: `"jar"`, `"class"`, or `"module"` |
+| `entry.path` | string | Required for `jar` | JAR path, resolved relative to `process.workingDirectory` |
+| `entry.mainClass` | string | Required for `class` | Main class name (optional for `module`) |
+| `entry.module` | string | Required for `module` | Java module name |
 
-### `[jvm]`
+If an `[entry]` value starts with `@`, enable `--disable-@files` in `jvm.extraArguments`.
 
-Flat JVM table tuned for Netty proxy workloads. Structured flags are emitted in the order listed below, followed by `jvm.extraArguments` verbatim (no shell expansion):
+---
 
-| Key | Type | Generated flag | Notes |
+## `[process]`
+
+| Key | Type | Required | Description |
 | --- | --- | --- | --- |
-| `jvm.initialHeap` | string | `-Xms<VALUE>` | Initial heap size (for example `"512M"`). |
-| `jvm.maximumHeap` | string | `-Xmx<VALUE>` | Maximum heap size (for example `"1G"`). |
-| `jvm.maxDirectMemory` | string | `-XX:MaxDirectMemorySize=<VALUE>` | Caps Netty off-heap packet buffer memory. |
-| `jvm.collector` | string | `-XX:+Use<GC>` | One of `serial`, `parallel`, `g1`, `zgc`, `shenandoah`, `epsilon`. |
-| `jvm.alwaysPreTouch` | boolean | `-XX:+AlwaysPreTouch` / `-XX:-AlwaysPreTouch` | Pre-touches heap pages at startup when `true`. |
-| `jvm.extraArguments` | array of strings | Appended verbatim | Each element is one argv item. |
+| `process.workingDirectory` | string | No | Working directory relative to the node root; defaults to `.`. `velocity.toml` is located here |
+| `process.environment` | table (`string -> string`) | No | Environment variable overrides merged into the Java process environment |
 
-### `[authlib-injector]`
+---
 
-Optional table for third-party Yggdrasil authentication via `authlib-injector`. Its generated `-javaagent` and `-Dauthlibinjector.*` flags are appended after `jvm.extraArguments`.
+## `[jvm]`
+
+Structured options are emitted in table order, followed verbatim by `jvm.extraArguments`:
+
+| Key | Type | Emitted argument | Description |
+| --- | --- | --- | --- |
+| `jvm.initialHeap` | string | `-Xms<VALUE>` | Initial heap size (for example `"512M"`) |
+| `jvm.maximumHeap` | string | `-Xmx<VALUE>` | Maximum heap size (for example `"1G"`) |
+| `jvm.maxDirectMemory` | string | `-XX:MaxDirectMemorySize=<VALUE>` | Off-heap Netty packet buffer limit |
+| `jvm.collector` | string | `-XX:+Use<GC>` | `serial` / `parallel` / `g1` / `zgc` / `shenandoah` / `epsilon` |
+| `jvm.alwaysPreTouch` | boolean | `-XX:+AlwaysPreTouch` / `-XX:-AlwaysPreTouch` | Pre-touch heap memory pages during startup |
+| `jvm.extraArguments` | string array | Appended verbatim | Each element is passed as an individual argument |
+
+---
+
+## `[authlib-injector]`
+
+Optional third-party Yggdrasil authentication table. The emitted `-javaagent` and `-Dauthlibinjector.*` options are appended after `jvm.extraArguments`.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `authlib-injector.apiUrl` | string (required when table is present) | Authentication API URL. |
-| `authlib-injector.jar` | string | Omit or leave empty for a kacco-managed JAR at `.mcpm/authlib-injector/authlib-injector.jar` (verified by SHA-256 and downloaded/repaired on launch). A nonempty path uses your own JAR relative to the node root (regardless of `process.workingDirectory`) without digest verification or replacement. |
-| `authlib-injector.noLogFile` | boolean | `true` emits `-Dauthlibinjector.noLogFile`; `false` or omission emits nothing. |
-| `authlib-injector.mojangNamespace` | string | `default`, `enabled`, or `disabled`. |
-| `authlib-injector.mojangProxy` | string | Proxy URL for the Mojang namespace feature only. |
-| `authlib-injector.legacySkinPolyfill` | string | `default`, `enabled`, or `disabled`. |
-| `authlib-injector.debug` | array of strings | Comma-joined options (for example `["verbose", "authlib"]`). |
-| `authlib-injector.ignoredPackages` | array of strings | Comma-joined Java package prefixes. |
-| `authlib-injector.disableHttpd` | boolean | `true` emits `-Dauthlibinjector.disableHttpd`. |
-| `authlib-injector.httpdPort` | integer (`0`–`65535`) | Built-in HTTP port (`0` selects a random port). |
-| `authlib-injector.noShowServerName` | boolean | `true` emits `-Dauthlibinjector.noShowServerName`. |
-| `authlib-injector.mojangAntiFeatures` | string | `default`, `enabled`, or `disabled`. |
-| `authlib-injector.profileKey` | string | `default`, `enabled`, or `disabled`. |
-| `authlib-injector.usernameCheck` | string | `default`, `enabled`, or `disabled`. |
+| `authlib-injector.apiUrl` | string | Required when this table is present; authentication server API URL |
+| `authlib-injector.jar` | string | When empty, managed at `.mcpm/authlib-injector/authlib-injector.jar`; when non-empty, uses a custom JAR path relative to the node root |
+| `authlib-injector.noLogFile` | boolean | Emits `-Dauthlibinjector.noLogFile` when `true` |
+| `authlib-injector.mojangNamespace` | string | `"default"` / `"enabled"` / `"disabled"` |
+| `authlib-injector.mojangProxy` | string | Proxy URL used by Mojang namespace features |
+| `authlib-injector.legacySkinPolyfill` | string | `"default"` / `"enabled"` / `"disabled"` |
+| `authlib-injector.debug` | string array | Comma-joined debug options (`verbose` / `authlib` / `dumpClass` / `printUntransformed`) |
+| `authlib-injector.ignoredPackages` | string array | Comma-joined extra Java package prefixes to ignore |
+| `authlib-injector.disableHttpd` | boolean | Emits `-Dauthlibinjector.disableHttpd` when `true` |
+| `authlib-injector.httpdPort` | integer | Built-in HTTP port (`0`–`65535`; `0` selects a random port) |
+| `authlib-injector.noShowServerName` | boolean | Emits `-Dauthlibinjector.noShowServerName` when `true` |
+| `authlib-injector.mojangAntiFeatures` | string | `"default"` / `"enabled"` / `"disabled"` |
+| `authlib-injector.profileKey` | string | `"default"` / `"enabled"` / `"disabled"` |
+| `authlib-injector.usernameCheck` | string | `"default"` / `"enabled"` / `"disabled"` |
 
-Validation rules:
+---
 
-- Enabling `[authlib-injector]` requires a non-empty `apiUrl`.
-- Configuring the same `-Dauthlibinjector.<key>` property or a duplicate `authlib-injector` `-javaagent:` in `jvm.extraArguments` is rejected before launching or downloading.
-- mcpm does not check `apiUrl` connectivity and does not modify `velocity.toml` (such as `online-mode`).
+## `[proxy]`
 
-### `[proxy]`
+Per-launch Velocity command-line options:
 
-Per-launch Velocity CLI options. Settings here apply to the Java command line only and never edit `velocity.toml`:
-
-| Key | Type | Generated arguments | Notes |
+| Key | Type | Emitted argument | Description |
 | --- | --- | --- | --- |
-| `proxy.port` | integer (`1`–`65535`) | `--port <PORT>` | Overrides the `bind` port in `velocity.toml` for this launch. |
-| `proxy.extraArguments` | array of strings | Appended verbatim | Additional Velocity options (for example `["--haproxy-protocol"]`), appended after `--port`. |
+| `proxy.port` | integer (`1`–`65535`) | `--port <PORT>` | Overrides the `bind` port in `velocity.toml` for this launch |
+| `proxy.extraArguments` | string array | Appended verbatim | Additional Velocity arguments appended after `--port` |
 
-### `[cluster]` and `[cluster.servers]`
+---
 
-Optional declarative cluster topology managed on the same Host. Omit `[cluster]` to run Velocity standalone.
+## `[cluster]` and `[cluster.servers]`
+
+Optional declarative cluster topology on the same host. Omitting `[cluster]` runs the node as a standalone Velocity instance.
+
+### `[cluster]` global policy
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `cluster.portRange` | string | None | Comma-separated single ports and closed ranges (for example `"30000,30002,30010-30100"`), deduplicated and merged into an ordered port pool for `port = "auto"`. Required when any server uses `port = "auto"` without its own `portRange`. |
-| `cluster.autoStart` | boolean | `true` | Default behavior for stopped managed children: `true` starts them automatically; `false` only reuses already-running children. |
-| `cluster.onStop` | string | `"owned"` | Default shutdown policy when this Velocity node stops gracefully: `"keep"`, `"owned"`, or `"always"`. |
-| `cluster.host` | string | `"127.0.0.1"` | Default host written into `velocity.toml` `[servers]` for managed children (IPv6 literals are bracketed automatically). |
-| `cluster.try` | array of strings | None | Optional `[servers].try` fallback order; every entry must exist in `[cluster.servers]`. When omitted, preserves any existing `velocity.toml` `try` order (filtered to existing routes). |
+| `cluster.portRange` | string | None | Comma-separated single ports and inclusive ranges (for example `"30000,30010-30100"`) used by `port = "auto"` |
+| `cluster.autoStart` | boolean | `true` | `true` starts stopped managed sub-servers automatically; `false` reuses running sub-servers only |
+| `cluster.overrideAuth` | boolean | `false` | Propagates the parent node's effective `authlib-injector.apiUrl` when starting managed sub-servers |
+| `cluster.onStop` | string | `"owned"` | Sub-server shutdown policy on graceful parent stop: `"keep"` / `"owned"` / `"always"` |
+| `cluster.host` | string | `"127.0.0.1"` | Default connection host written to `velocity.toml` `[servers]` for managed sub-servers |
+| `cluster.try` | string array | None | Optional `[servers].try` fallback order (each entry must exist in `[cluster.servers]`) |
 
-Each entry under `[cluster.servers]` is keyed by its Velocity route name and takes one of two forms:
+### `[cluster.servers]` server declarations
 
-- **Managed local workspace** (Minecraft Server or nested Velocity Node on the same Host; Remote workspaces are rejected):
-  - `path` (required): workspace path, resolved relative to this node root when relative.
-  - `port` (required, no implicit default): `"inherit"` (reuse running port or launch with the child's static configured port), `"auto"` (reuse running port or pick an unused port from `portRange`), or an explicit integer `1`–`65535` (require or launch on that exact port).
-  - Optional per-server overrides: `autoStart`, `onStop`, `host`, `portRange`.
-- **External endpoint** (unmanaged network target; never started, allocated a port, or stopped):
-  - `address` (required): `host:port` (or `[ipv6]:port`) written directly to `velocity.toml` `[servers]`.
+Keyed by Velocity route name; supports both **managed workspaces** and **external endpoints**:
 
-Validation rules:
+```toml
+[cluster.servers]
+# 1. Local mcpm-managed workspaces (Minecraft servers or nested Velocity nodes)
+lobby = { path = "../lobby", port = "inherit" }
+game  = { path = "../game", port = "auto", portRange = "30100-30200", onStop = "always", autoStart = true, overrideAuth = true, host = "127.0.0.1" }
+mini  = { path = "../mini", port = 25570 }
 
-- Route keys cannot be empty, cannot be reserved names `try` or `root` (case-insensitive), and cannot collide with another key differing only by ASCII case.
-- Multiple keys in the same `[cluster.servers]` pointing to the same canonical workspace path must declare the same effective `port`, `onStop`, and (when `port = "auto"`) `portRange` policy.
-- `onStop` policies apply only on graceful shutdown (`mcpm stop`, `@stop`, `Ctrl+C`, or canceling a pending restart):
-  - `"keep"`: leave the child untouched.
-  - `"owned"`: gracefully stop the child only if this Velocity run spawned it.
-  - `"always"`: gracefully stop the child whenever it is running, regardless of who started it.
-  - `mcpm kill`, crashes, and `[[restart_on]]` respawns never stop cluster children.
+# 2. External endpoint (written to velocity.toml [servers] only)
+legacy = { address = "192.168.1.20:25565" }
+```
 
-## CLI shortcuts & overrides
+#### Managed workspace fields
 
-Every structured field under `[java]`, `[jvm]`, `[authlib-injector]`, and `[proxy]` can be overridden temporarily on [`launch`](operations.md#mcpm-node-launch) with `-O KEY=VALUE` or written into a template on [`node init`](setup.md#mcpm-node-init) with `-c KEY=VALUE`. Common fields also provide shortcut options:
+| Key | Type | Required | Description |
+| --- | --- | --- | --- |
+| `path` | string | Yes | Workspace path on the same host (resolved relative to the node root) |
+| `port` | string / integer | Yes | `"inherit"` (reuse running or static port), `"auto"` (allocate a free port from `portRange`), or fixed port `1`–`65535` |
+| `autoStart` | boolean | No | Overrides `cluster.autoStart` |
+| `overrideAuth` | boolean | No | Overrides `cluster.overrideAuth` |
+| `onStop` | string | No | Overrides `cluster.onStop` (`"keep"` / `"owned"` / `"always"`) |
+| `host` | string | No | Overrides `cluster.host` |
+| `portRange` | string | No | Overrides `cluster.portRange` (applies when `port = "auto"`) |
 
-| CLI option | `node.toml` field(s) | Behavior |
+#### External endpoint fields
+
+| Key | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | Yes | External connection address in `host:port` or `[ipv6]:port` form |
+
+### Cluster behavior rules
+
+- **Route naming**: Route keys must be non-empty, distinct from the reserved names `try` and `root` (case-insensitive), and unique within a tier (ASCII case-insensitive).
+- **Shared target consistency**: When multiple routes under the same `[cluster.servers]` point to the same canonical workspace path, their effective `port`, `overrideAuth`, `onStop`, and active `portRange` must match.
+- **`overrideAuth` propagation**:
+  - Injects the parent node's effective `authlib-injector.apiUrl` (including CLI `-A`) when starting managed sub-servers, preserving the sub-server's remaining `[authlib-injector]` settings. Already-running sub-servers are reused as-is.
+  - Passing `-A` explicitly with `launch @route` uses the explicit value and emits a notice.
+  - Nested child Velocity nodes inherit the parent `apiUrl` and continue propagating it downward when their own `overrideAuth` is enabled.
+- **`onStop` policy** (triggered on graceful parent stop or when cancelling a pending automatic restart):
+  - `"keep"`: Leaves sub-servers running.
+  - `"owned"`: Gracefully stops sub-servers started by the current parent run.
+  - `"always"`: Gracefully stops all still-running managed sub-servers.
+  - `kill`, unexpected crashes, and `[[restart_on]]` automatic restarts leave sub-servers running.
+
+---
+
+## CLI shortcuts and overrides
+
+Fields under `[java]`, `[jvm]`, `[authlib-injector]`, and `[proxy]` can be overridden temporarily via `-O KEY=VALUE` during [`mcpm node launch`](launch.md#mcpm-node-launch), or written into the initial template via `-c KEY=VALUE` during [`mcpm node init`](basics.md#mcpm-node-init):
+
+| CLI option | Target field | Description |
 | --- | --- | --- |
-| `-j`, `--java <EXECUTABLE>` | `java.executable` | Sets the Java executable. |
-| `-m`, `--memory <[INITIAL:]MAXIMUM>` | `jvm.initialHeap` / `jvm.maximumHeap` | Sets `jvm.maximumHeap`; with `INITIAL:MAXIMUM`, sets both. |
-| `-G`, `--gc <COLLECTOR>` | `jvm.collector` | Sets the garbage collector (`serial`, `parallel`, `g1`, `zgc`, `shenandoah`, `epsilon`). |
-| `-E`, `--extra <ARGUMENT>` | `jvm.extraArguments` | Appends one literal JVM argument after any `-O` list operations. |
-| `-A`, `--auth <API_URL>` | `authlib-injector.apiUrl` | Sets the `authlib-injector` authentication API URL. |
-| `-p`, `--port <PORT>` | `proxy.port` | Sets the Velocity `--port` override (`1`–`65535`). |
-| `-O`, `--override <KEY=VALUE>` | Any field in `[java]`, `[jvm]`, `[authlib-injector]`, `[proxy]` | `=` sets a scalar or appends to a list; `+=` / `+` appends to a list; `:=` replaces or clears a list. |
+| `-j`, `--java <EXECUTABLE>` | `java.executable` | Specify the Java executable |
+| `-m`, `--memory <[INITIAL:]MAXIMUM>` | `jvm.initialHeap` / `jvm.maximumHeap` | Set maximum heap (or both initial and maximum heap) |
+| `-G`, `--gc <COLLECTOR>` | `jvm.collector` | Specify the garbage collector |
+| `-E`, `--extra <ARGUMENT>` | `jvm.extraArguments` | Append a single JVM argument verbatim after `-O` |
+| `-A`, `--auth <API_URL>` | `authlib-injector.apiUrl` | Specify the authentication API URL |
+| `-p`, `--port <PORT>` | `proxy.port` | Specify the Velocity `--port` override |
+| `-O`, `--override <KEY=VALUE>` | Any managed field | Supports `=`, `+=`, `+`, and `:=` |
 
-A scalar field may be set only once per invocation across shortcuts and `-O`.
+Specify each scalar field once per invocation.
+
+---
 
 ## Conditional auto-restart (`[[restart_on]]`)
 
-Omit all `[[restart_on]]` blocks to disable auto-restart. When configured, rules are evaluated top to bottom after Java exits, and the first matching rule decides whether to `restart` (default) or `stop`.
+Omitting all `[[restart_on]]` blocks disables automatic restarts. When configured, rules are evaluated from top to bottom on Java process exit, and the first matching rule selects `restart` or `stop`.
 
-### Supported strategies
+```toml
+# 1. Fixed-delay restart (simple)
+[[restart_on]]
+name = "simple-crash"
+type = "simple"
+exit_type = "crash"
+exit_codes = [1]                      # optional
+max_runs = 3                          # optional
+window = "10m"                        # optional
+delay = "5s"                          # default 5s
+action = "restart"                    # "restart" (default) | "stop"
 
-| `type` | Key fields | Behavior |
+# 2. Exponential backoff restart (backoff)
+[[restart_on]]
+name = "crash-backoff"
+type = "backoff"
+exit_type = "crash"
+initial_delay = "3s"
+max_delay = "2m"
+multiplier = 2.0
+reset_after = "5m"
+max_consecutive = 5
+action = "restart"
+
+# 3. Custom CEL expression (custom)
+[[restart_on]]
+name = "custom-rule"
+type = "custom"
+condition = 'exit.type == "crash" && exit.code != 137 && exits(["crash"], "10m") <= 3'
+delay = "5s"
+action = "restart"
+```
+
+### Common fields
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | `#1`, `#2`, ... | Unique rule name |
+| `type` | string | Required | Policy type: `"simple"`, `"backoff"`, or `"custom"` |
+| `action` | string | `"restart"` | Action on match: `"restart"` or `"stop"` |
+
+### `simple` policy fields
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `exit_type` | string / array | `"crash"` | Matched exit classification(s) |
+| `exit_codes` | integer array | None | Optional; match specific exit codes only |
+| `delay` | duration string | `"5s"` | Delay before restarting |
+| `max_runs` | integer | None | Optional; maximum restarts allowed within `window` |
+| `window` | duration string | None | Optional; sliding time window paired with `max_runs` |
+
+### `backoff` policy fields
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `exit_type` | string / array | `"crash"` | Matched exit classification(s) |
+| `exit_codes` | integer array | None | Optional; match specific exit codes only |
+| `initial_delay` | duration string | `"5s"` | Initial delay after the first crash |
+| `max_delay` | duration string | `"5m"` | Upper bound on backoff delay |
+| `multiplier` | float | `2.0` | Delay multiplier across consecutive crashes |
+| `reset_after` | duration string | `"10m"` | Reset backoff counter after running stably past this duration |
+| `max_consecutive` | integer | None | Optional; maximum consecutive restarts |
+
+### `custom` policy fields
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `condition` | string | Required | CEL boolean expression; rule matches when it evaluates to `true` |
+| `delay` | duration string | `"5s"` | Delay before restarting |
+
+#### CEL variables
+
+The following read-only non-null variables are available inside `condition`:
+
+| Variable | Type | Description |
 | --- | --- | --- |
-| `"simple"` | `exit_type`, `exit_codes`, `max_runs`, `window`, `delay`, `action` | Fixed delay (`5s` default) with optional sliding-window restart budget. |
-| `"backoff"` | `exit_type`, `exit_codes`, `initial_delay`, `max_delay`, `multiplier`, `reset_after`, `max_consecutive`, `action` | Exponentially increases delay across consecutive crashes and resets once uptime reaches `reset_after`. |
-| `"custom"` | `condition` (CEL boolean expression), `delay`, `action` | Evaluates a CEL expression against the exit event and restart history. |
+| `exit.type` | `string` | Exit classification: `"exit"`, `"crash"`, `"killed_by_kacco"`, or `"killed_by_user"` |
+| `exit.code` | `int` | Shell-style exit code (`128 + signal` when terminated by a signal) |
+| `exit.signal` | `int` | Terminating signal number (`0` when not terminated by a signal) |
+| `exit.stop_requested` | `bool` | Whether a graceful stop was requested before exit |
+| `run.uptime` | `duration` | Uptime of this run as a CEL Duration (comparable with `duration("60s")`) |
+| `run.uptime_secs` | `int` | Uptime of this run in seconds |
+| `run.attempt` | `int` | Current run generation (`1` on the initial launch exit) |
+| `run.total_restarts` | `int` | Total automatic restarts during this managed run |
+| `run.consecutive_crashes` | `int` | Consecutive crash count |
+| `run.rcon_ever_connected` | `bool` | Whether RCON connected during this run (always `false` for Velocity nodes) |
+| `now` | `timestamp` | Local timestamp with timezone at exit time (supports methods such as `now.getHours()`) |
 
-Each rule accepts an optional unique `name` (defaults to `#1`, `#2`, ...) and `action` (`"restart"` or `"stop"`).
+Structure of the `crash` variable (populated for Minecraft crash reports; always empty values on Velocity nodes):
 
-### Velocity exit classification & valid `exit_type` matchers
+```ts
+crash = {
+  detected: false,
+  count: 0,
+  reports: [],
+  parsed: false,
+  type: "none",
+  desc: "",
+  path: "",
+  error: "",
+}
+```
 
-Velocity exits are classified strictly from process termination status:
+#### CEL history functions
 
-| Exit outcome | Classification (`exit_type`) | Meaning |
+| Function signature | Return type | Description |
 | --- | --- | --- |
-| Exit code `0` | `"exit"` | Normal shutdown (for example via `shutdown`, `end`, or `mcpm stop`). |
-| Non-zero exit code or non-`SIGKILL` signal | `"crash"` | Unexpected termination or startup configuration error. |
-| Force-killed via `mcpm kill` / `@kill` | `"killed_by_kacco"` (alias: `"killed_by_mcpm"`) | Terminated explicitly by mcpm. |
-| External `SIGKILL` (signal `9`) | `"killed_by_user"` | Killed externally (such as `kill -9` or OS OOM killer). |
+| `executed(rules, window)` | `int` | Count matches of the named rules within `window`; `rules = []` matches all rules, `window = ""` spans full history |
+| `exits(types, window)` | `int` | Count exits matching the `exit_type` list within `window`; `types = []` matches all exits, `window = ""` spans full history |
 
-Valid `exit_type` matchers in `node.toml` (single string or array, defaulting to `"crash"`):
+Common CEL examples:
 
-- `"crash"`
-- `"exit"`
-- `"killed_by_user"`
-- `"killed_by_kacco"` (alias `"killed_by_mcpm"`)
-- `"any"`
+```cel
+# Restart on crash if the proxy ran for at least 30 seconds and crashed at most 3 times in 10 minutes
+exit.type == "crash" && run.uptime_secs >= 30 && exits(["crash"], "10m") <= 3
 
-Minecraft crash-report matchers (`"watchdog"` and `"other_crash"`) are rejected during `node.toml` validation.
+# Restart on unrequested crashes if this rule has fired fewer than 5 times in the last hour
+!exit.stop_requested && exit.type == "crash" && executed(["custom-rule"], "1h") < 5
+```
 
-## Relationship with native Velocity files
+### Velocity exit classification and `exit_type`
 
-mcpm manages `node.toml` and `.mcpm/node.json`, while Velocity owns its native runtime configuration:
+| Exit outcome | `exit_type` value | Description |
+| --- | --- | --- |
+| Exit code `0` | `"exit"` | Normal shutdown (`shutdown`, `end`, or `mcpm node stop`) |
+| Non-zero exit code or non-`SIGKILL` signal | `"crash"` | Abnormal termination or startup configuration error |
+| `mcpm node kill` / `@kill` | `"killed_by_kacco"` | Force-terminated by mcpm (alias `"killed_by_mcpm"`) |
+| External `SIGKILL` (signal `9`) | `"killed_by_user"` | Terminated externally (such as `kill -9` or OOM Killer) |
+| Any exit | `"any"` | Matches all exit classifications above |
 
-- **Standalone nodes (`[cluster]` omitted)**: `mcpm node new`, `mcpm node init`, and `launch` never create or edit `velocity.toml` or `forwarding.secret`. Velocity generates them automatically on its first launch using its own current `config-version`.
-- **Cluster nodes (`[cluster]` configured)**: during `launch` and `reload`, if `velocity.toml` does not exist yet and `[entry]` is `type = "jar"`, mcpm extracts `default-velocity.toml` from the JAR (clearing sample `[servers]` and `[forced-hosts]` entries) as the initial document. mcpm updates only the route keys it tracks in `.mcpm/cluster-routes.json`, rejects case-insensitive collisions with hand-written `[servers]` keys, and filters `[servers].try` so every listed key exists in `[servers]`. `forwarding.secret` is still generated natively by Velocity.
-- **Read-only inspection**: `node info` reads `<workingDirectory>/velocity.toml` fault-tolerantly to display `bind`, `player-info-forwarding-mode`, `[servers]` names, `try` order, and whether `forwarding-secret-file` (defaulting to `forwarding.secret`) exists inside the workspace root (`present`, `missing`, or `outside workspace`; Raw: `outside_workspace`). Secret file contents are never read or displayed. When `[cluster]` is configured, Console `info` also summarizes the static cluster defaults and declared servers.
-- **Fallback port for `status`**: when neither `proxy.port` nor `proxy.extraArguments` specifies a port, `status` reads `bind` from `<workingDirectory>/velocity.toml` as the planned proxy port.
-- **Launch overrides stay transient**: `proxy.port` and `-p` pass `--port <PORT>` on the Java command line without modifying `velocity.toml`.
+---
+
+## Division of responsibilities with native Velocity files
+
+- **Standalone nodes**: Velocity generates `velocity.toml` and `forwarding.secret` natively on first boot.
+- **Cluster nodes**: During `launch` and `reload`, if `velocity.toml` does not exist yet and `[entry]` uses `type = "jar"`, mcpm extracts the default template from the JAR and synchronizes managed route keys and `[servers].try`. Velocity still generates `forwarding.secret` natively.
+- **Read-only inspection**: `node info` reads a summary of `<workingDirectory>/velocity.toml` and checks whether `forwarding-secret-file` is present.
+- **Port resolution**: When neither `proxy.port` nor CLI `--port` is set, `status` uses `bind` from `<workingDirectory>/velocity.toml` as the planned proxy port.

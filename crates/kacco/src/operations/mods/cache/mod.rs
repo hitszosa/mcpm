@@ -498,6 +498,3 @@ async fn identify_record(
     }
     record
 }
-
-#[cfg(test)]
-mod tests;

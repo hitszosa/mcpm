@@ -113,7 +113,7 @@ impl Drop for CleanupGuard {
     fn drop(&mut self) {
         for ws in &self.workspaces {
             let mut cmd = mcpm(&self.home);
-            cmd.args(["kill", "--raw"]).arg(ws);
+            cmd.args(["kill"]).arg(ws);
             let _ = cmd.stdin(Stdio::null()).output();
         }
     }
@@ -150,7 +150,6 @@ fn create_mock_server(home: &Path, dir: &Path, loader: &str, properties_port: Op
         "1.21.4",
         "--loader",
         loader,
-        "--raw",
     ]);
     if loader != "vanilla" {
         cmd.args(["--loader-version", "1.0.0"]);
@@ -191,7 +190,6 @@ fn create_mock_node(home: &Path, dir: &Path, node_toml: &str) {
         "4.3.1",
         "-b",
         "45",
-        "--raw",
     ])
     .arg(dir);
     run_ok(cmd);
@@ -205,7 +203,7 @@ fn create_mock_node(home: &Path, dir: &Path, node_toml: &str) {
 
 fn status_state(home: &Path, dir: &Path, no_graph: bool) -> String {
     let mut cmd = mcpm(home);
-    cmd.args(["status", "--raw"]).arg(dir);
+    cmd.args(["status", "--tsv"]).arg(dir);
     if no_graph {
         cmd.arg("--no-graph");
     }
@@ -216,7 +214,7 @@ fn status_state(home: &Path, dir: &Path, no_graph: bool) -> String {
         .next()
         .unwrap_or("")
         .split('\t')
-        .next()
+        .nth(1)
         .unwrap_or("")
         .to_owned()
 }
@@ -278,7 +276,7 @@ fn velocity_cluster_cli_end_to_end_topology_reload_shutdown_and_domain_gates() {
     // 1. Cross-domain rejections against a Minecraft Server workspace.
     let mut top_reload_server = mcpm(home.path());
     top_reload_server
-        .args(["reload", "--raw"])
+        .args(["reload"])
         .arg(&standalone_srv_dir);
     let out = run_err(top_reload_server);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -289,7 +287,7 @@ fn velocity_cluster_cli_end_to_end_topology_reload_shutdown_and_domain_gates() {
 
     let mut node_reload_server = mcpm(home.path());
     node_reload_server
-        .args(["node", "reload", "--raw"])
+        .args(["node", "reload"])
         .arg(&standalone_srv_dir);
     let out = run_err(node_reload_server);
     assert!(
@@ -298,7 +296,7 @@ fn velocity_cluster_cli_end_to_end_topology_reload_shutdown_and_domain_gates() {
 
     let mut no_cluster_server = mcpm(home.path());
     no_cluster_server
-        .args(["launch", "--no-cluster", "-D", "--raw"])
+        .args(["launch", "--no-cluster", "-D"])
         .arg(&standalone_srv_dir);
     let out = run_err(no_cluster_server);
     assert!(
@@ -310,7 +308,7 @@ fn velocity_cluster_cli_end_to_end_topology_reload_shutdown_and_domain_gates() {
 
     let mut no_graph_server = mcpm(home.path());
     no_graph_server
-        .args(["status", "--no-graph", "--raw"])
+        .args(["status", "--no-graph", "--tsv"])
         .arg(&standalone_srv_dir);
     let out = run_err(no_graph_server);
     assert!(
@@ -322,7 +320,7 @@ fn velocity_cluster_cli_end_to_end_topology_reload_shutdown_and_domain_gates() {
 
     let mut dynamic_server = mcpm(home.path());
     dynamic_server
-        .args(["status", "-d", "--raw"])
+        .args(["status", "-d", "--tsv"])
         .arg(&standalone_srv_dir);
     let out = run_err(dynamic_server);
     assert!(
@@ -376,24 +374,32 @@ legacy = {{ address = "192.168.1.20:25565" }}
     );
     create_mock_node(home.path(), &root_dir, &root_toml);
 
-    // Verify `mcpm info --raw` remains 9-column compatible with `[cluster]` configured.
+    // Verify `mcpm info --json` exposes structured `[cluster]` topology with 0-byte stderr.
     let mut info_cmd = mcpm(home.path());
-    info_cmd.args(["info", "--raw"]).arg(&root_dir);
+    info_cmd.args(["info", "--json"]).arg(&root_dir);
     let info_out = run_ok(info_cmd);
-    let info_stdout = String::from_utf8(info_out.stdout).unwrap();
-    let info_cols: Vec<&str> = info_stdout.trim_end_matches('\n').split('\t').collect();
-    assert_eq!(info_cols.len(), 9, "{info_cols:?}");
+    assert!(info_out.stderr.is_empty());
+    let info_json: serde_json::Value = serde_json::from_slice(&info_out.stdout).unwrap();
+    assert_eq!(info_json["domain"], "node");
+    let cluster_servers = info_json["cluster"]["servers"].as_array().unwrap();
+    assert_eq!(cluster_servers.len(), 4, "{cluster_servers:?}");
+    let legacy = cluster_servers
+        .iter()
+        .find(|entry| entry["route"] == "legacy")
+        .unwrap();
+    assert_eq!(legacy["target"]["kind"], "external");
+    assert_eq!(legacy["target"]["address"], "192.168.1.20:25565");
 
     // 3. Test `--no-cluster`: starts ONLY root Velocity without touching children.
     let mut no_cluster_launch = mcpm(home.path());
     no_cluster_launch
-        .args(["launch", "--no-cluster", "-D", "-w", "done", "--raw"])
+        .args(["launch", "--no-cluster", "-D", "-w", "done"])
         .arg(&root_dir);
     run_ok(no_cluster_launch);
     assert_eq!(status_state(home.path(), &lobby_dir, false), "no_managed_run");
     assert_eq!(status_state(home.path(), &sub_dir, true), "no_managed_run");
     let mut stop_solo = mcpm(home.path());
-    stop_solo.args(["stop", "--raw"]).arg(&root_dir);
+    stop_solo.args(["stop"]).arg(&root_dir);
     run_ok(stop_solo);
 
     // 4. Full recursive cluster launch (`mcpm launch -D -w done`) with first-boot JAR extraction.
@@ -401,13 +407,11 @@ legacy = {{ address = "192.168.1.20:25565" }}
     assert!(!sub_dir.join("velocity.toml").exists());
     let mut launch_cmd = mcpm(home.path());
     launch_cmd
-        .args(["launch", "-D", "-w", "done", "--raw"])
+        .args(["launch", "-D", "-w", "done", "--json"])
         .arg(&root_dir);
     let launch_out = run_ok(launch_cmd);
-    let root_run_id = String::from_utf8(launch_out.stdout)
-        .unwrap()
-        .trim()
-        .to_owned();
+    let launch_json: serde_json::Value = serde_json::from_slice(&launch_out.stdout).unwrap();
+    let root_run_id = launch_json["run_id"].as_str().unwrap().to_owned();
     assert!(!root_run_id.is_empty());
 
     let root_vtoml = fs::read_to_string(root_dir.join("velocity.toml")).unwrap();
@@ -416,10 +420,10 @@ legacy = {{ address = "192.168.1.20:25565" }}
     assert!(!root_vtoml.contains("factions"));
     assert!(!root_vtoml.contains("lobby.example.com"));
 
-    // 5. `mcpm status --raw -H` emits unified 17-column TSV (row 1 = root, subsequent rows = DFS).
+    // 5. `mcpm status --tsv -H` emits unified 17-column TSV (row 1 = root, subsequent rows = DFS).
     let mut status_cmd = mcpm(home.path());
     status_cmd
-        .args(["status", "--raw", "-H"])
+        .args(["status", "--tsv", "-H"])
         .arg(&root_dir);
     let status_out = run_ok(status_cmd);
     let status_text = String::from_utf8(status_out.stdout).unwrap();
@@ -488,10 +492,10 @@ legacy = {{ address = "192.168.1.20:25565" }}
     assert_eq!(external_row[10], "192.168.1.20:25565");
     assert_eq!(external_row[16], "ok");
 
-    // 6. `mcpm status --no-graph --raw -H` returns 13-column single-node TSV.
+    // 6. `mcpm status --no-graph --tsv -H` returns 13-column single-node TSV.
     let mut no_graph_cmd = mcpm(home.path());
     no_graph_cmd
-        .args(["status", "--no-graph", "--raw", "-H"])
+        .args(["status", "--no-graph", "--tsv", "-H"])
         .arg(&root_dir);
     let no_graph_out = run_ok(no_graph_cmd);
     let no_graph_lines: Vec<&str> = std::str::from_utf8(&no_graph_out.stdout)
@@ -499,13 +503,17 @@ legacy = {{ address = "192.168.1.20:25565" }}
         .lines()
         .collect();
     assert_eq!(no_graph_lines.len(), 2);
+    assert_eq!(
+        no_graph_lines[0],
+        "target\tstate\tstage\trun_id\tpid\tuptime_ms\tplanned_port\tport_source\tlisten\tjava_listen\tlisteners\torigin\tdetail"
+    );
     assert_eq!(no_graph_lines[1].split('\t').count(), 13);
 
-    // 6b. `mcpm status -d --interval 150ms --raw -H` streams blank-line-separated 17-column frames
+    // 6b. `mcpm status -d --interval 150ms --tsv -H` streams blank-line-separated 17-column frames
     //     with the TSV header on frame 1 only, and exits cleanly when stdout closes.
     let mut dynamic_cmd = mcpm(home.path());
     dynamic_cmd
-        .args(["status", "-d", "--interval", "150ms", "--raw", "-H"])
+        .args(["status", "-d", "--interval", "150ms", "--tsv", "-H"])
         .arg(&root_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -550,33 +558,46 @@ creative = {{ path = "../creative", port = "auto", onStop = "owned" }}
 
     let mut reload_no_start = mcpm(home.path());
     reload_no_start
-        .args(["reload", "--no-start", "--raw"])
+        .args(["reload", "--no-start", "--json"])
         .arg(&root_dir);
     let out = run_ok(reload_no_start);
-    let reload_text = String::from_utf8(out.stdout).unwrap();
-    let creative_skipped = reload_text
-        .lines()
-        .map(|line| line.split('\t').collect::<Vec<_>>())
-        .find(|cols| cols[2] == "creative")
-        .expect("expected creative row in reload output");
-    assert_eq!(creative_skipped[0], "cluster");
-    assert_eq!(creative_skipped[1], "true");
-    assert_eq!(creative_skipped[3], "skipped");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let reload_val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reload_val["cluster_configured"], true);
+    assert_eq!(reload_val["proxy_running"], true);
+    assert_eq!(reload_val["reloaded_proxy"], true);
+    let routes = reload_val["routes"].as_array().unwrap();
+    let creative_skipped = routes
+        .iter()
+        .find(|entry| entry["route"] == "creative")
+        .expect("expected creative route in reload output");
+    assert_eq!(creative_skipped["action"], "skipped");
+    assert_eq!(creative_skipped["domain"], "server");
+    assert!(creative_skipped["port"].is_null());
+    let legacy_entry = routes
+        .iter()
+        .find(|entry| entry["route"] == "legacy")
+        .expect("expected legacy route in reload output");
+    assert_eq!(legacy_entry["action"], "external");
+    assert!(legacy_entry["target"].is_null());
 
-    // Now run normal `mcpm node reload` to start `creative`.
+    // Now run normal `mcpm node reload --json` to start `creative`.
     let mut reload_start = mcpm(home.path());
     reload_start
-        .args(["node", "reload", "--raw"])
+        .args(["node", "reload", "--json"])
         .arg(&root_dir);
     let out = run_ok(reload_start);
-    let reload_text = String::from_utf8(out.stdout).unwrap();
-    let creative_started = reload_text
-        .lines()
-        .map(|line| line.split('\t').collect::<Vec<_>>())
-        .find(|cols| cols[2] == "creative")
-        .expect("expected creative row in reload output");
-    assert_eq!(creative_started[3], "started");
-    assert!(!creative_started[7].is_empty(), "started row must have run_id");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let reload_start_val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let creative_started = reload_start_val["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["route"] == "creative")
+        .expect("expected creative route in reload output");
+    assert_eq!(creative_started["action"], "started");
+    assert!(creative_started["port"].as_u64().is_some());
+    assert!(creative_started["run_id"].is_string());
     assert!(
         fs::read_to_string(root_dir.join("velocity.toml"))
             .unwrap()
@@ -589,7 +610,8 @@ creative = {{ path = "../creative", port = "auto", onStop = "owned" }}
         "reload must never cascade to child Velocity nodes: {sub_commands}"
     );
 
-    // Add a broken route and verify non-fatal failure warning on stderr + `failed` in TSV.
+    // Add a broken route and verify non-fatal failure warning on stderr + `failed` in Plain Console
+    // and embedded `issues` with 0-byte stderr in `--json`.
     let broken_root_toml = format!(
         r#"{updated_root_toml}
 broken = {{ path = "../does-not-exist", port = "auto" }}
@@ -597,23 +619,42 @@ broken = {{ path = "../does-not-exist", port = "auto" }}
     );
     fs::write(root_dir.join("node.toml"), &broken_root_toml).unwrap();
     let mut reload_broken = mcpm(home.path());
-    reload_broken.args(["reload", "--raw"]).arg(&root_dir);
+    reload_broken.args(["reload"]).arg(&root_dir);
     let out = run_ok(reload_broken);
     let broken_stdout = String::from_utf8(out.stdout).unwrap();
     let broken_stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        broken_stdout.contains("\tbroken\tfailed\t"),
-        "expected broken route failed row:\n{broken_stdout}"
+        broken_stdout.contains("status: reloaded") && broken_stdout.contains("- broken: failed"),
+        "expected broken route failed entry:\n{broken_stdout}"
     );
     assert!(
-        broken_stderr.contains("cluster warning:") && broken_stderr.contains("broken"),
-        "expected cluster warning on stderr:\n{broken_stderr}"
+        broken_stderr.contains("warning: cluster route \"broken\""),
+        "expected plain cluster warning on stderr:\n{broken_stderr}"
+    );
+    let mut reload_broken_json = mcpm(home.path());
+    reload_broken_json
+        .args(["reload", "--json"])
+        .arg(&root_dir);
+    let out_json = run_ok(reload_broken_json);
+    assert!(
+        out_json.stderr.is_empty(),
+        "reload --json must keep stderr empty even with issues: {:?}",
+        String::from_utf8_lossy(&out_json.stderr)
+    );
+    let broken_val: serde_json::Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert!(
+        broken_val["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["route"] == "broken"),
+        "{broken_val:?}"
     );
 
     // 8. `mcpm stop` 3-way shutdown policy:
     //    root stops `lobby`, `survival`, `creative` (all `owned`), keeps `sub-proxy` (`keep`).
     let mut stop_root = mcpm(home.path());
-    stop_root.args(["stop", "--raw"]).arg(&root_dir);
+    stop_root.args(["stop"]).arg(&root_dir);
     run_ok(stop_root);
 
     wait_until_exited(home.path(), &lobby_dir, false, Duration::from_secs(10));
@@ -624,7 +665,7 @@ broken = {{ path = "../does-not-exist", port = "auto" }}
 
     // 9. `mcpm kill` isolation: killing `sub-proxy` MUST NOT stop `bed` (even with `onStop = "always"`).
     let mut kill_sub = mcpm(home.path());
-    kill_sub.args(["kill", "--raw"]).arg(&sub_dir);
+    kill_sub.args(["kill"]).arg(&sub_dir);
     run_ok(kill_sub);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(status_state(home.path(), &sub_dir, true), "exited");
@@ -638,13 +679,13 @@ broken = {{ path = "../does-not-exist", port = "auto" }}
     //     relaunch `sub-proxy` (which reuses running `bed`), then gracefully stop `sub-proxy`.
     let mut relaunch_sub = mcpm(home.path());
     relaunch_sub
-        .args(["node", "launch", "-D", "-w", "done", "--raw"])
+        .args(["node", "launch", "-D", "-w", "done"])
         .arg(&sub_dir);
     run_ok(relaunch_sub);
     assert_eq!(status_state(home.path(), &bed_dir, false), "running");
 
     let mut stop_sub = mcpm(home.path());
-    stop_sub.args(["node", "stop", "--raw"]).arg(&sub_dir);
+    stop_sub.args(["node", "stop"]).arg(&sub_dir);
     run_ok(stop_sub);
     wait_until_exited(home.path(), &bed_dir, false, Duration::from_secs(10));
 }
@@ -679,7 +720,7 @@ fn velocity_launch_attaches_by_default() {
     // mock Velocity runner exits on its own.
     let mut attach_launch = mcpm(home.path());
     attach_launch
-        .args(["node", "launch", "--raw"])
+        .args(["node", "launch", "--console"])
         .arg(&node_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -783,7 +824,7 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
 
     // 1. Missing route gives `@path/to/subnode` + `./@missing` guidance; `./@local-srv` targets local dir.
     let mut missing = mcpm_in(&root_dir);
-    missing.args(["status", "@missing", "--raw"]);
+    missing.args(["status", "@missing", "--tsv"]);
     let out = run_err(missing);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -794,22 +835,23 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
     );
 
     let mut local_escape = mcpm_in(&root_dir);
-    local_escape.args(["info", "./@local-srv", "--raw"]);
+    local_escape.args(["info", "./@local-srv"]);
     run_ok(local_escape);
 
     // 2. While root is stopped, `@lobby` still resolves statically (parent does not need to run)
     //    and `launch @event -D` works offline by syncing root's `velocity.toml` on disk.
     let mut stopped_parent = mcpm_in(&root_dir);
-    stopped_parent.args(["status", "@lobby", "--raw"]);
+    stopped_parent.args(["status", "@lobby", "--tsv"]);
     let out = run_ok(stopped_parent);
-    assert!(
-        String::from_utf8_lossy(&out.stdout).starts_with("no_managed_run\t"),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
+    let stopped_parent_stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stopped_parent_stdout.split('\t').nth(1),
+        Some("no_managed_run"),
+        "{stopped_parent_stdout}"
     );
 
     let mut offline_launch_event = mcpm_in(&root_dir);
-    offline_launch_event.args(["launch", "@event", "-D", "-w", "done", "--raw"]);
+    offline_launch_event.args(["launch", "@event", "-D", "-w", "done"]);
     run_ok(offline_launch_event);
     assert!(
         fs::read_to_string(root_dir.join("velocity.toml"))
@@ -818,43 +860,40 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
         "offline `launch @event` must sync parent velocity.toml on disk"
     );
     let mut stop_offline_event = mcpm_in(&root_dir);
-    stop_offline_event.args(["stop", "@event", "--raw"]);
+    stop_offline_event.args(["stop", "@event"]);
     run_ok(stop_offline_event);
     wait_until_exited(home.path(), &event_dir, false, Duration::from_secs(10));
 
     // 3. Launch root cluster: starts lobby, sub, leaf; skips event (autoStart = false).
     let mut launch_root = mcpm_in(&root_dir);
-    launch_root.args(["launch", "-D", "-w", "done", "--raw"]);
+    launch_root.args(["launch", "-D", "-w", "done"]);
     run_ok(launch_root);
     assert_eq!(status_state(home.path(), &event_dir, false), "exited");
 
     // 4. Single-hop and multi-hop `@` commands work while parents are Running (`status`, `info`, `logs`, `exec`, `stash -s`).
     let mut sub_leaf_status = mcpm_in(&root_dir);
-    sub_leaf_status.args(["status", "@sub/leaf", "--raw"]);
+    sub_leaf_status.args(["status", "@sub/leaf", "--tsv"]);
     let leaf_out = run_ok(sub_leaf_status);
-    assert!(
-        String::from_utf8_lossy(&leaf_out.stdout).starts_with("running\t"),
-        "{}",
-        String::from_utf8_lossy(&leaf_out.stdout)
-    );
+    let leaf_stdout = String::from_utf8_lossy(&leaf_out.stdout);
+    assert_eq!(leaf_stdout.split('\t').nth(1), Some("running"), "{leaf_stdout}");
 
     let mut sub_leaf_info = mcpm_in(&root_dir);
-    sub_leaf_info.args(["info", "@sub/leaf", "--raw"]);
+    sub_leaf_info.args(["info", "@sub/leaf"]);
     run_ok(sub_leaf_info);
 
     let mut lobby_exec = mcpm_in(&root_dir);
-    lobby_exec.args(["exec", "-s", "@lobby", "--raw", "say hi-at"]);
+    lobby_exec.args(["exec", "-s", "@lobby", "say hi-at"]);
     run_ok(lobby_exec);
 
     fs::create_dir_all(event_dir.join("mods")).unwrap();
     let mut event_stash = mcpm_in(&root_dir);
-    event_stash.args(["stash", "-s", "@event", "status", "--raw"]);
+    event_stash.args(["stash", "-s", "@event", "status", "--json"]);
     run_ok(event_stash);
 
     // 5. Cluster-aware `launch @event`: rejects explicit port override, then starts with auto port,
     //    syncs parent velocity.toml + sends `velocity reload`, and registers `owned` shutdown.
     let mut bad_port_override = mcpm_in(&root_dir);
-    bad_port_override.args(["launch", "@event", "-p", "25599", "-D", "--raw"]);
+    bad_port_override.args(["launch", "@event", "-p", "25599", "-D"]);
     let out = run_err(bad_port_override);
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("cannot override server port"),
@@ -863,13 +902,13 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
     );
 
     let mut launch_event = mcpm_in(&root_dir);
-    launch_event.args(["launch", "@event", "-D", "-w", "done", "--raw"]);
+    launch_event.args(["launch", "@event", "-D", "-w", "done", "--json"]);
     let event_launch_out = run_ok(launch_event);
-    assert!(
-        !String::from_utf8_lossy(&event_launch_out.stdout)
-            .trim()
-            .is_empty()
-    );
+    let event_launch_json: serde_json::Value =
+        serde_json::from_slice(&event_launch_out.stdout).unwrap();
+    assert_eq!(event_launch_json["route"], "event");
+    assert_eq!(event_launch_json["domain"], "server");
+    assert_eq!(event_launch_json["waited"], "done");
 
     let root_vtoml = fs::read_to_string(root_dir.join("velocity.toml")).unwrap();
     assert!(
@@ -883,7 +922,7 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
     );
 
     let mut event_status = mcpm_in(&root_dir);
-    event_status.args(["status", "@event", "--raw"]);
+    event_status.args(["status", "@event", "--tsv"]);
     let event_status_out = run_ok(event_status);
     let event_status_line = String::from_utf8(event_status_out.stdout).unwrap();
     assert!(
@@ -893,22 +932,19 @@ sub = {{ path = "../sub", port = "auto", onStop = "owned" }}
 
     // 6. Stop intermediate `@sub`: afterward `@sub/leaf` STILL resolves statically without requiring `@sub` to be running.
     let mut stop_sub = mcpm_in(&root_dir);
-    stop_sub.args(["stop", "@sub", "--raw"]);
+    stop_sub.args(["stop", "@sub"]);
     run_ok(stop_sub);
     wait_until_exited(home.path(), &leaf_dir, false, Duration::from_secs(10));
 
     let mut dead_sub_leaf = mcpm_in(&root_dir);
-    dead_sub_leaf.args(["status", "@sub/leaf", "--raw"]);
+    dead_sub_leaf.args(["status", "@sub/leaf", "--tsv"]);
     let out = run_ok(dead_sub_leaf);
-    assert!(
-        String::from_utf8_lossy(&out.stdout).starts_with("exited\t"),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
+    let dead_stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(dead_stdout.split('\t').nth(1), Some("exited"), "{dead_stdout}");
 
     // 7. Stopping root also stops `event` (proving cluster-state.json recorded `Owned`!).
     let mut stop_root = mcpm_in(&root_dir);
-    stop_root.args(["stop", "--raw"]);
+    stop_root.args(["stop"]);
     run_ok(stop_root);
     wait_until_exited(home.path(), &lobby_dir, false, Duration::from_secs(10));
     wait_until_exited(home.path(), &event_dir, false, Duration::from_secs(10));
@@ -964,14 +1000,14 @@ worker = {{ path = "../worker", port = "auto", onStop = "keep" }}
     let mut launch_root = mcpm(home.path());
     launch_root
         .current_dir(&root_dir)
-        .args(["launch", "-D", "-w", "done", "--raw"]);
+        .args(["launch", "-D", "-w", "done"]);
     run_ok(launch_root);
 
-    // 2. `mcpm launch @event --raw` (without `-D`) opens global cluster attach pre-focused on `@event`.
+    // 2. `mcpm launch @event --console` (without `-D`) opens global cluster attach pre-focused on `@event`.
     let mut launch_event = mcpm(home.path());
     launch_event
         .current_dir(&root_dir)
-        .args(["launch", "@event", "--raw"])
+        .args(["launch", "@event", "--console"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1061,7 +1097,7 @@ worker = {{ path = "../worker", port = "auto", onStop = "keep" }}
         let mut node_attach_child = mcpm(home.path());
         node_attach_child
             .current_dir(&root_dir)
-            .args(["node", "attach", "@lobby", "--raw"])
+            .args(["node", "attach", "@lobby", "--console"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1084,7 +1120,7 @@ worker = {{ path = "../worker", port = "auto", onStop = "keep" }}
         let mut root_attach_fallback = mcpm(home.path());
         root_attach_fallback
             .current_dir(&root_dir)
-            .args(["attach", "--raw"])
+            .args(["attach", "--console"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -1,8 +1,6 @@
-//! Client resource check command selection, execution and presentation.
+//! Client resource check command selection, execution, and presentation.
 
-mod options;
-mod output;
-mod progress;
+// Imports
 
 use std::{
     collections::HashSet,
@@ -12,12 +10,26 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Args;
-use kacco_lib::local::mc::client::MinecraftDirectory;
+use kacco_lib::local::mc::client::{MinecraftDirectory, MinecraftVersion};
 use kacco_rich::rich;
-use thiserror::Error;
 
-use super::{input, output as client_output, platform, selector};
-use crate::help::{self, Help};
+use super::{input, platform, selector};
+use crate::{
+    commands::CommandOutcome,
+    help::{self, Help},
+    output::{
+        self, OutputFormat,
+        client::{
+            self as client_output,
+            check::{self as check_output, VersionReport},
+        },
+    },
+};
+
+// Private Modules
+
+mod options;
+mod progress;
 
 fn after_help() -> clap::builder::StyledStr {
     let client = &crate::program::roots().client;
@@ -38,7 +50,7 @@ fn after_help() -> clap::builder::StyledStr {
             "
             - Read-only offline check; no files are downloaded or modified.
             - By default (unless changed in `frontend/client.toml`), `libraries`, `asset-index`, `version-jar`, and `logging` use [hash](primary) (size then SHA-1), while `assets` uses [size](primary).
-            - Exits non-zero if any selected version cannot be loaded or has verification issues.
+            - On verification failure, writes the full report to stdout and exits with code `1`.
             "
         ),
     );
@@ -49,7 +61,7 @@ fn after_help() -> clap::builder::StyledStr {
             - `{client} check`
             - `{client} check 1.21.1 --strict`
             - `{client} check --all --shallow`
-            - `{client} check 1.21.1 --assets hash --logging skip`
+            - `{client} check 1.21.1 --assets hash --logging skip --json`
             "
         ),
     );
@@ -57,8 +69,8 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Console](primary) (terminal default): interactive selector when no version is given, progress on stderr, formatted reports on stdout.
-            - [Raw](primary) (`--raw` or redirected stdout): tab-separated output without prompts or progress; specify `VERSION` or `--all`.
+            - [Console](primary) (terminal and redirected stdout default): interactive selector when no version is given, progress on stderr in interactive terminals, formatted reports on stdout.
+            - [JSON](primary) (`--json`): JSON array of version check reports on stdout without prompts or progress; specify `VERSION` or `--all`.
             "
         ),
     );
@@ -96,13 +108,13 @@ pub(super) struct CheckArgs {
     checks: options::OptionArgs,
 }
 
-#[derive(Debug, Error)]
-enum CheckError {
-    #[error("{versions} client version(s) could not be fully verified")]
-    Incomplete { versions: usize },
+enum CheckItem {
+    Loaded(MinecraftVersion),
+    LoadFailed(VersionReport),
 }
 
-pub(super) fn run(args: CheckArgs) -> Result<()> {
+pub(super) fn run(args: CheckArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("client check", check_output::MODE)?;
     let input = input::resolve(args.directory)?;
     let client_config = &crate::config::get().client;
     let directory =
@@ -114,21 +126,31 @@ pub(super) fn run(args: CheckArgs) -> Result<()> {
             &crate::program::roots()
                 .client
                 .command("check --directory ."),
+            format,
         )
         .context("failed to write Minecraft root hint")?;
     }
-    let mut load_errors = 0;
-    let versions = if args.all {
-        directory.versions()?
+    let options = args.checks.selected();
+    let items: Vec<CheckItem> = if args.all {
+        directory
+            .versions()?
+            .into_iter()
+            .map(CheckItem::Loaded)
+            .collect()
     } else if args.versions.is_empty() {
         let versions = directory.versions()?;
         let Some(selected) = selector::select(&versions, selector::Purpose::Check)? else {
-            return Ok(());
+            return Ok(CommandOutcome::Completed);
         };
-        versions.into_iter().nth(selected).into_iter().collect()
+        versions
+            .into_iter()
+            .nth(selected)
+            .into_iter()
+            .map(CheckItem::Loaded)
+            .collect()
     } else {
         let mut seen = HashSet::new();
-        let mut versions = Vec::new();
+        let mut items = Vec::new();
         for name in args.versions {
             if !seen.insert(name.clone()) {
                 continue;
@@ -137,60 +159,82 @@ pub(super) fn run(args: CheckArgs) -> Result<()> {
                 .version(&name)
                 .with_context(|| format!("failed to load client version {name:?}"))
             {
-                Ok(version) => versions.push(version),
+                Ok(version) => items.push(CheckItem::Loaded(version)),
                 Err(error) => {
-                    crate::diagnostics::error(&error);
-                    load_errors += 1;
+                    crate::logging::record_error(&error);
+                    items.push(CheckItem::LoadFailed(VersionReport::from_load_error(
+                        name, options, &error,
+                    )));
                 }
             }
         }
-        versions
+        items
     };
-    if versions.is_empty() {
-        if load_errors > 0 {
-            return Err(CheckError::Incomplete {
-                versions: load_errors,
-            }
-            .into());
-        }
-        return Ok(());
-    }
-    let options = args.checks.selected();
-    let rules = platform::current().context("failed to determine client check platform")?;
-    let mut failed = load_errors;
+
+    let loaded_count = items
+        .iter()
+        .filter(|item| matches!(item, CheckItem::Loaded(_)))
+        .count();
+    let rules = if loaded_count > 0 {
+        Some(platform::current().context("failed to determine client check platform")?)
+    } else {
+        None
+    };
+
+    let console_mode = output::console_mode();
     let mut stdout = io::stdout().lock();
-    let batch = progress::BatchProgress::new(versions.len());
-    for version in &versions {
-        let mut progress = batch.start(version.name(), directory.path());
-        let report =
-            directory.check_with_progress(version, options, &rules, |event| progress.update(event));
-        drop(progress);
-        batch.finish_version();
-        failed += usize::from(!report.is_intact());
-        batch.suspend(|| -> Result<()> {
-            for issue in &report.issues {
-                let error = crate::diagnostics::ErrorReport::capture_std(&issue.problem)
-                    .into_error()
-                    .context(format!(
-                        "client profile {:?}: {}",
-                        report.version,
-                        output::target_name(&issue.target)
-                    ));
-                let error = match &issue.path {
-                    Some(path) => error.context(format!("resource {path:?}")),
-                    None => error,
-                };
-                crate::diagnostics::error(&error);
+    let mut json_reports = Vec::new();
+    let mut failed = 0usize;
+    let mut first_console = true;
+    let batch = progress::BatchProgress::new(loaded_count);
+
+    for item in &items {
+        let report = match item {
+            CheckItem::Loaded(version) => {
+                let rules = rules
+                    .as_ref()
+                    .expect("platform rules resolved when loaded_count > 0");
+                let mut progress = batch.start(version.name(), directory.path());
+                let raw = directory.check_with_progress(version, options, rules, |event| {
+                    progress.update(event)
+                });
+                drop(progress);
+                batch.finish_version();
+                VersionReport::from_backend(&raw)
             }
-            output::write_report(&mut stdout, &report)
-                .context("failed to write client check report")?;
-            stdout
-                .flush()
-                .context("failed to flush client check report")
-        })?;
+            CheckItem::LoadFailed(report) => report.clone(),
+        };
+        if !report.intact {
+            failed += 1;
+        }
+        if format == OutputFormat::Json {
+            json_reports.push(report);
+        } else {
+            let first = first_console;
+            first_console = false;
+            batch.suspend(|| -> Result<()> {
+                report
+                    .write_console(&mut stdout, console_mode, first)
+                    .context("failed to write client check report")?;
+                stdout
+                    .flush()
+                    .context("failed to flush client check report")
+            })?;
+        }
     }
+    drop(batch);
+
+    if format == OutputFormat::Json {
+        check_output::write_json(&mut stdout, &json_reports)
+            .context("failed to write client check JSON report")?;
+        stdout
+            .flush()
+            .context("failed to flush client check JSON report")?;
+    }
+
     if failed > 0 {
-        return Err(CheckError::Incomplete { versions: failed }.into());
+        Ok(CommandOutcome::Exited(1))
+    } else {
+        Ok(CommandOutcome::Completed)
     }
-    Ok(())
 }

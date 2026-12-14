@@ -1,9 +1,6 @@
 //! Debug commands for acquiring and holding mcpm OS file locks.
 
-use std::{
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::{io, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
@@ -14,8 +11,13 @@ use kacco_rich::rich;
 
 use crate::{
     commands::execution::Runtime,
-    display::{rich::line, style::OutputStyle},
     help::Help,
+    output::{
+        self,
+        debug::lock::{
+            LockEventKind, SERVER_MODE, ServerLockEventOutput, write_server_event,
+        },
+    },
     ssh::SshArgs,
 };
 
@@ -37,12 +39,18 @@ fn server_after_help() -> clap::builder::StyledStr {
             "
             - `{server} debug lock server ./my-server --name server --type exclusive`
             - `{server} debug lock server ./my-server --name running --type shared`
+            - `{server} debug lock server ./my-server --name server --type exclusive --json`
             "
         ),
     );
     help.section(
         "Modes",
-        &rich!("Console; Raw with `--raw` or redirected stdout."),
+        &rich!(
+            "
+            - [Console](primary) (default on terminal and redirected stdout): prints acquisition and release notices and flushes immediately.
+            - [JSON](primary) (`--json`): emits a two-stage NDJSON event stream (`acquired`, then `released` after `Ctrl+C`), flushing after each line.
+            "
+        ),
     );
     help.finish()
 }
@@ -55,7 +63,7 @@ pub(super) struct LockArgs {
 
 #[derive(Subcommand, Debug)]
 enum LockCommand {
-    /// Acquire and hold a server lock until interrupted with Ctrl+C.
+    /// Acquire and hold a server lock until interrupted with Ctrl+C (Console, JSON).
     Server(ServerLockArgs),
 }
 
@@ -114,6 +122,7 @@ pub(super) fn run(args: LockArgs, ssh: SshArgs) -> Result<()> {
 }
 
 fn run_server(args: ServerLockArgs, ssh: SshArgs) -> Result<()> {
+    let format = output::resolve("debug lock server", SERVER_MODE)?;
     let runtime = Runtime::new()?;
     runtime.block_on(async move {
         let (executor, _, _) = ssh.create_executor(None).await?;
@@ -129,8 +138,20 @@ fn run_server(args: ServerLockArgs, ssh: SshArgs) -> Result<()> {
             Some(Err(error)) => return Err(error),
             None => bail!("lock stream ended before acquiring lock"),
         };
-        let style = OutputStyle::new();
-        write_acquired(&path, name, mode, &style)?;
+        {
+            let mut stdout = io::stdout().lock();
+            write_server_event(
+                &mut stdout,
+                &ServerLockEventOutput {
+                    event: LockEventKind::Acquired,
+                    name,
+                    mode,
+                    path: &path,
+                },
+                format,
+            )
+            .context("failed to write lock acquisition event")?;
+        }
         let interrupt = tokio::signal::ctrl_c();
         tokio::pin!(interrupt);
         tokio::select! {
@@ -141,7 +162,20 @@ fn run_server(args: ServerLockArgs, ssh: SshArgs) -> Result<()> {
                 // before tearing down the executor and runtime.
                 tokio::task::yield_now().await;
                 drop(executor);
-                write_released(&path, &style)?;
+                {
+                    let mut stdout = io::stdout().lock();
+                    write_server_event(
+                        &mut stdout,
+                        &ServerLockEventOutput {
+                            event: LockEventKind::Released,
+                            name,
+                            mode,
+                            path: &path,
+                        },
+                        format,
+                    )
+                    .context("failed to write lock release event")?;
+                }
                 Ok(())
             }
             next = stream.next() => match next {
@@ -151,46 +185,4 @@ fn run_server(args: ServerLockArgs, ssh: SshArgs) -> Result<()> {
             }
         }
     })
-}
-
-fn write_acquired(
-    path: &Path,
-    name: ServerLockName,
-    mode: ServerLockMode,
-    style: &OutputStyle,
-) -> Result<()> {
-    let mut stdout = io::stdout().lock();
-    let path = path.display();
-    writeln!(
-        stdout,
-        "{}",
-        line(
-            &rich!("[Acquired](success) [{mode}](secondary) [{name}](primary) lock: `{path}`"),
-            style
-        )
-    )
-    .context("failed to write lock acquisition notice")?;
-    writeln!(
-        stdout,
-        "{}",
-        line(&rich!("[Press Ctrl+C to release](muted)"), style)
-    )
-    .context("failed to write lock release hint")?;
-    stdout
-        .flush()
-        .context("failed to flush lock acquisition notice")
-}
-
-fn write_released(path: &Path, style: &OutputStyle) -> Result<()> {
-    let mut stdout = io::stdout().lock();
-    let path = path.display();
-    writeln!(
-        stdout,
-        "{}",
-        line(&rich!("[Released](success) lock: `{path}`"), style)
-    )
-    .context("failed to write lock release notice")?;
-    stdout
-        .flush()
-        .context("failed to flush lock release notice")
 }

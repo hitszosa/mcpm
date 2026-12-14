@@ -35,11 +35,11 @@ use super::{
     port::{self, ChildRuntimeGate, OsPorts},
 };
 use crate::{
-    config::BackendConfig,
+    config::{BackendConfig, MirrorOverrides},
     operations::shim::{
         AuthLaunchOptions, CommandInput, CommandPayload, CommandResult, CommandStatus,
         CommandVisibility, Communication, FullStatusInput, FullStatusOutput, LaunchEvent,
-        LaunchOrigin, LaunchOverrides, LaunchTarget, Launched, ProgressUpdate,
+        LaunchOrigin, LaunchOverrides, LaunchTarget, LaunchWarning, Launched, ProgressUpdate,
         ServerWorkspaceLaunch, ShimRef, ShortcutOverride, State, attach_executable_tip,
         launch_server_workspace, publish_prepare_event, reject_server_only_options_on_node,
     },
@@ -191,6 +191,9 @@ pub(crate) async fn launch_cluster_child(
         FullStatusOutput::NoManagedRun { .. } => (None, None),
     };
 
+    let parent_auth_api_url =
+        resolve_active_parent_auth_api_url(&parent, parent_run_id.as_deref(), &parent_snapshot)?;
+
     let target_group = build_target_child_group(&parent, cluster, &cluster_child.route, &server, domain)?;
 
     let target_gate = shim::full_status(FullStatusInput {
@@ -251,6 +254,20 @@ pub(crate) async fn launch_cluster_child(
             if target_group.port != ClusterPortPolicy::Inherit {
                 server_overrides.set("server.port", target_port.get())?;
             }
+            if target_group.override_auth
+                && let Some(parent_api_url) = parent_auth_api_url.as_deref()
+            {
+                if server_overrides.contains_scalar("authlib-injector.apiUrl") {
+                    sender
+                        .send(LaunchEvent::Warning(LaunchWarning::ClusterAuthOverridden {
+                            route: cluster_child.route.clone(),
+                            parent_api_url: parent_api_url.to_owned(),
+                        }))
+                        .await?;
+                } else {
+                    server_overrides.set("authlib-injector.apiUrl", parent_api_url)?;
+                }
+            }
             launch_server_workspace(
                 ServerWorkspaceLaunch {
                     server: server.clone(),
@@ -274,6 +291,8 @@ pub(crate) async fn launch_cluster_child(
                 &cluster_child.route,
                 target_group.port,
                 target_port,
+                target_group.override_auth,
+                parent_auth_api_url.as_deref(),
                 &mut overrides,
                 auth,
                 launch_request_id,
@@ -291,6 +310,8 @@ pub(crate) async fn launch_cluster_child(
                 &cluster_child.route,
                 target_group.port,
                 target_port,
+                target_group.override_auth,
+                parent_auth_api_url.as_deref(),
                 &mut overrides,
                 auth,
                 launch_request_id,
@@ -361,6 +382,8 @@ async fn launch_cluster_child_node(
     route: &str,
     port_policy: ClusterPortPolicy,
     target_port: NonZeroU16,
+    override_auth: bool,
+    parent_auth_api_url: Option<&str>,
     overrides: &mut LaunchOverrides,
     auth: AuthLaunchOptions,
     launch_request_id: String,
@@ -380,6 +403,21 @@ async fn launch_cluster_child_node(
             key: "proxy.port".to_owned(),
             value: target_port.to_string(),
         });
+    }
+    if override_auth && let Some(parent_api_url) = parent_auth_api_url {
+        if bound.contains_scalar("authlib-injector.apiUrl") {
+            sender
+                .send(LaunchEvent::Warning(LaunchWarning::ClusterAuthOverridden {
+                    route: route.to_owned(),
+                    parent_api_url: parent_api_url.to_owned(),
+                }))
+                .await?;
+        } else {
+            overrides.shortcuts.push(ShortcutOverride {
+                key: "authlib-injector.apiUrl".to_owned(),
+                value: parent_api_url.to_owned(),
+            });
+        }
     }
     ctx.ancestors.push(server.to_path_buf());
     let outcome = launch_node_inner(
@@ -567,10 +605,14 @@ pub(crate) async fn reload_node(
         reserve_static_node_self_port(&snapshot, &working_dir, initial_template_bind, &mut ctx)?;
     }
 
-    let previous_owned_runs = match active_run_id.as_deref() {
-        Some(run_id) => load_previous_owned_runs(&root, run_id)?,
-        None => HashMap::new(),
+    let previous_state = match active_run_id.as_deref() {
+        Some(run_id) => cluster_state::read_for_workspace(&root, run_id)?,
+        None => None,
     };
+    let previous_owned_runs = extract_previous_owned_runs(previous_state.as_ref());
+    let effective_auth_api_url =
+        resolve_parent_auth_api_url_from_state(previous_state.as_ref(), &snapshot);
+    let default_mirrors = MirrorOverrides::default();
 
     let reconciled = reconcile_direct_children(
         &root,
@@ -580,6 +622,8 @@ pub(crate) async fn reload_node(
             no_start,
             parent_run_id: active_run_id.as_deref(),
             previous_owned_runs: &previous_owned_runs,
+            parent_auth_api_url: effective_auth_api_url.as_deref(),
+            mirror_overrides: &default_mirrors,
         },
         backend_config,
         None,
@@ -606,7 +650,11 @@ pub(crate) async fn reload_node(
     .context("velocity.toml synchronization task panicked")??;
 
     if let Some(run_id) = active_run_id.as_deref() {
-        let state = ClusterRunState::new(run_id.to_owned(), reconciled.child_stops);
+        let state = ClusterRunState::new(
+            run_id.to_owned(),
+            reconciled.child_stops,
+            effective_auth_api_url,
+        );
         cluster_state::write(&root, &state)?;
     }
 
@@ -757,8 +805,15 @@ fn launch_node_inner<'a>(
         }
 
         let Some(cluster) = cluster else {
+            let parent_auth_api_url = snapshot
+                .config
+                .authlib_injector
+                .as_ref()
+                .map(|auth| auth.api_url.clone());
+            let record_cluster_state =
+                snapshot.config.cluster.is_some() || parent_auth_api_url.is_some();
             let prepared = prepare_node_launch(
-                root,
+                root.clone(),
                 &node_overrides,
                 &req.auth,
                 backend_config,
@@ -774,6 +829,16 @@ fn launch_node_inner<'a>(
                 sender.send(LaunchEvent::Starting).await?;
             }
             let launched = shim::spawn_prepared(prepared, backend_config).await?;
+            if record_cluster_state
+                && cluster_state::read_for_workspace(&root, &launched.reference.run_id)?.is_none()
+            {
+                let state = ClusterRunState::new(
+                    launched.reference.run_id.clone(),
+                    Vec::new(),
+                    parent_auth_api_url,
+                );
+                cluster_state::write(&root, &state)?;
+            }
             return Ok(ClusterLaunchOutcome {
                 launched,
                 issues: Vec::new(),
@@ -801,6 +866,11 @@ fn launch_node_inner<'a>(
         }
 
         let run_id_self = uuid::Uuid::new_v4().to_string();
+        let parent_auth_api_url = snapshot
+            .config
+            .authlib_injector
+            .as_ref()
+            .map(|auth| auth.api_url.clone());
         let empty_owned = HashMap::new();
         let reconciled = reconcile_direct_children(
             &root,
@@ -810,6 +880,8 @@ fn launch_node_inner<'a>(
                 no_start: false,
                 parent_run_id: Some(&run_id_self),
                 previous_owned_runs: &empty_owned,
+                parent_auth_api_url: parent_auth_api_url.as_deref(),
+                mirror_overrides: &req.auth.mirror_overrides,
             },
             backend_config,
             sender,
@@ -835,7 +907,11 @@ fn launch_node_inner<'a>(
         .await
         .context("velocity.toml synchronization task panicked")??;
 
-        let run_state = ClusterRunState::new(run_id_self.clone(), reconciled.child_stops);
+        let run_state = ClusterRunState::new(
+            run_id_self.clone(),
+            reconciled.child_stops,
+            parent_auth_api_url,
+        );
         cluster_state::write(&root, &run_state)?;
 
         let prepared = prepare_node_launch(
@@ -866,6 +942,8 @@ struct ReconcileOptions<'a> {
     no_start: bool,
     parent_run_id: Option<&'a str>,
     previous_owned_runs: &'a HashMap<PathBuf, String>,
+    parent_auth_api_url: Option<&'a str>,
+    mirror_overrides: &'a MirrorOverrides,
 }
 
 struct ReconcileResult {
@@ -886,6 +964,7 @@ struct ManagedChildGroup {
     canonical_path: PathBuf,
     domain: HostDomain,
     port: ClusterPortPolicy,
+    override_auth: bool,
     on_stop: OnStopPolicy,
     port_range: Option<PortSet>,
     bindings: Vec<ManagedRouteBinding>,
@@ -903,6 +982,7 @@ impl ManagedChildGroup {
             canonical_path,
             domain,
             port: managed.port,
+            override_auth: cluster.effective_override_auth(managed),
             on_stop: cluster.effective_on_stop(managed),
             port_range: cluster.effective_port_range(managed).cloned(),
             bindings: vec![ManagedRouteBinding {
@@ -919,6 +999,7 @@ impl ManagedChildGroup {
         route: &str,
         managed: &ManagedClusterServer,
     ) -> Result<()> {
+        let override_auth = cluster.effective_override_auth(managed);
         let on_stop = cluster.effective_on_stop(managed);
         let port_range = cluster.effective_port_range(managed);
         ensure!(
@@ -929,6 +1010,15 @@ impl ManagedChildGroup {
             self.canonical_path.display(),
             self.port,
             managed.port
+        );
+        ensure!(
+            self.override_auth == override_auth,
+            "cluster routes {:?} and {:?} point to the same workspace {} with conflicting overrideAuth policies ({} vs {})",
+            self.primary_route(),
+            route,
+            self.canonical_path.display(),
+            self.override_auth,
+            override_auth
         );
         ensure!(
             self.on_stop == on_stop,
@@ -1326,11 +1416,18 @@ async fn reconcile_direct_children(
                     route: group.primary_route().to_owned(),
                 };
 
+                let child_auth_api_url = group
+                    .override_auth
+                    .then_some(options.parent_auth_api_url)
+                    .flatten();
+
                 let spawn_result = match group.domain {
                     HostDomain::Server => spawn_cluster_child_server(
                         &group.canonical_path,
                         group.port,
                         target_port,
+                        child_auth_api_url,
+                        options.mirror_overrides,
                         child_origin,
                         backend_config,
                     )
@@ -1340,22 +1437,30 @@ async fn reconcile_direct_children(
                         issues: Vec::new(),
                     }),
                     HostDomain::Node => {
-                        let overrides = match group.port {
-                            ClusterPortPolicy::Inherit => LaunchOverrides::default(),
-                            ClusterPortPolicy::Auto | ClusterPortPolicy::Fixed(_) => {
-                                LaunchOverrides {
-                                    shortcuts: vec![ShortcutOverride {
-                                        key: "proxy.port".to_owned(),
-                                        value: target_port.to_string(),
-                                    }],
-                                    ..Default::default()
-                                }
-                            }
+                        let mut shortcuts = Vec::new();
+                        if group.port != ClusterPortPolicy::Inherit {
+                            shortcuts.push(ShortcutOverride {
+                                key: "proxy.port".to_owned(),
+                                value: target_port.to_string(),
+                            });
+                        }
+                        if let Some(api_url) = child_auth_api_url {
+                            shortcuts.push(ShortcutOverride {
+                                key: "authlib-injector.apiUrl".to_owned(),
+                                value: api_url.to_owned(),
+                            });
+                        }
+                        let overrides = LaunchOverrides {
+                            shortcuts,
+                            ..Default::default()
                         };
                         let child_req = NodeLaunchRequest {
                             server: group.canonical_path.clone(),
                             overrides,
-                            auth: AuthLaunchOptions::default(),
+                            auth: AuthLaunchOptions {
+                                auth_jar_policy: None,
+                                mirror_overrides: options.mirror_overrides.clone(),
+                            },
                             launch_request_id: uuid::Uuid::new_v4().to_string(),
                             no_cluster: false,
                             origin: child_origin,
@@ -1465,6 +1570,8 @@ async fn spawn_cluster_child_server(
     root: &Path,
     policy: ClusterPortPolicy,
     target_port: NonZeroU16,
+    auth_api_url: Option<&str>,
+    mirror_overrides: &MirrorOverrides,
     origin: LaunchOrigin,
     backend_config: &BackendConfig,
 ) -> Result<Launched> {
@@ -1472,7 +1579,10 @@ async fn spawn_cluster_child_server(
     if policy != ClusterPortPolicy::Inherit {
         overrides.set("server.port", target_port.get())?;
     }
-    let download_config = backend_config.download_config(&Default::default())?;
+    if let Some(api_url) = auth_api_url {
+        overrides.set("authlib-injector.apiUrl", api_url)?;
+    }
+    let download_config = backend_config.download_config(mirror_overrides)?;
     let prepared = server_launch::prepare_launch_with_defaults(
         root,
         &overrides,
@@ -1649,17 +1759,49 @@ fn read_node_snapshot_and_working_dir(
     Ok((snapshot, working_dir))
 }
 
-fn load_previous_owned_runs(root: &Path, active_run_id: &str) -> Result<HashMap<PathBuf, String>> {
-    let Some(state) = cluster_state::read_for_workspace(root, active_run_id)? else {
-        return Ok(HashMap::new());
+fn extract_previous_owned_runs(state: Option<&ClusterRunState>) -> HashMap<PathBuf, String> {
+    let Some(state) = state else {
+        return HashMap::new();
     };
     let mut owned = HashMap::new();
-    for child in state.children {
-        if let ChildStopAction::Owned { spawned_run_id } = child.action {
-            owned.insert(child.path, spawned_run_id);
+    for child in &state.children {
+        if let ChildStopAction::Owned { spawned_run_id } = &child.action {
+            owned.insert(child.path.clone(), spawned_run_id.clone());
         }
     }
-    Ok(owned)
+    owned
+}
+
+fn resolve_parent_auth_api_url_from_state(
+    state: Option<&ClusterRunState>,
+    snapshot: &NodeConfigSnapshot,
+) -> Option<String> {
+    if let Some(state) = state {
+        return state.auth_api_url.clone();
+    }
+    snapshot
+        .config
+        .authlib_injector
+        .as_ref()
+        .map(|auth| auth.api_url.clone())
+}
+
+/// Resolves the parent Velocity node's effective `authlib-injector.apiUrl` for child propagation:
+/// uses the active run's persisted `cluster-state.json` when running (preserving CLI `-A`
+/// overrides), and falls back to `node.toml` when stopped or when no cluster state exists yet.
+fn resolve_active_parent_auth_api_url(
+    parent_root: &Path,
+    active_run_id: Option<&str>,
+    snapshot: &NodeConfigSnapshot,
+) -> Result<Option<String>> {
+    let state = match active_run_id {
+        Some(run_id) => cluster_state::read_for_workspace(parent_root, run_id)?,
+        None => None,
+    };
+    Ok(resolve_parent_auth_api_url_from_state(
+        state.as_ref(),
+        snapshot,
+    ))
 }
 
 async fn send_velocity_reload(root: &Path, run_id: &str) -> Result<bool> {

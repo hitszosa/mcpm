@@ -67,7 +67,7 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
 | `identity` | `NodeIdentity` | `Velocity { version, build }` 或 `Unrecognized` |
 | `configuration` | `ConfigurationFiles` | `{ node_toml: bool }` |
 | `velocity_toml` | `VelocityTomlStatus` | `Missing`、`Invalid { reason }` 或 `Loaded(VelocityTomlSummary)` |
-| `cluster` | `Option<NodeClusterSummary>` | 从 `node.toml` 静态提取的 `[cluster]` 摘要（`port_range`、`auto_start`、`on_stop`、`host`、`try_order`、`servers`），不探测进程 |
+| `cluster` | `Option<NodeClusterSummary>` | 从 `node.toml` 静态提取的 `[cluster]` 摘要（`port_range`、`auto_start`、`override_auth`、`on_stop`、`host`、`try_order`、`servers`），不探测进程 |
 | `start` | `Option<StartCommand>` | 当 `full_command = true` 且 `node.toml` 存在时填充 |
 
 ## Velocity 集群编排（`kacco::cluster`）
@@ -77,7 +77,7 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
 | 模块 | 职责 |
 | --- | --- |
 | `cluster::port` | 受管子服状态门禁（仅放行稳态 `Running(planned_port)` 与完全停止 `Stopped`，拒绝 `Restarting`/`Stopping`/`Killing` 及无 `planned_port` 的运行实例）、离线确定性端口读取（复用 Server/Node `read_configured_port`）以及基于 `TcpListeners::listening_ports` 的宿主机监听端口快照，供 `auto` 内存扣减挑选端口（零端口锁文件）。 |
-| `cluster::launch` | 维护内存递归上下文 `ClusterLaunchCtx { ancestors, used_ports }`，执行零副作用 `ensure_inactive_readonly` 入口门禁、拒绝 `Kind::Remote` 与同层同路径 `port`/`onStop` 冲突、按 4 级优先级键（`(0) 显式端口 Server` → `(1) 显式端口 Node` → `(2) auto Node` → `(3) auto Server`）随到随查处理直接子服、落盘 `sync_velocity_toml` 与 `.mcpm/run/cluster-state.json`、拦截环路（含对已运行子 `Node` 的只读回环检查）、单子服失败不回滚并通过 `LaunchEvent::ClusterIssue` 向上冒泡，同时承载单层 `reload_node` 与面向 `LaunchInput.cluster_child` 的单子服集群感知启动 `launch_cluster_child`。 |
+| `cluster::launch` | 维护内存递归上下文 `ClusterLaunchCtx { ancestors, used_ports }`，执行零副作用 `ensure_inactive_readonly` 入口门禁、拒绝 `Kind::Remote` 与同层同路径 `port`/`overrideAuth`/`onStop` 冲突、按 4 级优先级键（`(0) 显式端口 Server` → `(1) 显式端口 Node` → `(2) auto Node` → `(3) auto Server`）随到随查处理直接子服、落盘 `sync_velocity_toml` 与 `.mcpm/run/cluster-state.json`（含活跃 `auth_api_url`）、拦截环路（含对已运行子 `Node` 的只读回环检查）、单子服失败不回滚并通过 `LaunchEvent::ClusterIssue` 向上冒泡，同时承载单层 `reload_node` 与面向 `LaunchInput.cluster_child` 的单子服集群感知启动 `launch_cluster_child`。 |
 | `cluster::resolve` | 负责 `@route[/subroute...]` 语法解析（`parse_child_selector`）与 Host 侧只读逐跳寻址（`resolve_child`），强制校验沿途所有父级 Velocity 节点均处于 `State::Running`，并拦截不存在路由、非 Node 中间节点、External 路由与环路。 |
 | `cluster::graph` | 按需只读 DFS 拓扑图采集器，构建 `ClusterStatusGraph`（`root_path`、`root_loader`、`root_routes`、`children`、`shared_targets`），识别环路（`GraphNodeFlag::Cycle`）、折叠共享 DAG 节点（`GraphNodeFlag::Shared`）、对比 `planned_addr` 与 `velocity.toml` 路由地址判定漂移（`GraphNodeFlag::Drift`），并汇总离线/错误状态、Loader 标识、`spawned_by_parent` 与子服 `LaunchOrigin`。 |
 | `cluster::stop` | 面向 `shim.stop`（`StopWaitMode::All`）的并发递归关服等待协调器：消费各层 Velocity `shim` 退出时落盘至 `cluster-state.json` 的 `ClusterShutdownReceipt` 实际派发名单，去重共享 DAG 节点并防环，流式推送 `StopEvent::{Waiting, TargetExited, EscalatingKill}`，在 `--timeout` 下汇总所有未退出子服或并发升级强杀。 |
@@ -92,7 +92,7 @@ Node operations 在目标 Host 上管理本机 Velocity 代理节点工作区（
   - 复用同一套单层规则检查与拉起直接 `[cluster.servers]` 子服（不自动级联 `reload` 已运行的子 Velocity；新拉起的子 Velocity 按常规递归 `launch_node` 启动）。
   - 支持 `no_start = true`（跳过未运行子服，仅复用已运行子服）。
   - 经 `sync_velocity_toml` 更新 `velocity.toml` 与 `.mcpm/cluster-routes.json`，并保护用户手写的非托管路由键。
-  - 若父节点当前处于活跃运行态，同步刷新 `.mcpm/run/cluster-state.json`（保留既有 `spawned_run_id` 归属并移出已删配置项）；未运行时跳过写运行账本。
+  - 若父节点当前处于活跃运行态，同步刷新 `.mcpm/run/cluster-state.json`（保留既有 `spawned_run_id` 归属与 `auth_api_url` 并移出已删配置项）；未运行时跳过写运行账本。
   - 若代理处于 `State::Running`，向 `stdin` 投递 `velocity reload` 并返回 `ReloadOutput { server, cluster_configured, proxy_running, reloaded_proxy, routes, issues }`。
 
 ## `status.query`

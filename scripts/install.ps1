@@ -140,6 +140,22 @@ function Publish-DaemonRecord {
     else { [IO.File]::Move($Temporary, $Destination) }
 }
 
+# Request human-readable console output via environment variable so older releases ignore it.
+function Invoke-ConsoleTool {
+    param([string]$Executable, [string[]]$Arguments)
+    $previous = [Environment]::GetEnvironmentVariable('MCPM_FORMAT', 'Process')
+    [Environment]::SetEnvironmentVariable('MCPM_FORMAT', 'console', 'Process')
+    try {
+        & $Executable @Arguments
+    } finally {
+        if ($null -eq $previous) {
+            [Environment]::SetEnvironmentVariable('MCPM_FORMAT', [NullString]::Value, 'Process')
+        } else {
+            [Environment]::SetEnvironmentVariable('MCPM_FORMAT', $previous, 'Process')
+        }
+    }
+}
+
 function Invoke-Install {
     if ($Proxy) {
         $Proxy = $Proxy.TrimEnd('/')
@@ -264,7 +280,7 @@ function Invoke-Install {
         foreach ($required in @('mcpm.exe', 'mcpm-tools.exe', 'kaccod.exe')) {
             if ($required -cnotin $names) { throw "Package does not contain $required." }
         }
-        & (Join-Path $packageBin 'mcpm-tools.exe') debug validate --exact
+        Invoke-ConsoleTool (Join-Path $packageBin 'mcpm-tools.exe') @('debug', 'validate', '--exact')
         if ($LASTEXITCODE -ne 0) { throw 'Installation validation failed.' }
         foreach ($name in $names) {
             if ($name -cnotmatch '^(mcpm|mcpmc|kaccod|mcpm-[a-zA-Z0-9-]+)\.exe$') { continue }
@@ -312,7 +328,7 @@ function Invoke-Install {
         }
         Write-Output "Installed $Version to $binDir."
         try {
-            & (Join-Path $binDir 'mcpm-tools.exe') debug hello
+            Invoke-ConsoleTool (Join-Path $binDir 'mcpm-tools.exe') @('debug', 'hello')
             if ($LASTEXITCODE -ne 0) { Write-Warning 'Installed, but could not display the welcome guide.' }
         } catch { Write-Warning "Installed, but could not display the welcome guide: $_" }
         $resolved = Get-Command mcpm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

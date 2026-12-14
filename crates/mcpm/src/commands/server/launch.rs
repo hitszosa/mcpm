@@ -27,7 +27,7 @@ use crate::{
 
 /// Builds launch routing, modes, process lifecycle, built-in commands, hints, and input rules.
 fn after_help() -> clap::builder::StyledStr {
-    let modifier = crate::display::attach::modifier_name();
+    let modifier = crate::commands::supports::managed::modifier_name();
     let node = &crate::program::roots().node;
     let mut help = Help::new();
     help.section(
@@ -44,9 +44,9 @@ fn after_help() -> clap::builder::StyledStr {
         "Modes",
         &rich!(
             "
-            - [Inline TUI](primary) (terminal default): keeps the inline input area below ordinary scrollback output (Velocity Node workspaces also display a framed dynamic status panel between logs and input, and `{modifier}+Up/Down` quick-switches between open cluster servers). Timestamps and log bodies through `WARN` are muted; level markers are colored.
-            - [Console](primary) (`--no-ui`): ordinary console output without the inline interface.
-            - [Raw](primary) (`--raw` or redirected stdout): disables TUI interaction, formatting, colors, progress, and hints.
+            - [Inline TUI](primary) (terminal default without `-D`): keeps the inline input area below ordinary scrollback output (Velocity Node workspaces also display a framed dynamic status panel between logs and input, and `{modifier}+Up/Down` quick-switches between open cluster servers). Timestamps and log bodies through `WARN` are muted; level markers are colored.
+            - [Console](primary) (`--console` or redirected stdout without `-D`; default on TTY and when redirected with `-D`): ordinary console output without the inline interface (cleaned and uncolored when stdout is not a terminal), or a concise launch summary when `-D`/`--detach` is set.
+            - [JSON](primary) (`--json`): foreground `launch` emits an NDJSON event stream (`launch_progress`, `launch_warning`, `cluster_issue`, `launch_starting`, `launched`, then live `attach` events); `-D`/`--detach` outputs a single JSON Object (`run_id`, `domain`, `server`, `route`, `initial_cursor`, `cursor`, `waited`, `channel`, `actual_channel`, `state`, `warnings`, `cluster_issues`); `stderr` stays empty on success.
             "
         ),
     );
@@ -72,7 +72,7 @@ fn after_help() -> clap::builder::StyledStr {
             - `@stop [target]`: send graceful `stop` / `shutdown` to the current focus (no argument), `root` / `/`, or a cluster subserver without escalating to force-kill.
             - `@kill [target]`: force-kill the current focus (no argument), `root` / `/`, or a cluster subserver (or cancel a pending auto-restart).
             - `@switch <target>`: switch monitored focus to `root` / `/` or an open cluster subserver (Velocity Node sessions only).
-            - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console/Raw mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
+            - `@speed`: toggle the speed row between compact `100ms` averages (default) and full `100ms`/`1000ms` lifetime peaks and averages; in Console mode, prints a snapshot. Local runs without traffic reporting show speed as unavailable.
             - `@debug <var_name> <true|false>`: toggle display debug variables (for example `display_content_range`).
             - `@@<command>`: send a built-in command name literally to the active focus.
             - `Ctrl+C`: sends graceful `stop` / `shutdown` to the currently monitored server (or cancels its pending auto-restart); another `Ctrl+C` while stopping force-kills it.
@@ -168,7 +168,6 @@ pub(super) fn run(args: LaunchArgs, ssh: SshArgs) -> Result<CommandOutcome> {
             detach: options.execution.detach,
             wait,
             wait_timeout: options.execution.wait_timeout,
-            no_ui: options.attachment.no_ui,
             input_height: options.attachment.resolved_input_height(),
         },
         ssh,

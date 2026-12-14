@@ -1,105 +1,181 @@
-# `mcpm-tools mods list`
+# Mod list (`mcpm-tools mods list`)
 
-Browse or list Minecraft mod declarations, versions, enabled status, and loaders from files and directories. Supports interactive TUI, styled Console tables, and clean script-friendly Raw TSV output.
+Interactively browse or list Minecraft mod declarations, versions, enabled status, and loader metadata across specified files and directories. To browse a registered server's `mods/` directory using its configured loader, see [`mcpm mods list`](../server/mods/list.md).
 
 [简体中文](../../docs-zh/mods/list.md)
 
-## Command form
+---
+
+## `mcpm-tools mods list`
+
+Scan `.jar` and `.jar.disabled` files in the given paths and display the mod list with interactive TUI browsing, background remote source identification, and expression filtering.
 
 ```text
 mcpm-tools mods list [OPTIONS] [PATH]...
 ```
 
-## Arguments and options
-
-### Arguments
-
-| Argument | Description |
-| --- | --- |
-| `[PATH]...` | Mod files (`.jar` / `.jar.disabled`) or directories; redirected stdin appends one path per line. Defaults to `.` when omitted. |
-
-### Mode and loading options
+### Options
 
 | Option | Description |
 | --- | --- |
-| `-N`, `--no-ui` | Disable the TUI and print a formatted Console list. |
-| `-p`, `--parallelism <COUNT>` | Maximum concurrent outer-archive reads and metadata parses (default: `10`); use `1` for sequential processing. |
-| `-P`, `--identify-parallelism <COUNT>` | TUI only: maximum concurrent remote source identification requests (default: `10`). |
-| `--source <SOURCE>` / `--sources <SOURCES>` | TUI only: select remote sources for background identification (such as `modrinth`, `curseforge`); explicit choices replace defaults. |
-| `--no-cache` | Disable read-only cache lookups and parse files directly. |
-| `--cache-dir <PATH>` | Use an initialized cache directory instead of `~/.mcpm/cache/mods`; conflicts with `--no-cache`. |
+| `[PATH]...` | Mod files (`.jar` / `.jar.disabled`) or directories, freely mixed; redirected stdin appends one path per line; defaults to `.` |
+| `-F`, `--filter <FILTER>` | Filter displayed rows by expression and prefill the TUI Filter card; see [Filter syntax](filter.md) |
+| `-l`, `--loader <LOADER>` | Restrict loaders used for identification (`forge`, `neoforge`, `fabric`); comma-separated or repeatable |
+| `-L`, `--loaders <LOADERS>` | Comma-separated loader list merged with `--loader` |
+| `-E`, `--expanded` | Expand all branches by default in TUI; list every declaration and nested mod in Console, TSV, and JSON |
+| `--index-type <TYPE>` | Numbering layout in Console and TUI: `flat` (default, full index) or `tree` (aligned root with indented nested levels) |
+| `--path-style <STYLE>` | Nested archive path format: `full` (default), `inner`, or `outer` |
+| `--width <WIDTH>` | Explicit Console layout width (`1`–`65535`) |
+| `-p`, `--parallelism <COUNT>` | Maximum outer archives read and identified concurrently; defaults to `10` |
+| `-P`, `--identify-parallelism <COUNT>` | TUI only: maximum concurrent remote identification requests for outer archives; defaults to `10` |
+| `--source <SOURCE>` / `--sources <SOURCES>` | TUI only: remote sources used for background identification (for example `modrinth`, `curseforge`) |
+| `--mirrors <MIRRORS>` / `--mirror-timeout <CONNECT[:READ]>` | TUI only: override mirror routing order and timeouts on the execution host |
+| `--no-cache` | Skip read-only cache lookups and parse files directly |
+| `--cache-dir <PATH>` | Use an initialized custom cache directory; mutually exclusive with `--no-cache` |
+| `-H`, `--headers` | Print the column header line first in **TSV** mode |
+| `-C <INMVFSL>` | Single-letter column selection: `I`=index, `N`=name, `M`=modid, `V`=version, `F`=filename, `S`=status, `L`=loaders |
+| `--columns <COLUMNS>` | Comma-separated column names merged with `-C` and `--column` |
+| `--column <COLUMN>` | Select a single column; repeatable |
 
-### Filter and style options
+See [README](../README.md) for global options.
 
-| Option | Description |
-| --- | --- |
-| `-F`, `--filter <FILTER>` | Filter displayed rows and initialize the TUI Filter card; see [Filter syntax](filter.md). |
-| `-l`, `--loader <LOADER>` / `-L`, `--loaders <LOADERS>` | Restrict identification to specific loaders (`forge`, `neoforge`, `fabric`). |
-| `-E`, `--expanded` | Expand all branches in TUI; list every declaration and nested mod in Console and Raw (Console also lists loader-filtered filenames). |
-| `--index-type <TYPE>` | Index layout in Console and TUI: `flat` (default, full indices) or `tree` (aligned first item with nested indentation). Ignored in Raw mode. |
-| `-C <INMVFSL>` | Select columns by letter: `I`=index, `N`=name, `M`=modid, `V`=version, `F`=filename, `S`=status, `L`=loaders. |
-| `--columns <COLUMNS>` | Comma-separated column names, combined with `-C` and `--column`. |
-| `--column <COLUMN>` | Select one column; repeatable. |
-| `-H`, `--headers` | Print the column header row in Raw TSV mode; ignored by Console and TUI. |
-| `--path-style <STYLE>` | Format nested archive paths: `full` (default), `inner`, or `outer`. |
-| `--width <WIDTH>` | Override Console layout width (`1`–`65535`); ignored by TUI and Raw. |
-
-## Examples
+### Examples
 
 ```sh
 # Open the interactive TUI for the current directory
 mcpm-tools mods list
 
-# Print a Console table including enabled/disabled status
-mcpm-tools mods list ./mods -N -C INMVFSL
+# List a directory in Console mode including the enabled/disabled status column
+mcpm-tools mods list ./mods --console -C INMVFSL
 
-# List all disabled Fabric mods in expanded Raw TSV with headers
-mcpm-tools mods list ./mods --raw -H -E -F "@status =disabled & @loaders =fabric"
+# Expand all declarations, filter disabled Fabric mods, and print TSV with headers
+mcpm-tools mods list ./mods --tsv -H -E -F "@status =disabled & @loaders =fabric"
+
+# Output a JSON array and extract enabled mod IDs and versions with jq
+mcpm-tools mods list ./mods --json | jq '.[] | select(.status == "enabled") | {modid, version}'
 
 # List mods on a remote host over SSH
-mcpm-tools --ssh 'ssh user@host' mods list /srv/minecraft/mods -N -p 4
+mcpm-tools --ssh 'ssh user@host' mods list /srv/minecraft/mods --console -p 4
 ```
 
-## Columns
+### Output modes
 
-Six columns are shown by default: `index`, `name`, `modid`, `version`, `filename`, and `loaders`. Select `status` or custom subsets with `-C`, `--columns`, or `--column`. Selected columns always appear in the canonical order `I, N, M, V, F, S, L`.
-
-| Letter | Name (Raw header) | Content |
+| Mode | Selection | Description |
 | --- | --- | --- |
-| `I` | `index` | Hierarchical index identifying file, loader, declaration, and nesting position. |
-| `N` | `name` | Mod display name; falls back to the filename stem for unrecognized files. |
-| `M` | `modid` | Mod identifier; empty for unrecognized or failed rows. |
-| `V` | `version` | Mod version string; empty for unrecognized or failed rows. |
-| `F` | `filename` | Outer filename or nested archive chain formatted by `--path-style`. |
-| `S` | `status` | Enabled status: `enabled` (`.jar`) or `disabled` (`.jar.disabled`); nested rows inherit their outer archive's status. |
-| `L` | `loaders` | Recognized loader information. |
+| `tui` | Default on an interactive terminal, `--tui` | Scrollable mod tree and Details card with live filtering and background remote source identification |
+| `console` | `--console` (or automatic fallback when stderr is redirected or `TERM=dumb`) | Width-adaptive table on a terminal; indented key-value blocks when stdout is redirected |
+| `tsv` | Default when redirected (subject to `non_tty_format`), `--tsv` | Tab-separated table supporting `-H` and `-C` / `--columns` / `--column` |
+| `json` | `--json` / `--format json` | JSON array containing all 12 fields per item |
 
-## Output modes
+### Output format
 
-### TUI mode (default in a terminal)
+#### TUI
 
-Displays a scrollable mod tree above a compact Details card. Background source identification runs in list order for outer archives, and pressing `Enter` on a matched source field opens that project's published files.
+Displays a scrollable mod tree above a Details card (including background remote source identification results) and a Filter card when filtering is open.
 
-- **Navigation and tree**: `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End` move selection; `Left`/`Right` or `Space` expands or collapses one level; `e` expands all.
-- **Filter and details**: `F` opens or focuses the Filter card (`Esc` or uppercase `Q` closes while keeping the filter, `r` clears it); `Tab`/`Shift-Tab` switches cards; `c` copies the full selected Details field; `Enter` opens matched source release files or toggles full Details; `i` views skipped files; `q`/`Esc` quits.
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` / `j` / `k` / `PgUp` / `PgDn` / `Home` / `End` | Move selection or scroll details |
+| `←` / `→` / `Space` | Expand or collapse the current level |
+| `e` | Expand all levels |
+| `f` / `F` | Open or focus the Filter card (`Esc` / `Q` closes it while keeping the filter) |
+| `r` | Reset the active filter |
+| `Tab` / `Shift+Tab` | Move focus between cards |
+| `c` | Copy the selected field value from Details |
+| `Enter` | Open release files for a matched source field, or toggle full-screen details on other fields |
+| `i` | View files skipped by loader filtering |
+| `q` / `Esc` | Exit TUI |
 
-### Console mode (`-N` / `--no-ui`)
+#### Console
 
-Adapts between aligned columns and stacked field groups according to terminal width without performing remote source lookups. The compact view shows the first recognized declaration per file with counts of additional declarations; `-E` / `--expanded` lists every declaration and loader failure. Appends skipped-file and read-only cache hit summaries at the end.
+On a terminal, each file shows its first recognized declaration and the count of remaining declarations by default, followed by loader filter counts and a cache hit summary:
 
-### Raw mode (`--raw` or redirected stdout)
+```text
+[1-fabric]  Sodium        sodium      0.6.0    mods/sodium.jar          [Fabric]
+[2-fabric]  Fabric API    fabric-api  0.105.0  mods/fabric-api.jar      [Fabric] (+42 mods)
+[3-fabric]  Iris Shaders  iris        1.8.0    mods/iris.jar.disabled   [Fabric]
+```
 
-Writes clean, unstyled TSV with tabs, newlines, and backslashes escaped:
+When stdout is redirected with explicit `--console` and without `--width`, records are printed as single-column indented key-value blocks:
 
-- **No visual decorations**: Tree indentation spaces and guide symbols from `--index-type tree` are never emitted; `index` is always the canonical index string (such as `1` or `1-fabric+1`).
-- **Clean cell values**: `loaders` emits lowercase comma-separated loader IDs (such as `fabric` or `forge,neoforge`) and is empty for unrecognized or failed rows—never `[Fabric]`, `(+2 mods)`, or `[unrecognized]`. `status` is strictly `enabled` or `disabled`.
-- **Headers and summaries**: Omitted by default; pass `-H` / `--headers` to emit the lowercase header row. Skipped-file and cache summaries are never written in Raw mode.
+```text
+[1-fabric]
+  name: Sodium
+  modid: sodium
+  version: 0.6.0
+  filename: mods/sodium.jar
+  loaders: [Fabric]
+```
 
-## Directory scanning and errors
+Passing `--width <WIDTH>` renders a table formatted to that width.
 
-- Directories are scanned non-recursively for `.jar` and `.jar.disabled` files sorted by path; symbolic links to files and directories are followed.
-- Invalid paths or loader parsing failures report errors to stderr while remaining inputs continue; any failure causes a non-zero exit status.
+#### TSV
 
-## Shared behavior
+Outputs 6 columns by default (`index`, `name`, `modid`, `version`, `filename`, `loaders`). Use `-C` / `--columns` / `--column` to include `status` (7 columns total) or select any subset; columns always appear in canonical order (`index`, `name`, `modid`, `version`, `filename`, `status`, `loaders`):
 
-See [Mod commands](README.md#shared-behavior) for loader selection, path styles, caching, and SSH execution.
+```text
+index	name	modid	version	filename	status	loaders
+1-fabric	Sodium	sodium	0.6.0	mods/sodium.jar	enabled	fabric
+2-fabric	Fabric API	fabric-api	0.105.0	mods/fabric-api.jar	enabled	fabric
+3-fabric	Iris Shaders	iris	1.8.0	mods/iris.jar.disabled	disabled	fabric
+```
+
+| Letter | Column | Default | Description |
+| --- | --- | --- | --- |
+| `I` | `index` | Yes | Canonical index (for example `1-fabric`, `1-fabric+1`) |
+| `N` | `name` | Yes | Mod display name, or filename stem for unrecognized files |
+| `M` | `modid` | Yes | Mod ID; empty string if unrecognized or failed |
+| `V` | `version` | Yes | Mod version; empty string if unrecognized or failed |
+| `F` | `filename` | Yes | Outer file path or nested archive chain formatted per `--path-style` |
+| `S` | `status` | No | Enabled state: `enabled` (`.jar`) or `disabled` (`.jar.disabled`) |
+| `L` | `loaders` | Yes | Comma-separated lowercase recognized loader IDs; empty string if unrecognized or failed |
+
+#### JSON
+
+Schema:
+
+```ts
+type ListOutput = ListItem[];
+
+type ListItem = {
+  index: string;
+  name: string;
+  modid: string | null;
+  version: string | null;
+  path: string;
+  filename: string;
+  source: string[];
+  status: "enabled" | "disabled";
+  loaders: string[];
+  failed_loaders: string[];
+  extra_declarations: number;
+  error: string | null;
+};
+```
+
+Example:
+
+```json
+[
+  {
+    "index": "1-fabric",
+    "name": "Sodium",
+    "modid": "sodium",
+    "version": "0.6.0",
+    "path": "mods/sodium.jar",
+    "filename": "sodium.jar",
+    "source": [],
+    "status": "enabled",
+    "loaders": ["fabric"],
+    "failed_loaders": [],
+    "extra_declarations": 0,
+    "error": null
+  }
+]
+```
+
+### Notes
+
+- **Directory scan scope**: Directories are enumerated non-recursively for direct `.jar` and `.jar.disabled` entries sorted by path, following symbolic links to regular files and directories.
+- **JSON option interaction**: JSON respects `-E` / `--expanded` and `-F` / `--filter`, always emits all 12 fields, and ignores column selection, `-H`, `--index-type`, `--path-style`, `--width`, and TUI remote identification flags.
+- **Partial failures**: If an individual path is invalid or fails to parse, processing continues for the remaining inputs and the command exits with code `1`. Console and TSV write per-item diagnostics to `stderr`; JSON folds diagnostics into a single-line JSON error object on `stderr`.

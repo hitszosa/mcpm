@@ -61,10 +61,10 @@ pub(super) fn draw_edit(
     let mut preview = config.clone();
     for (tui, light) in &panels {
         let key = match (tui, light) {
-            (true, false) => "settings.tui_style_dark",
-            (true, true) => "settings.tui_style_light",
-            (false, false) => "settings.console_style_dark",
-            (false, true) => "settings.console_style_light",
+            (true, false) => "theme.tui_dark",
+            (true, true) => "theme.tui_light",
+            (false, false) => "theme.console_dark",
+            (false, true) => "theme.console_light",
         };
         preview
             .set(key, id)

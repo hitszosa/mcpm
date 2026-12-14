@@ -27,11 +27,11 @@ use self::{
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum Command {
-    /// Manage explicitly stored cache objects (Console, Raw).
+    /// Manage explicitly stored cache objects.
     Cache(crate::commands::cache::CacheArgs),
-    /// Inspect Minecraft crash report files (Console, Raw).
+    /// Inspect Minecraft crash report files (Console, TSV, JSON).
     CrashReport(CrashReportArgs),
-    /// Customize terminal themes and loader colors (TUI, Console, Raw).
+    /// Customize terminal themes and loader colors (TUI, Console, TSV, JSON).
     Customize(crate::commands::customize::CustomizeArgs),
     /// Inspect mcpm's terminal presentation and diagnostics.
     Debug(DebugArgs),
@@ -76,10 +76,10 @@ pub(crate) fn run(
     let result = match command {
         Command::Customize(args) => customize::run(args),
         Command::CrashReport(args) => crash_report::run(args, ssh),
-        Command::Debug(args) => debug::run(args, ssh, program),
+        Command::Debug(args) => return debug::run(args, ssh, program),
         Command::Mods(args) => return mods::run(args, ssh),
-        Command::Client(args) => client::run(args),
-        Command::Cache(args) => cache::run(args, ssh),
+        Command::Client(args) => return client::run(args),
+        Command::Cache(args) => return cache::run(args, ssh),
         Command::Node(args) => return node::run(args, ssh),
         Command::Server(args) => return server::run(args, ssh, program),
     };

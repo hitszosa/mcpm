@@ -2,7 +2,7 @@
 //!
 //! Keeps all version resolution, installer execution, verification, and publication on the
 //! selected Host while rendering streaming progress, live 4-line installer activity, notices,
-//! and Console/Raw server snapshots on the local terminal.
+//! and Console/JSON server snapshots on the local terminal.
 
 use std::{
     io::{self, Write},
@@ -10,25 +10,20 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
-use kacco::operations::server::{
-    info::ServerInfo,
-    loader::{AddLoader, AddLoaderEvent, AddLoaderInput, AddLoaderStage},
-};
+use kacco::operations::server::loader::{AddLoader, AddLoaderEvent, AddLoaderInput, AddLoaderStage};
 use kacco_rich::rich;
 
 use super::loader_spec::InstallerSpec;
 use crate::{
     cli::mirror::MirrorArgs,
-    commands::execution::Runtime,
-    display::{
-        console::ConsoleWriter, rich::block, server::loader::LoaderProgress, style::OutputStyle,
-    },
+    commands::{CommandOutcome, execution::Runtime},
     help::{self, Help},
-    server::RemoteInfo,
+    output::{
+        self, OUTPUT_OPTIONS_HEADING, OutputFormat, server::shared::loader::LoaderProgress,
+    },
     ssh::SshArgs,
-    terminal,
 };
 
 /// Builds eligibility, file-preservation, download source, and mode notes in reading order.
@@ -77,7 +72,10 @@ fn after_help() -> clap::builder::StyledStr {
     help.section(
         "Modes",
         &rich!(
-            "Console; Raw with `--raw` or redirected stdout (tab-separated server snapshot)."
+            "
+            - [Console](primary) (default on terminals and redirected output): styled converted server snapshot on TTY or plain untruncated key-value output when redirected.
+            - [JSON](primary) (`--json`): outputs a single JSON Object (`server`, `notices`, `remote`); `stderr` stays empty on success.
+            "
         ),
     );
     help.finish()
@@ -109,22 +107,27 @@ pub(super) struct AddLoaderArgs {
     #[arg(short = 'f', long)]
     force: bool,
     /// Show the complete generated startup command.
-    #[arg(long)]
+    #[arg(long, help_heading = OUTPUT_OPTIONS_HEADING)]
     full_command: bool,
     #[command(flatten)]
     mirror: MirrorArgs,
 }
 
-pub(super) fn run(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
+pub(super) fn run(args: AddLoaderArgs, ssh: SshArgs) -> Result<CommandOutcome> {
+    let format = output::resolve("add-loader", output::server::add_loader::MODE)?;
     let runtime = Runtime::new()?;
-    let result = runtime.block_on(run_async(args, ssh));
+    let result = runtime.block_on(run_async(args, format, ssh));
     // Give local blocking cancellation cleanup time to terminate the installer process tree
     // and remove `.mcpm/loader-install/<id>/` before the process exits.
     runtime.shutdown_timeout(Duration::from_secs(5));
     result
 }
 
-async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
+async fn run_async(
+    args: AddLoaderArgs,
+    format: OutputFormat,
+    ssh: SshArgs,
+) -> Result<CommandOutcome> {
     let request = args.loader.into_request(args.loader_version)?;
     let mirror_overrides = args.mirror.mirror_overrides()?;
     let resolved = ssh.connect_workspace(args.server).await?;
@@ -146,6 +149,7 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
     let mut progress =
         LoaderProgress::new(&format!("Preparing {family} installation..."), "Adding loader");
     let mut completed = None;
+    let mut notices = Vec::new();
     let mut publishing = false;
     let mut publishing_interrupt_notified = false;
     let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
@@ -169,7 +173,7 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
                 // Let the local cancel watcher run or the remote session flush the abort frame.
                 tokio::task::yield_now().await;
                 drop(executor);
-                bail!("loader installation cancelled");
+                return Err(output::InterruptedError("loader installation cancelled").into());
             }
             next = stream.next() => {
                 let Some(event) = next else {
@@ -195,6 +199,7 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
                     }
                     AddLoaderEvent::Notice(notice) => {
                         progress.notice(&notice);
+                        notices.push(notice);
                     }
                     AddLoaderEvent::Completed(server) => {
                         completed = Some(*server);
@@ -206,27 +211,17 @@ async fn run_async(args: AddLoaderArgs, ssh: SshArgs) -> Result<()> {
     drop(progress);
 
     let server = completed.context("add-loader stream ended without its server snapshot")?;
-    write_output(&server, args.full_command, remote.as_ref())
-}
-
-fn write_output(
-    server: &ServerInfo,
-    full_command: bool,
-    remote: Option<&RemoteInfo>,
-) -> Result<()> {
+    let out = output::server::add_loader::Output {
+        server: &server,
+        full_command: args.full_command,
+        notices: &notices,
+        remote: remote.as_ref(),
+    };
     let mut stdout = io::stdout().lock();
-    crate::display::server::write_snapshot(&mut stdout, server, full_command, remote)
+    output::render_console_json(&mut stdout, &out, format)
         .context("failed to write converted server information")?;
-    if terminal::stdout_is_tty() {
-        let mut output = ConsoleWriter::new(&mut stdout);
-        writeln!(output)?;
-        block(
-            &mut output,
-            &rich!("[Loader installed successfully.](success)"),
-            &OutputStyle::new(),
-        )?;
-    }
     stdout
         .flush()
-        .context("failed to flush converted server information")
+        .context("failed to flush converted server information")?;
+    Ok(CommandOutcome::Completed)
 }

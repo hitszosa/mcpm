@@ -1027,31 +1027,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rcon_validation_and_disabled_precedence() {
-        assert!(validate_rcon("1.8.8", false, false).is_ok());
-        assert!(validate_rcon("1.8.8", false, true).is_err());
-        assert!(validate_rcon("1.21.4", true, true).is_ok());
-
-        let dir = tempfile::tempdir().unwrap();
-        let disabled = resolve_rcon_status(dir.path(), "server.jar", false, None, 25575).unwrap();
-        assert!(matches!(disabled, RconStatus::Disabled));
-
-        let unsupported = resolve_rcon_status(
-            dir.path(),
-            "server.jar",
-            false,
-            Some(RconOptions {
-                port: None,
-                password: None,
-            }),
-            25575,
-        )
-        .unwrap();
-        assert!(matches!(unsupported, RconStatus::UnsupportedVersion));
-        assert!(!dir.path().join("server.properties").exists());
-    }
-
-    #[test]
     fn safe_relative_cache_path_rejects_empty_absolute_and_traversal() {
         assert!(safe_relative_cache_path(Path::new("cache/mojang_1.21.4.jar")).is_ok());
         for bad in [

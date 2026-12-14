@@ -39,7 +39,7 @@ fn run(root: &Path, args: &[&str], input: &str) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mcpm-tools"));
     command
         .env("HOME", root.join("home"))
-        .args(["--raw", "--log-level", "off"])
+        .args(["--json", "--log-level", "off"])
         .args(args);
     if args
         .windows(3)
@@ -63,10 +63,8 @@ fn run(root: &Path, args: &[&str], input: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 fn rows(output: &Output) -> Vec<Value> {
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    report["files"].as_array().unwrap().clone()
 }
 
 #[test]
@@ -101,11 +99,26 @@ fn selectors_stay_in_server_scope_and_persist_whole_metadata_for_only_the_declar
         ],
         "Complex Mod / Fabric\n",
     );
-    assert!(!output.status.success(), "{output:?}");
-    let records = rows(&output);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        output.stderr.is_empty(),
+        "expected empty stderr in JSON mode, got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let records = report["files"].as_array().unwrap();
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0]["overall_status"], "success");
     assert_eq!(records[0]["method"], "copy");
+    assert_eq!(report["summary"]["selection_failures"], 1);
+    let selection_errors = report["selection_errors"].as_array().unwrap();
+    assert_eq!(selection_errors.len(), 1, "{selection_errors:?}");
+    assert!(
+        serde_json::to_string(&selection_errors[0])
+            .unwrap()
+            .contains("outside.jar"),
+        "{selection_errors:?}"
+    );
     let id = records[0]["id"].as_str().unwrap().parse().unwrap();
     let entry = cache.mod_metadata(id);
     let digest = entry.digest().unwrap();
@@ -118,7 +131,6 @@ fn selectors_stay_in_server_scope_and_persist_whole_metadata_for_only_the_declar
     };
     let meta = meta.to_mod_meta().unwrap();
     assert!(meta.mods.iter().any(|info| info.modid == "omnibus"));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("outside.jar"));
     assert_eq!(cache.list_metadata().unwrap().len(), 1);
 }
 
