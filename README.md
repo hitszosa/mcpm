@@ -168,7 +168,7 @@ See the [Command Reference](./crates/mcpm/docs/README.md) or run `mcpm --help` f
 
 ## Installation
 
-Install preview release [v0.2.0](https://github.com/hitszosa/mcpm/releases/tag/v0.2.0) (preview releases now use `0.x.y` directly instead of `0.1.0-rcX` / `0.1.0-dev.xxx`).
+Install preview release [v0.3.0](https://github.com/hitszosa/mcpm/releases/tag/v0.3.0) (preview releases now use `0.x.y` directly instead of `0.1.0-rcX` / `0.1.0-dev.xxx`).
 The installer supports **v0.1.0-rc1 and newer**; versions earlier than `v0.1.0-rc1` are not supported and are rejected before downloading.
 All six executables and bundled artifacts are installed together: `mcpm`, `mcpm-server`, `mcpmc`, `mcpm-client`, `mcpm-tools`, and `kaccod`.
 
@@ -183,13 +183,13 @@ Installation does not require administrator privileges. Configuration, caches, a
 ### Windows (PowerShell 5.1 or later)
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/hitszosa/mcpm/v0.2.0/scripts/install.ps1))) -Version v0.2.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/hitszosa/mcpm/v0.3.0/scripts/install.ps1))) -Version v0.3.0
 ```
 
 Uninstall:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/hitszosa/mcpm/v0.2.0/scripts/install.ps1))) -Uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/hitszosa/mcpm/v0.3.0/scripts/install.ps1))) -Uninstall
 ```
 
 PATH changes apply to the current PowerShell session and newly opened terminals. Other existing terminals need to be reopened. Close running mcpm processes before upgrading if Windows reports files in use.
@@ -199,7 +199,7 @@ PATH changes apply to the current PowerShell session and newly opened terminals.
 Requires `curl`, `unzip`, and either `sha256sum` or `shasum`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.2.0/scripts/install.sh | sh -s -- v0.2.0
+curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.3.0/scripts/install.sh | sh -s -- v0.3.0
 ```
 
 If `~/.local/bin` is not already on PATH, add the following line to your shell configuration (`~/.zshrc` for zsh or `~/.bashrc` for bash):
@@ -213,7 +213,7 @@ Reload that configuration or open a new terminal. The installer prints this inst
 Uninstall:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.2.0/scripts/install.sh | sh -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.3.0/scripts/install.sh | sh -s -- --uninstall
 ```
 
 To use a GitHub URL-prefix proxy (`--proxy` / `-Proxy`), see [proxy options](scripts/README.md#github-url-prefix-proxy).
