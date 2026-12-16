@@ -1,0 +1,12 @@
+#:schema https://www.schemastore.org/cargo.json
+
+[package]
+name = "kacco-rich"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kacco-rich-macros = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }

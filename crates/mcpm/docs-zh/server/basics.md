@@ -449,7 +449,7 @@ type InitOutput = {
 
 - **启动脚本识别与候选选择**：
   - 从入口脚本跟踪可静态解析的脚本调用（如 `sh scripts/launch.sh`、`call scripts\launch.bat`），展开 Java 参数文件并提取服务端身份与配置草稿。
-  - Forge / NeoForge 依据启动声明与 Maven 路径识别（详见 [Forge 与 NeoForge 识别](../../../kacco-lib/docs-zh/server/forge.md)）；Paper / Purpur / Folia / Leaves 依据 JAR 内 Paperclip/Leavesclip 静态元数据识别；原版服务端依次按 `version.json`、`META-INF/versions.list` 与离线 SHA-1 表识别。
+  - Forge / NeoForge 依据启动声明与 Maven 路径识别（详见 [Forge 与 NeoForge 识别](../../../kacco/kacco-lib/docs-zh/server/forge.md)）；Paper / Purpur / Folia / Leaves 依据 JAR 内 Paperclip/Leavesclip 静态元数据识别；原版服务端依次按 `version.json`、`META-INF/versions.list` 与离线 SHA-1 表识别。
   - 仅发现一个候选时直接使用；发现多个候选时，终端 Console 提示按编号选择（并附带等效手动初始化命令），非终端 Console 与 JSON 模式列出候选后返回错误。
 - **Java Agent 与 authlib-injector 导入**：识别到单个 `moe.yushi.authlibinjector.Premain` 时，将 JAR、API 地址与受支持的 `-Dauthlibinjector.*` 属性导入 `conf.toml` 的 `[authlib-injector]`；其余 Agent 与属性保留原 JVM 参数。
 - **RCON 配置**：

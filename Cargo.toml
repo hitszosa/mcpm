@@ -1,7 +1,18 @@
 #:schema https://www.schemastore.org/cargo.json
 
 [workspace]
-members = ["crates/mcpm", "crates/kacco-lib", "crates/kacco", "crates/kaccod", "crates/kacco-exec", "crates/kacco-json", "crates/kacco-macros", "crates/kacco-rich", "crates/herobrine"]
+members = [
+    "crates/mcpm",
+    "crates/herobrine",
+    "crates/kacco/kacco",
+    "crates/kacco/kaccod",
+    "crates/kacco/kacco-lib",
+    "crates/kacco/kacco-lib-macros",
+    "crates/kacco/kacco-exec",
+    "crates/common/kacco-json",
+    "crates/common/kacco-rich",
+    "crates/common/kacco-rich-macros",
+]
 resolver = "3"
 
 [workspace.package]
@@ -27,12 +38,13 @@ imohash = { version = "0.1.2" }
 indicatif = { version = "0.18" }
 lazy_static = { version = "1.5.1" }
 libc = { version = "0.2.190" }
-kacco-lib = { path = "crates/kacco-lib" }
-kacco = { path = "crates/kacco" }
-kacco-exec = { path = "crates/kacco-exec" }
-kacco-json = { path = "crates/kacco-json" }
-kacco-macros = { path = "crates/kacco-macros" }
-kacco-rich = { path = "crates/kacco-rich" }
+kacco-lib = { path = "crates/kacco/kacco-lib" }
+kacco-lib-macros = { path = "crates/kacco/kacco-lib-macros" }
+kacco = { path = "crates/kacco/kacco" }
+kacco-exec = { path = "crates/kacco/kacco-exec" }
+kacco-json = { path = "crates/common/kacco-json" }
+kacco-rich = { path = "crates/common/kacco-rich" }
+kacco-rich-macros = { path = "crates/common/kacco-rich-macros" }
 md-5 = { version = "0.10" }
 murmur3 = { version = "0.5" }
 owo-colors = { version = "4" }

@@ -5,7 +5,7 @@
 
 ## Pinned release artifacts
 
-- Release packaging and artifact staging require Python 3.11+ (`python3` on Unix, `python` on Windows). `crates/kacco/artifacts.toml` is the single source of truth for pinned release artifacts: `kacco` embeds it directly via `include_str!` (no build script or Python required for `cargo build`), while `prepare_artifacts.py` reads the same file to stage verified artifacts beside executables.
+- Release packaging and artifact staging require Python 3.11+ (`python3` on Unix, `python` on Windows). `crates/kacco/kacco/artifacts.toml` is the single source of truth for pinned release artifacts: `kacco` embeds it directly via `include_str!` (no build script or Python required for `cargo build`), while `prepare_artifacts.py` reads the same file to stage verified artifacts beside executables.
 - `package.py` stages and verifies every pinned artifact into `--binary-dir` (reusing a verified copy from `target/artifacts/<sha256>/` or downloading from the pinned URL) and includes it alongside the executables in the platform ZIP.
 - When running locally built binaries directly (for example from `target/debug/` or `target/release/`), stage the artifacts beside them with `python3 scripts/prepare_artifacts.py target/debug` (also run automatically by `debug/activate`).
 - To update or add an artifact, edit `artifacts.toml`: the key is the distributed filename, and the entry supplies its HTTPS URL and lowercase SHA-256.

@@ -449,7 +449,7 @@ Example:
 
 - **Startup script detection and candidate selection**:
   - Follows statically resolvable script invocations from the entry script (such as `sh scripts/launch.sh` or `call scripts\launch.bat`), expands Java argument files, and extracts server identity and draft configuration.
-  - Forge and NeoForge are identified from launch declarations and Maven paths (see [Forge and NeoForge detection](../../../kacco-lib/docs/server/forge.md)); Paper, Purpur, Folia, and Leaves are identified from static Paperclip/Leavesclip metadata inside the JAR; vanilla servers are identified in order via `version.json`, `META-INF/versions.list`, and an offline SHA-1 table.
+  - Forge and NeoForge are identified from launch declarations and Maven paths (see [Forge and NeoForge detection](../../../kacco/kacco-lib/docs/server/forge.md)); Paper, Purpur, Folia, and Leaves are identified from static Paperclip/Leavesclip metadata inside the JAR; vanilla servers are identified in order via `version.json`, `META-INF/versions.list`, and an offline SHA-1 table.
   - When a single candidate is found, it is used directly. When multiple candidates are found, terminal Console prompts for selection by number (alongside equivalent manual init commands), while non-terminal Console and JSON modes list the candidates and return an error.
 - **Java Agent and authlib-injector import**: When a single `moe.yushi.authlibinjector.Premain` agent is detected, its JAR, API URL, and supported `-Dauthlibinjector.*` properties are imported into `[authlib-injector]` in `conf.toml`; other agents and properties remain as JVM arguments.
 - **RCON configuration**:

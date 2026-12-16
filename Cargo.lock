@@ -1502,7 +1502,7 @@ dependencies = [
  "dirs",
  "imohash",
  "kacco-exec",
- "kacco-macros",
+ "kacco-lib-macros",
  "kacco-rich",
  "lazy_static",
  "libc",
@@ -1533,7 +1533,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kacco-macros"
+name = "kacco-lib-macros"
 version = "0.3.0"
 dependencies = [
  "proc-macro2",
@@ -1545,9 +1545,18 @@ dependencies = [
 name = "kacco-rich"
 version = "0.3.0"
 dependencies = [
- "kacco-macros",
+ "kacco-rich-macros",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kacco-rich-macros"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

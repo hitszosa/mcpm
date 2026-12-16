@@ -11,7 +11,7 @@ mcpm manages Minecraft servers, Velocity proxy nodes, clients, mods, and caches.
 | `mcpm`, `mcpm-server` | Server commands, `node` command family, and auto-routing (`info`, `config`, `launch`, `attach`, `status`, `reload`, `logs`, `exec`, `stop`, `kill`, `wait`) | `mcpm status` / `mcpm node new ./proxy` |
 | `mcpmc`, `mcpm-client` | Local client command family | `mcpmc list` |
 | `mcpm-tools` | Complete command tree (`server`, `node`, `client`, `mods`, `cache`, `crash-report`, `customize`, `debug`) | `mcpm-tools node info ./proxy` |
-| `kaccod` | Remote execution and SSH multiplexing daemon | See [kaccod docs](../../kaccod/docs/README.md) |
+| `kaccod` | Remote execution and SSH multiplexing daemon | See [kaccod docs](../../kacco/kaccod/docs/README.md) |
 
 ## Documentation map
 
@@ -22,8 +22,8 @@ mcpm manages Minecraft servers, Velocity proxy nodes, clients, mods, and caches.
 | [Mod commands](mods/README.md) | Standalone mod inspection (`list`, `info`, `deps`, `digest`), lifecycle (`enable`, `disable`, `remove`), dependency check and graph (`check`, `dep-graph`), caching, backups, and [remote mod sources](mods/source/README.md). |
 | [Debug commands](debug/README.md) | Quick start (`hello`), terminal palette preview (`palette`), recursive command help (`all-help`), concurrency lock debugging (`lock`), and installation verification (`validate`). |
 | [Legacy command reference](legacy/README.md) | Reference docs not yet migrated to the new layout (`client`, `cache`, `customize`, and others). |
-| [kaccod](../../kaccod/docs/README.md) | Remote worker (`serve`) and local SSH connection multiplexer (`link`). |
-| [Backend modules](../../kacco/docs/README.md) | Backend operations and workspace conventions (developer reference). |
+| [kaccod](../../kacco/kaccod/docs/README.md) | Remote worker (`serve`) and local SSH connection multiplexer (`link`). |
+| [Backend modules](../../kacco/kacco/docs/README.md) | Backend operations and workspace conventions (developer reference). |
 
 > Run `mcpm-tools debug hello` for a concise quick start on server setup, migration, and launch.
 
