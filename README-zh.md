@@ -10,7 +10,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=flat-square)](./Cargo.toml)
 [![License: GPL-3.0](https://img.shields.io/github/license/hitszosa/mcpm?style=flat-square)](./LICENSE)
 
-[English](./README.md) · [核心亮点](#核心亮点) · [功能进度](#功能进度) · [安装](#安装) · [命令手册](./crates/mcpm/docs-zh/README.md) · [Backend 文档](./crates/kacco/docs-zh/README.md)
+[English](./README.md) · [核心亮点](#核心亮点) · [功能进度](#功能进度) · [安装](#安装) · [命令手册](./crates/mcpm/docs-zh/README.md) · [Backend 文档](./crates/kacco/kacco/docs-zh/README.md)
 
 </div>
 
@@ -237,7 +237,7 @@ curl -fsSL https://raw.githubusercontent.com/hitszosa/mcpm/v0.3.0/scripts/instal
 
 - 保留旧 Unix 安装 `/usr/local/bin/mcpm`。若它优先于新程序被找到，请检查 PATH，或确认来源后显式删除旧程序。
 - 确认替换后，位于 `%LOCALAPPDATA%\Programs\mcpm` 内的旧版程序也会删除。安装目录之外的程序和原先已有的 PATH 项保持不变。
-- 非交互 SSH 会话可能不会加载 shell 配置。安装器会将 `kaccod` 位置记录到 Unix 的 `~/.kacco/daemon.path` 或 Windows 的 `%LOCALAPPDATA%\kacco\daemon.path`。未指定 `--ssh-daemon` 时，SSH 读取远端主机的记录；文件不存在仅发出 warning 并尝试远端 PATH，fallback 也失败才报错。详见[远端程序查找](crates/kaccod/docs-zh/README.md#远端程序查找)。
+- 非交互 SSH 会话可能不会加载 shell 配置。安装器会将 `kaccod` 位置记录到 Unix 的 `~/.kacco/daemon.path` 或 Windows 的 `%LOCALAPPDATA%\kacco\daemon.path`。未指定 `--ssh-daemon` 时，SSH 读取远端主机的记录；文件不存在仅发出 warning 并尝试远端 PATH，fallback 也失败才报错。详见[远端程序查找](crates/kacco/kaccod/docs-zh/README.md#远端程序查找)。
 
 ### 手动安装
 

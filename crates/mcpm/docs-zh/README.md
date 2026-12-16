@@ -11,7 +11,7 @@ mcpm 用于管理 Minecraft 服务端、Velocity 代理节点、客户端、Mod 
 | `mcpm`、`mcpm-server` | 服务端命令、`node` 命令族及自动路由命令（`info`、`config`、`launch`、`attach`、`status`、`reload`、`logs`、`exec`、`stop`、`kill`、`wait`） | `mcpm status` / `mcpm node new ./proxy` |
 | `mcpmc`、`mcpm-client` | 本机客户端命令族 | `mcpmc list` |
 | `mcpm-tools` | 全量命令集合（`server`、`node`、`client`、`mods`、`cache`、`crash-report`、`customize`、`debug`） | `mcpm-tools node info ./proxy` |
-| `kaccod` | 远端执行与连接复用守护程序 | 参见 [kaccod 文档](../../kaccod/docs-zh/README.md) |
+| `kaccod` | 远端执行与连接复用守护程序 | 参见 [kaccod 文档](../../kacco/kaccod/docs-zh/README.md) |
 
 ## 文档导航
 
@@ -22,8 +22,8 @@ mcpm 用于管理 Minecraft 服务端、Velocity 代理节点、客户端、Mod 
 | [Mod 命令族](mods/README.md) | 独立 Mod 检查（`list`、`info`、`deps`、`digest`）、启停删除（`enable`、`disable`、`remove`）、依赖检查与依赖图（`check`、`dep-graph`）、缓存、备份与[远程 Mod 来源](mods/source/README.md)。 |
 | [Debug 命令族](debug/README.md) | 快速入门（`hello`）、终端调色板（`palette`）、递归命令帮助（`all-help`）、并发锁调试（`lock`）与安装包校验（`validate`）。 |
 | [Legacy 命令参考](legacy/README.md) | 尚未迁入新文档体系的 `client`、`cache`、`customize` 等参考文档。 |
-| [kaccod](../../kaccod/docs-zh/README.md) | 远端服务（`serve`）与本机 SSH 复用连接（`link`）。 |
-| [Backend 模块](../../kacco/docs-zh/README.md) | 后端操作定义与工作区规范（开发参考）。 |
+| [kaccod](../../kacco/kaccod/docs-zh/README.md) | 远端服务（`serve`）与本机 SSH 复用连接（`link`）。 |
+| [Backend 模块](../../kacco/kacco/docs-zh/README.md) | 后端操作定义与工作区规范（开发参考）。 |
 
 > 运行 `mcpm-tools debug hello` 可快速查看服务端创建、迁移与启动速览。
 

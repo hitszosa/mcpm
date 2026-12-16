@@ -1,0 +1,15 @@
+#:schema https://www.schemastore.org/cargo.json
+
+[package]
+name = "kacco-lib-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true, features = ["derive", "parsing", "printing", "proc-macro"] }

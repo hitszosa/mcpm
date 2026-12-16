@@ -1,4 +1,4 @@
-"""Verify and stage the artifacts pinned in crates/kacco/artifacts.toml alongside Cargo binaries."""
+"""Verify and stage the artifacts pinned in crates/kacco/kacco/artifacts.toml alongside Cargo binaries."""
 
 import argparse
 from dataclasses import dataclass
@@ -14,7 +14,7 @@ from urllib.request import urlopen
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-LOCK_PATH = REPO_ROOT / 'crates' / 'kacco' / 'artifacts.toml'
+LOCK_PATH = REPO_ROOT / 'crates' / 'kacco' / 'kacco' / 'artifacts.toml'
 TARGET_DIR = (
     Path(os.environ['CARGO_TARGET_DIR'])
     if os.environ.get('CARGO_TARGET_DIR')

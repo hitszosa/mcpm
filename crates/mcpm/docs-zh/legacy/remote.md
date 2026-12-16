@@ -9,7 +9,7 @@
 - 显式 `--ssh` 优先，传入路径属于指定主机；仅在没有 `--ssh` 时才用 workspace 决定 Local 或 Remote。连接失败不回退本地。
 - `SshArgs::create_executor(Some(path))` 解析路径并为 flow 创建一个 Executor；`None` 不检查 workspace，只根据显式 SSH 或 Local 创建，适用于无路径命令。
 - 本地直接执行 operation，不经过 serde；远端连接本机 per-user `kaccod link`，复用其持有的 SSH 子进程和远端 `kaccod serve`。多个客户端使用独立 IPC 流，共享 SSH Session 时 JSON 帧不交错。
-- 已迁移操作在远端仅需 `kaccod`。显式 `--ssh-daemon PATH` 优先；否则按远端 OS 读取安装位置记录，仅在文件不存在时发出 warning 并尝试远端 PATH。详见[远端程序查找](../../../kaccod/docs-zh/README.md#远端程序查找)。本机依次查找同目录程序、安装位置记录、PATH。
+- 已迁移操作在远端仅需 `kaccod`。显式 `--ssh-daemon PATH` 优先；否则按远端 OS 读取安装位置记录，仅在文件不存在时发出 warning 并尝试远端 PATH。详见[远端程序查找](../../../kacco/kaccod/docs-zh/README.md#远端程序查找)。本机依次查找同目录程序、安装位置记录、PATH。
 - 进度、候选选择与输出留在本机。`daemon.logs` 传回结构化日志；`--remote-logs` 控制控制台显示，进程日志仍保存 debug 记录。
 
 ### 认证与启动
@@ -250,7 +250,7 @@ SSH mods list 的 TUI 在同一 Session 上请求摘要，再使用相同的本�
 
 `server.info`、`server.init.recognize`、`server.init`、`server.init.prepare_remote` 通过 `kaccod` 使用 backend operation registry，不再注册到旧协议。工作区检查与 stub 登记属于 Shallow，即使 Executor 指向远端仍在本机执行；Git 和实际服务端准备均属于 Host operation。
 
-识别流依次返回阶段和包含配置草稿的候选，初始化流返回阶段和提交结果。本地执行使用相同类型但不经过 serde，远端复用既有 operation 帧格式。参见[初始化行为](../server/basics.md#mcpm-init)与[执行层](../../../kacco-exec/README.md)。
+识别流依次返回阶段和包含配置草稿的候选，初始化流返回阶段和提交结果。本地执行使用相同类型但不经过 serde，远端复用既有 operation 帧格式。参见[初始化行为](../server/basics.md#mcpm-init)与[执行层](../../../kacco/kacco-exec/README.md)。
 
 ## 模块注册与 SSH
 
