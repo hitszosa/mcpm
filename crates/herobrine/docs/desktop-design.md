@@ -1,5 +1,7 @@
 # Herobrine desktop design proposal
 
+[简体中文](../docs-zh/desktop-design.md)
+
 Herobrine now lives in `crates/herobrine` in the mcpm workspace. The repository discussion below records the original standalone proposal. The library is currently empty, and the wireframes describe the planned desktop app.
 
 Keep Herobrine in its own repository for the first preview. Build a small Rust desktop app with **egui** that opens an existing mcpm server, lists its mods, and explains dependency problems. A shared Cargo workspace is a good long-term option if you and the mcpm maintainer find yourselves regularly changing the same backend operations and can agree on how to review and release the desktop.
